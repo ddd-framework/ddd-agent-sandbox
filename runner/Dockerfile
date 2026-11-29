@@ -44,7 +44,7 @@ ENV LANG=C.UTF-8 \
     PIP_ROOT_USER_ACTION=ignore
 # tini is PID 1: it reaps the processes a session leaves orphaned (the runner kills them, someone must wait for them).
 # git: `drive diff` (git diff --no-index) and the three-way merge (git merge-file), both without a repository
-RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
+RUN apt-get -o Acquire::Check-Valid-Until=false update --snapshot "$DEBIAN_SNAPSHOT" \
     && apt-get install -y --no-install-recommends --snapshot "$DEBIAN_SNAPSHOT" \
        bash coreutils findutils procps tini ca-certificates ripgrep jq file less git \
     && rm -rf /var/lib/apt/lists/*
@@ -53,7 +53,7 @@ RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
 # full, layer 1: system tools and fonts 
 FROM os AS system-full
 ARG DEBIAN_SNAPSHOT
-RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
+RUN apt-get -o Acquire::Check-Valid-Until=false update --snapshot "$DEBIAN_SNAPSHOT" \
     && apt-get install -y --no-install-recommends --snapshot "$DEBIAN_SNAPSHOT" \
        pandoc poppler-utils qpdf imagemagick libvips-tools libvips42t64 ffmpeg \
        tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
@@ -71,7 +71,7 @@ RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
 # full, layer 2: LibreOffice without GUI and without Java
 FROM system-full AS libreoffice
 ARG DEBIAN_SNAPSHOT
-RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
+RUN apt-get -o Acquire::Check-Valid-Until=false update --snapshot "$DEBIAN_SNAPSHOT" \
     && apt-get install -y --no-install-recommends --snapshot "$DEBIAN_SNAPSHOT" \
        libreoffice-core-nogui libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
        libreoffice-draw-nogui \
@@ -88,7 +88,7 @@ RUN npx --yes playwright@1.65.1 install --only-shell chromium && chmod -R a+rX /
 
 FROM libreoffice AS chromium
 ARG DEBIAN_SNAPSHOT
-RUN apt-get update --snapshot "$DEBIAN_SNAPSHOT" \
+RUN apt-get -o Acquire::Check-Valid-Until=false update --snapshot "$DEBIAN_SNAPSHOT" \
     && apt-get install -y --no-install-recommends --snapshot "$DEBIAN_SNAPSHOT" \
        libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 \
        libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libdbus-1-3 libxshmfence1 libx11-xcb1 \

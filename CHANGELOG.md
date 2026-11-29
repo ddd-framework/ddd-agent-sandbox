@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Release of 0.4.0 as runner image as well: the tag v0.4.0 built no image (the release files of the pinned Debian
+  snapshot had expired). `apt-get` reads the pinned snapshot without the Valid-Until check. Same code as 0.4.0.
+
 ## 0.4.0
 
 Breaking: needs `mgamadeus/ddd-agents` 0.13 and `mgamadeus/ddd-clouddrive` 0.8.
