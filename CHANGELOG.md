@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+Breaking: needs `mgamadeus/ddd-agents` 0.12 and `mgamadeus/ddd-clouddrive` 0.7.
+
+- **File changes of a shell call.** `SandboxCallChangesService` derives the drive changes of a call (created folders
+  included, `SandboxDriveChanges`); `SandboxShellMCPPackage` hands them to ddd-agents as
+  `AIConversationFileChangeDrafts`. `SandboxTraceStepEnricherService` adds them to the trace steps of the admin views
+  and keeps the old tool names (readFile, writeFile, editFile) readable in stored traces.
+- **Value objects in the drive store.** Known file texts, seen entries, version facts and committed files are value
+  objects and sets (`SandboxKnownFileTexts`, `SandboxDriveSeenEntries`, `SandboxDriveVersionFacts`,
+  `SandboxDriveCommittedFiles`); folder checks are small objects (`SandboxFolderKnownCheck`), not closures.
+- **Skills.** `Agent.Sandbox.Shell` has the sub-skills Documents, Pptx and Excel.
+
+### What an application changes
+
+- `mgamadeus/ddd-agents` ^0.12.0 and `mgamadeus/ddd-clouddrive` ^0.7.0 (the 0.11 / 0.6 lines conflict).
+- Tool renames from ddd-agents 0.12.0 (readFile → readWorkspaceFile, writeFile → writeWorkspaceFile, editFile →
+  editWorkspaceFile, searchFiles → searchWorkspaceFiles) in eval fixtures and host texts.
+
 ## 0.2.14
 
 - Beside `mgamadeus/ddd-agents` 0.11 and `mgamadeus/ddd-clouddrive` 0.6: constraints add `^0.11.0` / `^0.6.0`
