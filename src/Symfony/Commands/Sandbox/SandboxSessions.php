@@ -161,7 +161,7 @@ class SandboxSessions extends Command
         $tableRows = [];
         $totalsByTool = [];
         try {
-            foreach (['claim' => 1, 'shell' => $benchCalls, 'writeFile' => $benchCalls, 'editFile' => $benchCalls] as $toolName => $callCount) {
+            foreach (['claim' => 1, 'shell' => $benchCalls, 'writeWorkspaceFile' => $benchCalls, 'editWorkspaceFile' => $benchCalls] as $toolName => $callCount) {
                 for ($callIndex = 1; $callIndex <= $callCount; $callIndex++) {
                     $sandboxWorkspacesService->startCallTimings();
                     $startedAt = hrtime(true);
@@ -208,7 +208,7 @@ class SandboxSessions extends Command
             $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, 'true', 10, false);
             return;
         }
-        if ($toolName === 'writeFile') {
+        if ($toolName === 'writeWorkspaceFile') {
             $sandboxWorkspacesService->writeWorkspaceFileBytes($workspaceKey, 'note.txt', "note $callIndex\n");
             return;
         }

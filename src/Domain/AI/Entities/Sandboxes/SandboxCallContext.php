@@ -26,4 +26,11 @@ class SandboxCallContext
 
     /** @var object|null The caller's own description of the call (beside ddd-agents its AgentToolCallProvenance) */
     public ?object $callProvenance = null;
+
+    /**
+     * @var bool Whether the caller records the file changes of the call: the save step then also answers them as typed
+     * records with the texts to compare ({@see SandboxWorkspaceSyncResult::$driveChanges}). False for a console, a job
+     * and a caller that keeps no record.
+     */
+    public bool $recordsFileChanges = false;
 }

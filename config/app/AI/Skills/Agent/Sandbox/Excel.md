@@ -16,5 +16,5 @@ description: >-
 - Chart: a native openpyxl chart (`BarChart`, `LineChart`) per statement, titles and axis titles in the user's
   language, anchored one column after the last data column (e.g. `ws.add_chart(chart, "E2")` for data in A–C) or on
   its own sheet; never over cells with data.
-- Check: `readFile` on the xlsx (values, sums), then the visual check of Agent.Sandbox.Documents (soffice → pdf,
+- Check: `readWorkspaceFile` on the xlsx (values, sums), then the visual check of Agent.Sandbox.Documents (soffice → pdf,
   rendered pages): the export shows one sheet per page.

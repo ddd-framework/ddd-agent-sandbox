@@ -12,7 +12,13 @@ use DDD\Domain\Base\Entities\ValueObject;
  */
 class SandboxDriveMountState extends ValueObject
 {
+    /** A drive space of another owner or scope, mounted beside the own drive. */
+    public const string MOUNT_KIND_SHARED_DRIVE = 'SHARED_DRIVE';
+
     public string $mountName = '';
+
+    /** @var string What kind of drive the mount is (a file change below it is recorded with this kind) */
+    public string $mountKind = self::MOUNT_KIND_SHARED_DRIVE;
 
     public int $driveSpaceId = 0;
 
@@ -37,6 +43,7 @@ class SandboxDriveMountState extends ValueObject
         $sandboxDriveMountState->driveSpaceId = (int)($cachedValue['driveSpaceId'] ?? 0);
         $sandboxDriveMountState->driveWorkingCopyId = (int)($cachedValue['driveWorkingCopyId'] ?? 0);
         $sandboxDriveMountState->cursor = (int)($cachedValue['cursor'] ?? 0);
+        $sandboxDriveMountState->mountKind = is_string($cachedValue['mountKind'] ?? null) && $cachedValue['mountKind'] !== '' ? $cachedValue['mountKind'] : self::MOUNT_KIND_SHARED_DRIVE;
         return $sandboxDriveMountState;
     }
 
@@ -45,6 +52,6 @@ class SandboxDriveMountState extends ValueObject
      */
     public function toCachedValue(): array
     {
-        return ['mountName' => $this->mountName, 'driveSpaceId' => $this->driveSpaceId, 'driveWorkingCopyId' => $this->driveWorkingCopyId, 'cursor' => $this->cursor];
+        return ['mountName' => $this->mountName, 'driveSpaceId' => $this->driveSpaceId, 'driveWorkingCopyId' => $this->driveWorkingCopyId, 'cursor' => $this->cursor, 'mountKind' => $this->mountKind];
     }
 }

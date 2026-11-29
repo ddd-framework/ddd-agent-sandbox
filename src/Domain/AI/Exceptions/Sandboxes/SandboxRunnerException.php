@@ -22,6 +22,9 @@ class SandboxRunnerException extends InternalErrorException
     /** @var string The path names no file of the workspace */
     public const string FILE_NOT_FOUND = 'FILE_NOT_FOUND';
 
+    /** @var string The runner's drive cache holds no blob of that sha256 (any more) */
+    public const string BLOB_NOT_FOUND = 'BLOB_NOT_FOUND';
+
     /** @var string A command already runs in this shell */
     public const string SHELL_BUSY = 'SHELL_BUSY';
 

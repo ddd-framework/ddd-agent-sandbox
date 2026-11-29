@@ -7,12 +7,14 @@ namespace DDD\Tests\AgentSandbox\Fakes\Drive;
 use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Services\Sandboxes\Agents\Drive\SandboxDriveWorkspaceStoreService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
+use DDD\Domain\AI\Services\Sandboxes\SandboxCallChangesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspaceStore;
 use DDD\Domain\CloudDrive\Entities\AI\Mounts\DriveSpaceMount;
 use DDD\Domain\CloudDrive\Entities\Spaces\DriveSpace;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopy;
+use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFile;
 use DDD\Domain\CloudDrive\Services\AI\DriveSpaceMountResolverService;
 use DDD\Domain\CloudDrive\Services\DriveBlobsService;
 use DDD\Domain\CloudDrive\Services\DriveChangesService;
@@ -63,6 +65,24 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
 
     /** @var string[] the errors logged */
     public array $loggedErrors = [];
+
+    /** @var string[] the folders the drive holds (paths in the own drive) */
+    public array $driveFolders = [];
+
+    /** @var string[] every folder the drive was asked for, in order */
+    public array $folderLookups = [];
+
+    /** @var array<int, array{workspaceKey: string, files: DriveWorkingCopyFile[]}> every commit handed to the record of file changes */
+    public array $completedCommits = [];
+
+    /** @var array<int, string> the content the drive answers for a version, by version id */
+    public array $versionContentsById = [];
+
+    /** @var int[] every version whose content was asked of the drive, in order */
+    public array $versionContentsRead = [];
+
+    /** @var SandboxCallChangesService|null the limits of a test; null = the defaults */
+    public ?SandboxCallChangesService $sandboxCallChangesService = null;
 
     public function __construct()
     {
@@ -122,6 +142,45 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
     protected function findDriveSpaceAsSystem(int $driveSpaceId): ?DriveSpace
     {
         return $this->fakeDriveSpacesService->spacesById[$driveSpaceId] ?? null;
+    }
+
+    protected function isFolderInDrive(int $driveSpaceId, string $folderPath, int $operatorAccountId): bool
+    {
+        $this->folderLookups[] = $folderPath;
+        return in_array($folderPath, $this->driveFolders, true);
+    }
+
+    protected function completeFileChangesOfCommittedFiles(string $workspaceKey, array $committedFiles): void
+    {
+        $this->completedCommits[] = ['workspaceKey' => $workspaceKey, 'files' => $committedFiles];
+    }
+
+    protected function getSandboxCallChangesService(): SandboxCallChangesService
+    {
+        return $this->sandboxCallChangesService ?? new SandboxCallChangesService();
+    }
+
+    protected function readVersionBytesOrNull(int $driveNodeId, int $driveFileVersionId, int $operatorAccountId, int $maxBytes): ?string
+    {
+        $this->versionContentsRead[] = $driveFileVersionId;
+        return $this->versionContentsById[$driveFileVersionId] ?? null;
+    }
+
+    /**
+     * @param array<string, mixed> $seenEntries the state the last call saw, as the cache holds it
+     */
+    public function setSeenState(string $workspaceKey, array $seenEntries): void
+    {
+        $this->getCache()->set($this->buildCacheKey('seen', $workspaceKey), $seenEntries, 3600);
+    }
+
+    /**
+     * @return array<string, mixed> the state the last call saw, as the cache holds it
+     */
+    public function getSeenState(string $workspaceKey): array
+    {
+        $seenEntries = $this->getCache()->get($this->buildCacheKey('seen', $workspaceKey));
+        return is_array($seenEntries) ? $seenEntries : [];
     }
 
     protected function isBlobScanStuck(int $driveBlobId): bool

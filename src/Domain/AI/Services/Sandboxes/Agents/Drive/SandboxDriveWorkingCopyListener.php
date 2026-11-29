@@ -20,7 +20,8 @@ use DDD\Infrastructure\Services\DDDService;
  * - Before a read: when a live drive session holds the working copy, its unsaved changes are saved first (runner stage,
  *   stageChanges, upload) under the workspace's save lock. Nothing when this process is saving or committing that
  *   working copy itself.
- * - After a commit: `theirs` / `both` are applied in the sandbox, then its base moves.
+ * - After a commit: the records of file changes that hold the committed content get its drive version; `theirs` /
+ *   `both` are applied in the sandbox, then its base moves.
  *
  * A throw is logged by the drive, which goes on with what is saved; the sandbox keeps every change and the next save
  * stages it again. Only active while the drive store is the configured store.
@@ -53,7 +54,12 @@ class SandboxDriveWorkingCopyListener implements DriveWorkingCopyListener
     public function afterWorkingCopyCommitted(DriveWorkingCopy $driveWorkingCopy, DriveCommitResult $driveCommitResult, ?DriveCommitResolutions $driveCommitResolutions): void
     {
         $sandboxDriveWorkspaceStoreService = $this->findActiveDriveWorkspaceStore();
-        $liveSession = $sandboxDriveWorkspaceStoreService?->findLiveSessionOfWorkingCopy($driveWorkingCopy);
+        if ($sandboxDriveWorkspaceStoreService === null) {
+            return;
+        }
+        // the record of file changes: the committed content gets its drive version, with or without a live session
+        $sandboxDriveWorkspaceStoreService->noteCommittedFiles($driveWorkingCopy, $driveCommitResult);
+        $liveSession = $sandboxDriveWorkspaceStoreService->findLiveSessionOfWorkingCopy($driveWorkingCopy);
         if ($liveSession === null) {
             return;
         }

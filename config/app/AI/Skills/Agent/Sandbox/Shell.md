@@ -17,9 +17,9 @@ Your workspace is a Linux computer at `/workspace`: short steps, look at results
 - Commands: `shell` (bash; cd and export persist). Python 3 (pandas, openpyxl, python-docx, python-pptx,
   matplotlib), pdftotext, pdfinfo, rg, jq; the full image adds soffice, Node and typst. No network unless the
   installation allows hosts; nothing can be installed.
-- Read: `readFile` (numbered lines; xlsx, docx, pptx and pdf as text). Look at a picture: `viewWorkspaceImages` (up
-  to 4 paths). Find: `searchFiles` (text or paths).
-- Write: `writeFile` for a whole text file or script, `editFile` for one exact passage of a text file (read it first;
+- Read: `readWorkspaceFile` (numbered lines; xlsx, docx, pptx and pdf as text). Look at a picture: `viewWorkspaceImages` (up
+  to 4 paths). Find: `searchWorkspaceFiles` (text or paths).
+- Write: `writeWorkspaceFile` for a whole text file or script, `editWorkspaceFile` for one exact passage of a text file (read it first;
   copy it without line numbers). Change xlsx/docx with a script, never by hand.
 
 Rules
@@ -33,10 +33,10 @@ Rules
 - Templates and kits of the installation are read-only below `$SANDBOX_PRELOAD` (`/workspace/.preload`): read their
   README first, copy what you change.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
-- Check what you made: a print, `readFile`, pdfinfo/pdftotext; never a second full rebuild.
+- Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - Work longer than a minute: `shell` with background true, then ask with the jobId.
 - `NOTES.md`: short, current (what lives in `lib/`, conventions); update it when you add to `lib/`.
 - The first workspace answer of a conversation shows the workspace state and `NOTES.md`. A named file: open it
-  directly. What is in the workspace: that state and `searchFiles` with a glob, never scratch files.
+  directly. What is in the workspace: that state and `searchWorkspaceFiles` with a glob, never scratch files.
 - Report briefly: what you made, the path, the key figures (a sum, the row count).
 - Nothing leaves the workspace from here: no mail, no upload.

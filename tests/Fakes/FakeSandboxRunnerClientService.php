@@ -34,6 +34,15 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     /** @var int */
     public int $claimCount = 0;
 
+    /** @var array<string, string> the blobs the drive cache holds (bytes by sha256) */
+    public array $driveBlobsBySha256 = [];
+
+    /** @var string[] the paths read with a time limit (the texts of changed files), in order */
+    public array $filePathsReadWithin = [];
+
+    /** @var string[] the sha256 of every drive blob read, in order */
+    public array $driveBlobsRead = [];
+
     public function resolveRunnerAddresses(?string $poolName = null): array
     {
         return $this->runnerAddresses;
@@ -77,6 +86,22 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
             throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::FILE_NOT_FOUND, 'no such file');
         }
         return $this->filesBySessionId[$sessionId][$relativePath];
+    }
+
+    public function readFileBytesWithin(string $runnerAddress, string $sessionId, string $relativePath, int $timeoutSeconds): string
+    {
+        $this->filePathsReadWithin[] = $relativePath;
+        return $this->readFileBytes($runnerAddress, $sessionId, $relativePath);
+    }
+
+    public function readDriveBlobBytes(string $runnerAddress, string $sessionId, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
+    {
+        $this->requireSession($runnerAddress, $sessionId);
+        $this->driveBlobsRead[] = $sha256;
+        if (!isset($this->driveBlobsBySha256[$sha256])) {
+            throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::BLOB_NOT_FOUND, 'no such blob in the cache (stage first)');
+        }
+        return $this->driveBlobsBySha256[$sha256];
     }
 
     public function writeFileBytes(string $runnerAddress, string $sessionId, string $relativePath, string $bytes, ?string $mode = null, ?string $mtime = null): array

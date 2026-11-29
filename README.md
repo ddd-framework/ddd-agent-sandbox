@@ -15,7 +15,7 @@ libraries, file tools — without network and without access to anything but its
   store), `SandboxSessionRulesService` (pool, timeouts, background jobs, network per workspace), the image and deploy
   renderers, and the administration with its audit table and endpoints.
 - **Agent part** (only beside `mgamadeus/ddd-agents` 0.3.x or 0.4.x): the MCP package `agent.sandbox.shell`
-  (`shell`, `readFile`, `writeFile`, `editFile`, `searchFiles`, `viewWorkspaceImages`), the skill
+  (`shell`, `readWorkspaceFile`, `writeWorkspaceFile`, `editWorkspaceFile`, `searchWorkspaceFiles`, `viewWorkspaceImages`), the skill
   `Agent.Sandbox.Shell` and the document skills `Agent.Sandbox.Documents` → `.Pptx`, `.Pdf`, `.Excel`, the workspace of
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
   note, the eval participant and the workspace activity of the admin screen. Gated by the account right `useSandbox`

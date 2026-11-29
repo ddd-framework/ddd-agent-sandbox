@@ -11,8 +11,10 @@ use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveBinding;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveClaim;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveMountState;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveSessionState;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxCallChangeBudget;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveStatus;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxLiveClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
@@ -21,7 +23,9 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
+use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
+use DDD\Domain\AI\Services\Sandboxes\SandboxCallChangesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxLiveWorkspaceStore;
 use DDD\Domain\AI\Services\Sandboxes\SandboxManifestWorkspaceStoreService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
@@ -34,6 +38,7 @@ use DDD\Domain\CloudDrive\Entities\Changes\DriveChangeEvent;
 use DDD\Domain\CloudDrive\Entities\Nodes\DriveNode;
 use DDD\Domain\CloudDrive\Entities\Spaces\DriveSpace;
 use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersion;
+use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersions;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResolution;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResolutions;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResult;
@@ -160,6 +165,15 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /** @var string The hint every conflict line ends with */
     public const string CONFLICT_HINT = 'see `drive status` and `drive diff <path>`, then decide with commitDriveChanges resolve <path>=mine|theirs|both:<new name>';
 
+    /** @var int The most folders one call asks the drive for, to tell a new folder from one that was there */
+    public const int MAX_FOLDER_LOOKUPS_PER_CALL = 10;
+
+    /** @var int The most folders of the drive the session's cache remembers as there */
+    public const int MAX_REMEMBERED_FOLDERS = 500;
+
+    /** @var int The most base versions one call reads the facts of */
+    public const int MAX_VERSION_FACTS_PER_CALL = 500;
+
     /** @var string[] The admin's change types of the runner's change kinds */
     public const array DRIVE_CHANGE_TYPES = [
         'added' => SandboxDriveChange::CHANGE_ADDED,
@@ -183,6 +197,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     /** @var bool[] Working copies whose current commit the runner takes from a CLI continue response, by id */
     protected array $workingCopyIdsWithRunnerCommitInResponse = [];
+
+    /**
+     * @var array<string, array<int, array{file: DriveWorkingCopyFile, seenEntry: array<string, mixed>|null}>> The files
+     * committed while a call that records its file changes runs in this process, by workspace key, each with the state
+     * seen before the commit: such a change never shows in a status ({@see buildCallChanges()})
+     */
+    protected array $committedFilesOfRunningCall = [];
 
     /** @var int[] Scratch drive space id (0 = none) by workspace key, with {@see $scratchLookupExpiresAtByKey} */
     protected array $scratchDriveSpaceIdsByKey = [];
@@ -277,7 +298,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     public function forgetBinding(string $workspaceKey): void
     {
-        foreach (['binding', 'seen', 'saved', 'legacyKey'] as $kind) {
+        foreach (['binding', 'seen', 'saved', 'legacyKey', 'folders'] as $kind) {
             $this->getCache()->delete($this->buildCacheKey($kind, $workspaceKey));
         }
     }
@@ -542,6 +563,11 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     public function prepareCall(SandboxSession $sandboxSession, ?SandboxCallContext $sandboxCallContext, bool $isFreshClaim): void
     {
+        // a call that records its file changes also keeps what is committed while it runs
+        unset($this->committedFilesOfRunningCall[$sandboxSession->workspaceKey]);
+        if ($sandboxCallContext !== null && $sandboxCallContext->recordsFileChanges && $sandboxCallContext->workspaceKey === $sandboxSession->workspaceKey) {
+            $this->committedFilesOfRunningCall[$sandboxSession->workspaceKey] = [];
+        }
         $sandboxDriveSessionState = $this->findSessionState($sandboxSession);
         if ($sandboxDriveSessionState === null || $sandboxCallContext === null) {
             return;
@@ -750,15 +776,19 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     /**
      * The fast step after a call (no drive write): the runner's status against the state last seen, so the answer
-     * names only this call's changes.
+     * names only this call's changes. The state seen keeps kind, sha256 and size per path.
+     *
+     * A call that records its file changes ({@see SandboxWorkspacesService::isCallChangeDetailWanted()}) also gets
+     * them as typed records ({@see SandboxWorkspaceSyncResult::$driveChanges}), built by {@see buildCallChanges()};
+     * the lines of the answer stay what they are without it. A failure there is logged and leaves no typed records.
      */
     public function recordCallChanges(SandboxSession $sandboxSession): SandboxWorkspaceSyncResult
     {
         $driveStatus = $this->callRunnerDrive($sandboxSession, 'GET', 'status');
         $seenKey = $this->buildCacheKey('seen', $sandboxSession->workspaceKey);
-        $seenSignatures = $this->getCache()->get($seenKey);
-        $seenSignatures = is_array($seenSignatures) ? $seenSignatures : [];
-        $currentSignatures = [];
+        $seenEntries = $this->readSeenEntries($sandboxSession->workspaceKey);
+        $currentEntries = [];
+        $changedStatusChanges = [];
         $sandboxWorkspaceSyncResult = new SandboxWorkspaceSyncResult();
         $now = time();
         foreach ((array)($driveStatus['changes'] ?? []) as $statusChange) {
@@ -767,14 +797,694 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                 continue;
             }
             $signature = static::buildChangeSignature((array)$statusChange);
-            $currentSignatures[$path] = $signature;
-            if (($seenSignatures[$path] ?? null) === $signature) {
+            $currentEntries[$path] = static::buildSeenEntry((array)$statusChange);
+            if (($seenEntries[$path]['signature'] ?? null) === $signature) {
                 continue;
             }
             $sandboxWorkspaceSyncResult->addChange($path, $this->buildChangeLabel((array)$statusChange), (int)($statusChange['size'] ?? 0), $this->buildChangeStateLabel($path, $now));
+            $changedStatusChanges[$path] = (array)$statusChange;
         }
-        $this->getCache()->set($seenKey, $currentSignatures, SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+        $this->getCache()->set($seenKey, $currentEntries, SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+        $committedFilesOfCall = $this->committedFilesOfRunningCall[$sandboxSession->workspaceKey] ?? [];
+        unset($this->committedFilesOfRunningCall[$sandboxSession->workspaceKey]);
+        if ($this->getSandboxWorkspacesService()->isCallChangeDetailWanted($sandboxSession->workspaceKey)) {
+            try {
+                $sandboxWorkspaceSyncResult->driveChanges = $this->buildCallChanges($sandboxSession, $changedStatusChanges, $seenEntries, $currentEntries, $committedFilesOfCall);
+            } catch (Throwable $callChangesFailure) {
+                $this->getTimingLogger()->warning(sprintf(
+                    'sandboxWorkspace.drive.callChanges workspace=%s: the typed changes of the call were not built (%s: %s)',
+                    $sandboxSession->workspaceKey,
+                    get_class($callChangesFailure),
+                    mb_substr($callChangesFailure->getMessage(), 0, 300)
+                ));
+            }
+        }
         return $sandboxWorkspaceSyncResult;
+    }
+
+    /**
+     * The state of the workspace the last call saw, by path. An entry of the earlier cache form (the signature alone)
+     * is read as one without content facts.
+     *
+     * @return array<string, array{signature: string, kind?: string, sha256?: string, size?: int, from?: string, baseVersionId?: int, nodeId?: int}>
+     */
+    protected function readSeenEntries(string $workspaceKey): array
+    {
+        $cachedEntries = $this->getCache()->get($this->buildCacheKey('seen', $workspaceKey));
+        $seenEntries = [];
+        foreach (is_array($cachedEntries) ? $cachedEntries : [] as $path => $cachedEntry) {
+            $seenEntries[(string)$path] = is_array($cachedEntry) ? $cachedEntry : ['signature' => (string)$cachedEntry];
+        }
+        return $seenEntries;
+    }
+
+    /**
+     * What the seen state keeps of one status change: its signature, and the facts a later call needs to say what was
+     * at the path before it (kind, sha256, size, the path it was moved from, the base version, the node).
+     *
+     * @param array<string, mixed> $statusChange
+     * @return array{signature: string, kind: string, sha256: string, size: int, from: string, baseVersionId: int, nodeId: int}
+     */
+    public static function buildSeenEntry(array $statusChange): array
+    {
+        return [
+            'signature' => static::buildChangeSignature($statusChange),
+            'kind' => (string)($statusChange['kind'] ?? ''),
+            'sha256' => strtolower((string)($statusChange['sha256'] ?? '')),
+            'size' => (int)($statusChange['size'] ?? 0),
+            'from' => (string)($statusChange['from'] ?? ''),
+            'baseVersionId' => (int)($statusChange['baseVersionId'] ?? 0),
+            'nodeId' => (int)($statusChange['nodeId'] ?? 0),
+        ];
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The typed changes of a call (for a caller that records them)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * What one call changed, as typed records. The runner's status is cumulative against the committed base, so the
+     * changes of a call are the union of the paths seen before and now:
+     *
+     * - a path that is new in the status or differs from what was seen: added, modified, deleted or renamed, with the
+     *   content before taken from the state seen (a later change of the same path) or from the base version (its
+     *   first change);
+     * - a path that left the status: it went back to its base (MODIFIED; a restored file ADDED, a rename taken back
+     *   RENAMED), or it was a file never committed that is gone (DELETED). Where the file is small enough it is read
+     *   once to tell this from a base that moved to the content (a commit), which is no change;
+     * - a file committed while the call ran (`drive commit` inside a command) whose content no earlier call saw: it
+     *   never shows in a status, and it carries its drive version at once.
+     *
+     * The texts are read under the limits of the call ({@see SandboxCallChangesService}): the old bytes from the
+     * runner's blob cache (the snapshot of the last save, else the committed base, whose sha256 the change then
+     * names), the new bytes from the file. The folders the call created come first.
+     *
+     * @param array<string, array<string, mixed>> $changedStatusChanges the status changes this call made, by path
+     * @param array<string, array<string, mixed>> $seenEntries the state before the call, by path
+     * @param array<string, array<string, mixed>> $currentEntries the state after the call, by path
+     * @param array<int, array{file: DriveWorkingCopyFile, seenEntry: array<string, mixed>|null}> $committedFilesOfCall
+     * @return SandboxDriveChanges
+     * @throws InternalErrorException
+     */
+    protected function buildCallChanges(SandboxSession $sandboxSession, array $changedStatusChanges, array $seenEntries, array $currentEntries, array $committedFilesOfCall): SandboxDriveChanges
+    {
+        $sandboxDriveSessionState = $this->findSessionState($sandboxSession);
+        $operatorAccountId = (int)($sandboxDriveSessionState?->operatorAccountId ?? 0);
+        $sandboxCallChangesService = $this->getSandboxCallChangesService();
+        $sandboxCallChangeBudget = $sandboxCallChangesService->startBudget();
+        $sandboxWorkspacesService = $this->getSandboxWorkspacesService();
+
+        $committedPaths = [];
+        foreach ($committedFilesOfCall as $committedFileOfCall) {
+            $committedPaths[$committedFileOfCall['file']->path] = true;
+        }
+        $renameSources = [];
+        foreach ($currentEntries as $currentEntry) {
+            if (($currentEntry['from'] ?? '') !== '') {
+                $renameSources[$currentEntry['from']] = true;
+            }
+        }
+        $vanishedEntries = [];
+        foreach ($seenEntries as $path => $seenEntry) {
+            if (!isset($currentEntries[$path]) && !isset($committedPaths[$path]) && !isset($renameSources[$path])) {
+                $vanishedEntries[$path] = $seenEntry;
+            }
+        }
+        // the base versions the changed paths were made from, in one read
+        $baseVersionIds = [];
+        foreach ($changedStatusChanges as $statusChange) {
+            $baseVersionIds[] = (int)($statusChange['baseVersionId'] ?? 0);
+        }
+        foreach ($vanishedEntries as $vanishedEntry) {
+            $baseVersionIds[] = (int)($vanishedEntry['baseVersionId'] ?? 0);
+        }
+        foreach ($committedFilesOfCall as $committedFileOfCall) {
+            $baseVersionIds[] = (int)($committedFileOfCall['file']->previousVersionId ?? 0);
+        }
+        $versionFactsById = $this->findVersionFacts($baseVersionIds, $operatorAccountId);
+
+        $callChanges = [];
+        foreach ($changedStatusChanges as $path => $statusChange) {
+            $seenEntry = $seenEntries[$path] ?? null;
+            $baseFacts = $versionFactsById[(int)($statusChange['baseVersionId'] ?? 0)] ?? null;
+            $sandboxDriveChange = $this->buildCallChangeOfStatusChange($statusChange, $seenEntry, $baseFacts);
+            if ($sandboxDriveChange === null) {
+                continue;
+            }
+            if ($sandboxDriveChange->diffState === null) {
+                $knownTexts = $sandboxWorkspacesService->findKnownTextsOfCallFile((string)$path);
+                $sandboxCallChangesService->readTextsOfChange(
+                    $sandboxDriveChange,
+                    $sandboxCallChangeBudget,
+                    $sandboxDriveChange->sha256Before === null ? null : fn(SandboxCallChangeBudget $budget): ?string => $this->readBytesBeforeChange($sandboxSession, $sandboxDriveChange, $baseFacts, $budget),
+                    fn(SandboxCallChangeBudget $budget): ?string => $this->readRunnerFileOrNull($sandboxSession, (string)$path, $budget),
+                    $knownTexts['before'],
+                    $knownTexts['after']
+                );
+            }
+            $callChanges[] = $sandboxDriveChange;
+        }
+        foreach ($committedFilesOfCall as $committedFileOfCall) {
+            $sandboxDriveChange = $this->buildCallChangeOfCommittedFile($sandboxSession, $committedFileOfCall['file'], $committedFileOfCall['seenEntry'], $versionFactsById, $operatorAccountId, $sandboxCallChangeBudget);
+            if ($sandboxDriveChange !== null) {
+                $callChanges[] = $sandboxDriveChange;
+            }
+        }
+        foreach ($vanishedEntries as $path => $vanishedEntry) {
+            $baseFacts = $versionFactsById[(int)($vanishedEntry['baseVersionId'] ?? 0)] ?? null;
+            $sandboxDriveChange = $this->buildCallChangeOfVanishedPath($sandboxSession, (string)$path, $vanishedEntry, $baseFacts, $sandboxCallChangeBudget);
+            if ($sandboxDriveChange !== null) {
+                $callChanges[] = $sandboxDriveChange;
+            }
+        }
+
+        $scratchDriveSpaceId = $this->findScratchDriveSpaceId($sandboxSession->workspaceKey);
+        $ownDriveSpaceId = (int)($sandboxDriveSessionState?->driveSpaceId ?? 0);
+        $addedPaths = [];
+        foreach ($callChanges as $callChange) {
+            if ($callChange->changeType === SandboxDriveChange::CHANGE_ADDED && !str_starts_with($callChange->path, AgentDriveMount::MOUNTED_SPACES_FOLDER . '/')) {
+                $addedPaths[] = $callChange->path;
+            }
+        }
+        if ($addedPaths !== [] && $ownDriveSpaceId > 0) {
+            $isFolderKnown = $this->buildFolderKnownCheck($sandboxSession->workspaceKey, $ownDriveSpaceId, $operatorAccountId, array_merge(array_keys($seenEntries), array_keys(array_diff_key($currentEntries, array_flip($addedPaths)))));
+            // the folders a call created come before the files it put into them
+            $callChanges = array_merge($sandboxCallChangesService->buildCreatedDirectoryChanges($addedPaths, $isFolderKnown), $callChanges);
+        }
+        $sandboxDriveChanges = new SandboxDriveChanges();
+        foreach ($callChanges as $callChange) {
+            $this->applyMountFacts($callChange, $sandboxDriveSessionState, $scratchDriveSpaceId > 0);
+            $sandboxDriveChanges->add($callChange);
+        }
+        return $sandboxDriveChanges;
+    }
+
+    /**
+     * One status change of the call as a typed record; null when the call did not change the content (only the
+     * change's kind against a moved base). What was at the path before the call is the state the last call saw, else
+     * the committed base.
+     *
+     * @param array<string, mixed> $statusChange
+     * @param array<string, mixed>|null $seenEntry the path as the last call saw it
+     * @param array{sha256: string|null, size: int|null}|null $baseFacts the base version of the path
+     */
+    protected function buildCallChangeOfStatusChange(array $statusChange, ?array $seenEntry, ?array $baseFacts): ?SandboxDriveChange
+    {
+        $kind = (string)($statusChange['kind'] ?? '');
+        $sha256 = strtolower((string)($statusChange['sha256'] ?? ''));
+        $isGoneNow = $kind === 'deleted';
+        // an entry of the earlier cache form holds no content facts: the base answers instead
+        $hasSeenFacts = $seenEntry !== null && isset($seenEntry['kind']);
+        $wasThereBefore = $hasSeenFacts ? $seenEntry['kind'] !== 'deleted' : $kind !== 'added';
+        if ($isGoneNow && !$wasThereBefore) {
+            return null;
+        }
+        $sandboxDriveChange = new SandboxDriveChange();
+        $sandboxDriveChange->path = (string)($statusChange['path'] ?? '');
+        $sandboxDriveChange->sha256After = $isGoneNow || $sha256 === '' ? null : $sha256;
+        $sandboxDriveChange->sizeBytes = $isGoneNow || !isset($statusChange['size']) ? null : (int)$statusChange['size'];
+        $sandboxDriveChange->previousDriveFileVersionId = (int)($statusChange['baseVersionId'] ?? 0) ?: null;
+        $sandboxDriveChange->driveNodeId = (int)($statusChange['nodeId'] ?? 0) ?: null;
+        if ($hasSeenFacts && $wasThereBefore) {
+            $sandboxDriveChange->sha256Before = ($seenEntry['sha256'] ?? '') !== '' ? (string)$seenEntry['sha256'] : null;
+            $sandboxDriveChange->sizeBefore = isset($seenEntry['size']) ? (int)$seenEntry['size'] : null;
+        } elseif ($wasThereBefore) {
+            $sandboxDriveChange->sha256Before = $baseFacts['sha256'] ?? null;
+            $sandboxDriveChange->sizeBefore = $baseFacts['size'] ?? null;
+        }
+        $from = (string)($statusChange['from'] ?? '');
+        $isRenamedByCall = $kind === 'renamed' && $from !== '' && (!$hasSeenFacts || ($seenEntry['from'] ?? '') !== $from);
+        if ($isGoneNow) {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_DELETED;
+        } elseif (!$wasThereBefore) {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_ADDED;
+        } elseif ($isRenamedByCall) {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_RENAMED;
+            $sandboxDriveChange->previousPath = $from;
+        } else {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_MODIFIED;
+            if ($sandboxDriveChange->sha256Before !== null && $sandboxDriveChange->sha256Before === $sandboxDriveChange->sha256After) {
+                return null;
+            }
+        }
+        if ((string)($statusChange['type'] ?? 'file') === 'link') {
+            $sandboxDriveChange->diffState = SandboxDriveChange::DIFF_STATE_NONE;
+        }
+        return $sandboxDriveChange;
+    }
+
+    /**
+     * The content before a change, from the runner's blob cache: the content the last call saw (its saved snapshot),
+     * else the committed base; the change then names the base as what it is compared with.
+     *
+     * @param array{sha256: string|null, size: int|null}|null $baseFacts
+     * @throws SandboxRunnerException
+     */
+    protected function readBytesBeforeChange(SandboxSession $sandboxSession, SandboxDriveChange $sandboxDriveChange, ?array $baseFacts, SandboxCallChangeBudget $sandboxCallChangeBudget): ?string
+    {
+        $bytesBefore = $this->readRunnerBlobOrNull($sandboxSession, (string)$sandboxDriveChange->sha256Before, $sandboxCallChangeBudget);
+        $baseSha256 = $baseFacts['sha256'] ?? null;
+        if ($bytesBefore !== null || $baseSha256 === null || $baseSha256 === $sandboxDriveChange->sha256Before) {
+            return $bytesBefore;
+        }
+        if (!$sandboxCallChangeBudget->isWithinTextLimit($baseFacts['size'] ?? null) || !$sandboxCallChangeBudget->isTimeLeft()) {
+            return null;
+        }
+        $bytesOfBase = $this->readRunnerBlobOrNull($sandboxSession, $baseSha256, $sandboxCallChangeBudget);
+        if ($bytesOfBase !== null) {
+            $sandboxDriveChange->sha256Before = $baseSha256;
+            $sandboxDriveChange->sizeBefore = $baseFacts['size'] ?? strlen($bytesOfBase);
+        }
+        return $bytesOfBase;
+    }
+
+    /**
+     * A path that left the status since the last call, as a typed record; null when nothing changed for the call (the
+     * base moved to the content: a commit elsewhere). The file is read once where it can be a text, to tell the two
+     * apart and to hold the content after; otherwise the state seen is trusted and the record has no texts.
+     *
+     * @param array<string, mixed> $seenEntry
+     * @param array{sha256: string|null, size: int|null}|null $baseFacts
+     */
+    protected function buildCallChangeOfVanishedPath(SandboxSession $sandboxSession, string $path, array $seenEntry, ?array $baseFacts, SandboxCallChangeBudget $sandboxCallChangeBudget): ?SandboxDriveChange
+    {
+        $seenKind = (string)($seenEntry['kind'] ?? '');
+        $seenSha256 = ($seenEntry['sha256'] ?? '') !== '' ? (string)$seenEntry['sha256'] : null;
+        if ($seenKind === '' || ($seenSha256 === null && $seenKind !== 'deleted')) {
+            return null;
+        }
+        $seenSize = isset($seenEntry['size']) ? (int)$seenEntry['size'] : null;
+        $sandboxCallChangesService = $this->getSandboxCallChangesService();
+        // the file as it is now: the committed base when the path went back to it, the content seen when the base moved
+        $sizeNow = $seenKind === 'added' ? $seenSize : ($baseFacts['size'] ?? null);
+        $isBinaryPath = $sandboxCallChangesService->isKnownBinaryPath($path);
+        $isReadNow = false;
+        $bytesNow = null;
+        if (!$isBinaryPath && $sandboxCallChangeBudget->isWithinTextLimit($sizeNow) && $sandboxCallChangeBudget->isTimeLeft() && $sandboxCallChangeBudget->takeFile()) {
+            try {
+                $bytesNow = $this->readRunnerFileOrNull($sandboxSession, $path, $sandboxCallChangeBudget);
+                $isReadNow = true;
+            } catch (SandboxRunnerException $sandboxRunnerException) {
+                $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive.callChanges workspace=%s: a file that left the status was not read (%s)', $sandboxSession->workspaceKey, $sandboxRunnerException->runnerErrorCode));
+            }
+        }
+        $sha256Now = $bytesNow !== null ? hash('sha256', $bytesNow) : null;
+        $sandboxDriveChange = new SandboxDriveChange();
+        $sandboxDriveChange->path = $path;
+        $sandboxDriveChange->driveNodeId = (int)($seenEntry['nodeId'] ?? 0) ?: null;
+        $sandboxDriveChange->previousDriveFileVersionId = (int)($seenEntry['baseVersionId'] ?? 0) ?: null;
+        $stateWithoutTexts = match (true) {
+            $isBinaryPath => SandboxDriveChange::DIFF_STATE_BINARY,
+            $sizeNow !== null && !$sandboxCallChangeBudget->isWithinTextLimit($sizeNow) => SandboxDriveChange::DIFF_STATE_TOO_LARGE,
+            default => SandboxDriveChange::DIFF_STATE_UNAVAILABLE,
+        };
+        if ($seenKind === 'deleted') {
+            // the deleted file is back, or the deletion was committed
+            if ($isReadNow && $bytesNow === null) {
+                return null;
+            }
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_ADDED;
+            $sandboxDriveChange->sha256After = $sha256Now ?? ($baseFacts['sha256'] ?? null);
+            $sandboxDriveChange->sizeBytes = $bytesNow !== null ? strlen($bytesNow) : ($baseFacts['size'] ?? null);
+            $sandboxDriveChange->textAfter = $bytesNow;
+            $sandboxDriveChange->diffState = $bytesNow !== null ? null : $stateWithoutTexts;
+            return $sandboxDriveChange;
+        }
+        if ($isReadNow && $sha256Now === $seenSha256) {
+            // the content seen is the base now: committed, not changed by this call
+            return null;
+        }
+        if ($seenKind === 'renamed') {
+            if ($isReadNow && $bytesNow !== null) {
+                return null;
+            }
+            // the rename was taken back: the file is at its old path again
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_RENAMED;
+            $sandboxDriveChange->previousPath = $path;
+            $sandboxDriveChange->path = (string)($seenEntry['from'] ?? '') !== '' ? (string)$seenEntry['from'] : $path;
+            $sandboxDriveChange->sha256Before = $seenSha256;
+            $sandboxDriveChange->sizeBefore = $seenSize;
+            $sandboxDriveChange->sha256After = $baseFacts['sha256'] ?? null;
+            $sandboxDriveChange->sizeBytes = $baseFacts['size'] ?? null;
+            $sandboxDriveChange->diffState = SandboxDriveChange::DIFF_STATE_NONE;
+            return $sandboxDriveChange;
+        }
+        $sandboxDriveChange->sha256Before = $seenSha256;
+        $sandboxDriveChange->sizeBefore = $seenSize;
+        if ($seenKind === 'added') {
+            if ($isReadNow && $bytesNow !== null) {
+                return null;
+            }
+            // a file never committed that is gone
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_DELETED;
+            $sandboxDriveChange->previousDriveFileVersionId = null;
+        } else {
+            if ($isReadNow && $bytesNow === null) {
+                return null;
+            }
+            // back at the committed base
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_MODIFIED;
+            $sandboxDriveChange->sha256After = $sha256Now ?? ($baseFacts['sha256'] ?? null);
+            $sandboxDriveChange->sizeBytes = $bytesNow !== null ? strlen($bytesNow) : ($baseFacts['size'] ?? null);
+            if ($bytesNow === null) {
+                $sandboxDriveChange->diffState = $stateWithoutTexts;
+                return $sandboxDriveChange;
+            }
+            $sandboxDriveChange->textAfter = $bytesNow;
+        }
+        // the content before is the snapshot of the last save, while the runner still holds it
+        $bytesBefore = null;
+        if (!$isBinaryPath && $sandboxCallChangeBudget->isWithinTextLimit($seenSize) && $sandboxCallChangeBudget->isTimeLeft() && ($isReadNow || $sandboxCallChangeBudget->takeFile())) {
+            try {
+                $bytesBefore = $this->readRunnerBlobOrNull($sandboxSession, (string)$seenSha256, $sandboxCallChangeBudget);
+            } catch (SandboxRunnerException $sandboxRunnerException) {
+                $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive.callChanges workspace=%s: the snapshot of a file that left the status was not read (%s)', $sandboxSession->workspaceKey, $sandboxRunnerException->runnerErrorCode));
+            }
+        }
+        if ($bytesBefore !== null) {
+            $sandboxDriveChange->textBefore = $bytesBefore;
+        } elseif ($sandboxDriveChange->changeType === SandboxDriveChange::CHANGE_MODIFIED) {
+            $sandboxDriveChange->textAfter = null;
+            $sandboxDriveChange->diffState = $stateWithoutTexts;
+        }
+        return $sandboxDriveChange;
+    }
+
+    /**
+     * A file committed while the call ran, as a typed record with its drive version; null when an earlier call saw
+     * that content already (its record is completed by {@see noteCommittedFiles()}) or the call saw it deleted.
+     *
+     * @param array<string, mixed>|null $seenEntry the path as the last call saw it
+     * @param array<int, array{sha256: string|null, size: int|null}> $versionFactsById
+     */
+    protected function buildCallChangeOfCommittedFile(SandboxSession $sandboxSession, DriveWorkingCopyFile $committedFile, ?array $seenEntry, array $versionFactsById, int $operatorAccountId, SandboxCallChangeBudget $sandboxCallChangeBudget): ?SandboxDriveChange
+    {
+        $isDeleted = $committedFile->changeKind === DriveWorkingCopyEntry::CHANGE_DELETED;
+        $sha256 = $committedFile->sha256 !== null ? strtolower($committedFile->sha256) : null;
+        $hasSeenFacts = $seenEntry !== null && isset($seenEntry['kind']);
+        if ($hasSeenFacts && ($isDeleted ? $seenEntry['kind'] === 'deleted' : ($seenEntry['sha256'] ?? '') === $sha256)) {
+            return null;
+        }
+        $previousVersionId = (int)($committedFile->previousVersionId ?? 0) ?: null;
+        $previousFacts = $previousVersionId !== null ? ($versionFactsById[$previousVersionId] ?? null) : null;
+        $sandboxDriveChange = new SandboxDriveChange();
+        $sandboxDriveChange->path = $committedFile->path;
+        $sandboxDriveChange->driveNodeId = $committedFile->driveNodeId;
+        $sandboxDriveChange->driveFileVersionId = $isDeleted ? null : $committedFile->versionId;
+        $sandboxDriveChange->previousDriveFileVersionId = $previousVersionId;
+        $sandboxDriveChange->sha256After = $isDeleted ? null : $sha256;
+        $sandboxDriveChange->sizeBytes = $isDeleted ? null : $committedFile->sizeBytes;
+        if ($hasSeenFacts && $seenEntry['kind'] !== 'deleted') {
+            $sandboxDriveChange->sha256Before = ($seenEntry['sha256'] ?? '') !== '' ? (string)$seenEntry['sha256'] : null;
+            $sandboxDriveChange->sizeBefore = isset($seenEntry['size']) ? (int)$seenEntry['size'] : null;
+        } elseif (!$hasSeenFacts && $previousFacts !== null) {
+            $sandboxDriveChange->sha256Before = $previousFacts['sha256'];
+            $sandboxDriveChange->sizeBefore = $previousFacts['size'];
+        }
+        $wasThereBefore = $sandboxDriveChange->sha256Before !== null || ($isDeleted && !$hasSeenFacts);
+        if ($isDeleted) {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_DELETED;
+        } elseif ($committedFile->previousPath !== null && $committedFile->previousPath !== $committedFile->path) {
+            $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_RENAMED;
+            $sandboxDriveChange->previousPath = $committedFile->previousPath;
+        } else {
+            $sandboxDriveChange->changeType = $wasThereBefore ? SandboxDriveChange::CHANGE_MODIFIED : SandboxDriveChange::CHANGE_ADDED;
+        }
+        $knownTexts = $this->getSandboxWorkspacesService()->findKnownTextsOfCallFile($committedFile->path);
+        $this->getSandboxCallChangesService()->readTextsOfChange(
+            $sandboxDriveChange,
+            $sandboxCallChangeBudget,
+            $sandboxDriveChange->sha256Before === null ? null : function (SandboxCallChangeBudget $budget) use ($sandboxSession, $sandboxDriveChange, $committedFile, $previousVersionId, $previousFacts, $operatorAccountId): ?string {
+                // the commit moved the base, so the runner may hold the old blob no longer: the drive's version answers then
+                $bytesBefore = $this->readRunnerBlobOrNull($sandboxSession, (string)$sandboxDriveChange->sha256Before, $budget);
+                if ($bytesBefore !== null || $previousVersionId === null || ($previousFacts['sha256'] ?? null) !== $sandboxDriveChange->sha256Before) {
+                    return $bytesBefore;
+                }
+                return $this->readVersionBytesOrNull((int)$committedFile->driveNodeId, $previousVersionId, $operatorAccountId, $budget->textMaxBytesPerSide);
+            },
+            fn(SandboxCallChangeBudget $budget): ?string => $this->readRunnerFileOrNull($sandboxSession, $committedFile->path, $budget),
+            $knownTexts['before'],
+            $knownTexts['after']
+        );
+        return $sandboxDriveChange;
+    }
+
+    /**
+     * Where a change lies: the own drive of the workspace (a scratch drive of an isolated run counts as scratch), or
+     * a space mounted below drivespaces/<mountName>/, whose path is then the path inside the mount.
+     */
+    protected function applyMountFacts(SandboxDriveChange $sandboxDriveChange, ?SandboxDriveSessionState $sandboxDriveSessionState, bool $isScratchDrive): void
+    {
+        $mountedSpacesPrefix = AgentDriveMount::MOUNTED_SPACES_FOLDER . '/';
+        if (!str_starts_with($sandboxDriveChange->path, $mountedSpacesPrefix)) {
+            $sandboxDriveChange->mountKind = $isScratchDrive ? SandboxDriveChange::MOUNT_KIND_SCRATCH : SandboxDriveChange::MOUNT_KIND_OWN_DRIVE;
+            $sandboxDriveChange->driveSpaceId = (int)($sandboxDriveSessionState?->driveSpaceId ?? 0) ?: null;
+            return;
+        }
+        $pathParts = explode('/', substr($sandboxDriveChange->path, strlen($mountedSpacesPrefix)), 2);
+        $mountName = $pathParts[0];
+        $sandboxDriveMountState = $sandboxDriveSessionState?->mountStates->findByMountName($mountName);
+        $sandboxDriveChange->mountKind = $sandboxDriveMountState?->mountKind ?? SandboxDriveChange::MOUNT_KIND_SHARED_DRIVE;
+        $sandboxDriveChange->mountName = $mountName;
+        $sandboxDriveChange->driveSpaceId = $sandboxDriveMountState !== null ? $sandboxDriveMountState->driveSpaceId : null;
+        $sandboxDriveChange->path = $pathParts[1] ?? '';
+        $previousPathPrefix = $mountedSpacesPrefix . $mountName . '/';
+        if ($sandboxDriveChange->previousPath !== null && str_starts_with($sandboxDriveChange->previousPath, $previousPathPrefix)) {
+            $sandboxDriveChange->previousPath = substr($sandboxDriveChange->previousPath, strlen($previousPathPrefix));
+        }
+    }
+
+    /**
+     * Whether a folder of the own drive was there before the call: a path the last call saw or the call did not add
+     * lies below it, or the drive holds the folder. The drive is asked at most {@see MAX_FOLDER_LOOKUPS_PER_CALL}
+     * times per call (a folder not asked for counts as known: no record); folders found are remembered with the
+     * session's cache.
+     *
+     * @param string[] $knownPaths paths that were there before the call
+     * @return callable(string): bool
+     */
+    protected function buildFolderKnownCheck(string $workspaceKey, int $driveSpaceId, int $operatorAccountId, array $knownPaths): callable
+    {
+        $foldersKey = $this->buildCacheKey('folders', $workspaceKey);
+        $cachedFolders = $this->getCache()->get($foldersKey);
+        $knownFolders = is_array($cachedFolders) ? array_fill_keys(array_map('strval', $cachedFolders), true) : [];
+        $lookupCount = 0;
+        return function (string $folderPath) use ($knownPaths, &$knownFolders, &$lookupCount, $foldersKey, $driveSpaceId, $operatorAccountId): bool {
+            if (isset($knownFolders[$folderPath])) {
+                return true;
+            }
+            foreach ($knownPaths as $knownPath) {
+                if (str_starts_with((string)$knownPath, $folderPath . '/')) {
+                    return true;
+                }
+            }
+            if ($lookupCount >= static::MAX_FOLDER_LOOKUPS_PER_CALL) {
+                return true;
+            }
+            $lookupCount++;
+            if (!$this->isFolderInDrive($driveSpaceId, $folderPath, $operatorAccountId)) {
+                return false;
+            }
+            if (count($knownFolders) < static::MAX_REMEMBERED_FOLDERS) {
+                $knownFolders[$folderPath] = true;
+                $this->getCache()->set($foldersKey, array_keys($knownFolders), SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+            }
+            return true;
+        };
+    }
+
+    /**
+     * Whether the drive holds a live folder at the path. A failed lookup is logged and counts as "there" (no record
+     * of a created folder is made on a guess).
+     */
+    protected function isFolderInDrive(int $driveSpaceId, string $folderPath, int $operatorAccountId): bool
+    {
+        try {
+            return $this->runAsOperator($operatorAccountId, function () use ($driveSpaceId, $folderPath): bool {
+                $driveSpace = $this->findDriveSpaceAsSystem($driveSpaceId);
+                return $driveSpace === null || $this->getDriveNodesService()->findNodeByPath($driveSpace, $folderPath) !== null;
+            });
+        } catch (Throwable $lookupFailure) {
+            $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive.callChanges: the folder lookup in drive space %d failed (%s: %s)', $driveSpaceId, get_class($lookupFailure), mb_substr($lookupFailure->getMessage(), 0, 300)));
+            return true;
+        }
+    }
+
+    /**
+     * sha256 and size of drive versions, by version id, under the operator's rights; at most
+     * {@see MAX_VERSION_FACTS_PER_CALL} versions (the rest stays unknown). A failed read is logged and answers nothing.
+     *
+     * @param int[] $driveFileVersionIds
+     * @return array<int, array{sha256: string|null, size: int|null}>
+     */
+    protected function findVersionFacts(array $driveFileVersionIds, int $operatorAccountId): array
+    {
+        $driveFileVersionIds = array_slice(array_values(array_unique(array_filter(array_map('intval', $driveFileVersionIds), static fn(int $driveFileVersionId): bool => $driveFileVersionId > 0))), 0, static::MAX_VERSION_FACTS_PER_CALL);
+        if ($driveFileVersionIds === []) {
+            return [];
+        }
+        try {
+            $driveFileVersions = $this->runAsOperator($operatorAccountId, fn(): DriveFileVersions => $this->getDriveVersionsService()->findVersionsByIds($driveFileVersionIds));
+        } catch (Throwable $lookupFailure) {
+            $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive.callChanges: the base versions were not read (%s: %s)', get_class($lookupFailure), mb_substr($lookupFailure->getMessage(), 0, 300)));
+            return [];
+        }
+        $versionFactsById = [];
+        foreach ($driveFileVersions->getElements() as $driveFileVersion) {
+            $versionFactsById[(int)$driveFileVersion->id] = [
+                'sha256' => $driveFileVersion->sha256 !== null ? strtolower($driveFileVersion->sha256) : null,
+                'size' => $driveFileVersion->sizeBytes !== null ? (int)$driveFileVersion->sizeBytes : null,
+            ];
+        }
+        return $versionFactsById;
+    }
+
+    /**
+     * The bytes of a drive version through the drive's own checked read (released content only), under the operator's
+     * rights; null when the drive does not offer the read, refuses it or the content is larger than the limit.
+     */
+    protected function readVersionBytesOrNull(int $driveNodeId, int $driveFileVersionId, int $operatorAccountId, int $maxBytes): ?string
+    {
+        $driveVersionsService = $this->getDriveVersionsService();
+        if ($driveNodeId <= 0 || !method_exists($driveVersionsService, 'readVersionContent')) {
+            return null;
+        }
+        try {
+            return $this->runAsOperator($operatorAccountId, function () use ($driveVersionsService, $driveNodeId, $driveFileVersionId, $maxBytes): ?string {
+                $driveNode = $this->getDriveNodesService()->find($driveNodeId, false);
+                $driveFileVersion = $driveVersionsService->find($driveFileVersionId, false);
+                if (!$driveNode instanceof DriveNode || !$driveFileVersion instanceof DriveFileVersion) {
+                    return null;
+                }
+                return $driveVersionsService->readVersionContent($driveNode, $driveFileVersion, $maxBytes);
+            });
+        } catch (NotFoundException|ForbiddenException|BadRequestException) {
+            // the drive releases no content of that version to the operator: the change has no text before
+            return null;
+        }
+    }
+
+    /**
+     * @return string|null the bytes of a workspace file; null without such a file
+     * @throws SandboxRunnerException any other refusal
+     */
+    protected function readRunnerFileOrNull(SandboxSession $sandboxSession, string $path, SandboxCallChangeBudget $sandboxCallChangeBudget): ?string
+    {
+        try {
+            return $this->getSandboxRunnerClientService()->readFileBytesWithin($sandboxSession->runnerAddress, $sandboxSession->sessionId, $path, $sandboxCallChangeBudget->getRemainingSeconds());
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::FILE_NOT_FOUND) {
+                return null;
+            }
+            throw $sandboxRunnerException;
+        }
+    }
+
+    /**
+     * @return string|null the bytes of a blob of the runner's drive cache; null when the cache holds it no longer
+     * @throws SandboxRunnerException any other refusal
+     */
+    protected function readRunnerBlobOrNull(SandboxSession $sandboxSession, string $sha256, SandboxCallChangeBudget $sandboxCallChangeBudget): ?string
+    {
+        if ($sha256 === '') {
+            return null;
+        }
+        try {
+            return $this->getSandboxRunnerClientService()->readDriveBlobBytes($sandboxSession->runnerAddress, $sandboxSession->sessionId, $sha256, $sandboxCallChangeBudget->getRemainingSeconds());
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::BLOB_NOT_FOUND || $sandboxRunnerException->runnerStatusCode === 404) {
+                return null;
+            }
+            throw $sandboxRunnerException;
+        }
+    }
+
+    /**
+     * A commit of a working copy, for the record of file changes: the committed paths are the base now, so they leave
+     * the state seen (where it holds the committed content), and the records earlier calls made of that content get
+     * the drive version ({@see completeFileChangesOfCommittedFiles()}). While a call that records its changes runs in
+     * this process (`drive commit` inside a command), the committed files are also kept for its own record. Never
+     * throws: a failure is logged and the commit goes on.
+     */
+    public function noteCommittedFiles(DriveWorkingCopy $driveWorkingCopy, DriveCommitResult $driveCommitResult): void
+    {
+        $workspaceKey = (string)$driveWorkingCopy->workingCopyKey;
+        $committedFiles = $driveCommitResult->committedFiles?->getElements() ?? [];
+        if ($committedFiles === [] || preg_match(SandboxWorkspacesService::WORKSPACE_KEY_PATTERN, $workspaceKey) !== 1) {
+            return;
+        }
+        try {
+            $seenEntries = $this->readSeenEntries($workspaceKey);
+            $isCallRunning = isset($this->committedFilesOfRunningCall[$workspaceKey]);
+            $hasSeenStateChanged = false;
+            foreach ($committedFiles as $committedFile) {
+                $seenEntry = $seenEntries[$committedFile->path] ?? null;
+                if ($isCallRunning) {
+                    $this->committedFilesOfRunningCall[$workspaceKey][] = ['file' => $committedFile, 'seenEntry' => $seenEntry];
+                }
+                if ($seenEntry === null || !isset($seenEntry['kind'])) {
+                    continue;
+                }
+                $isDeleted = $committedFile->changeKind === DriveWorkingCopyEntry::CHANGE_DELETED;
+                $isCommittedContentSeen = $isDeleted
+                    ? $seenEntry['kind'] === 'deleted'
+                    : $committedFile->sha256 !== null && ($seenEntry['sha256'] ?? '') === strtolower($committedFile->sha256);
+                if ($isCommittedContentSeen) {
+                    unset($seenEntries[$committedFile->path]);
+                    $hasSeenStateChanged = true;
+                }
+            }
+            if ($hasSeenStateChanged) {
+                $this->getCache()->set($this->buildCacheKey('seen', $workspaceKey), $seenEntries, SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+            }
+            $this->completeFileChangesOfCommittedFiles($workspaceKey, $committedFiles);
+        } catch (Throwable $noteFailure) {
+            $this->logError(sprintf('sandboxWorkspace.drive.callChanges workspace=%s: the commit was not noted for the record of file changes: %s', $workspaceKey, $noteFailure->getMessage()), $noteFailure);
+        }
+    }
+
+    /**
+     * Completes the records earlier calls made of a committed content with its drive ids (node, new version, the
+     * version it replaced): the records of the workspace's agent space that name the path and hold that sha256 and
+     * have no version yet. Nothing without the recorder (an agents package without file changes), without an agent
+     * space or without a record waiting; a host that keeps no record overrides this.
+     *
+     * @param DriveWorkingCopyFile[] $committedFiles
+     */
+    protected function completeFileChangesOfCommittedFiles(string $workspaceKey, array $committedFiles): void
+    {
+        $agentSpaceId = (int)($this->findBinding($workspaceKey)?->agentSpaceId ?? 0);
+        if ($agentSpaceId <= 0 || !class_exists(AIConversationFileChangesService::class)) {
+            return;
+        }
+        $committedFilesWithVersion = [];
+        foreach ($committedFiles as $committedFile) {
+            if ($committedFile->changeKind !== DriveWorkingCopyEntry::CHANGE_DELETED && $committedFile->sha256 !== null && $committedFile->versionId !== null) {
+                $committedFilesWithVersion[] = $committedFile;
+            }
+        }
+        if ($committedFilesWithVersion === []) {
+            return;
+        }
+        /** @var AIConversationFileChangesService $aiConversationFileChangesService */
+        $aiConversationFileChangesService = DDDService::instance()->getService(AIConversationFileChangesService::class);
+        $conversationIds = $aiConversationFileChangesService->findConversationIdsWithUncommittedSandboxChanges(
+            array_map(static fn(DriveWorkingCopyFile $committedFile): string => strtolower((string)$committedFile->sha256), $committedFilesWithVersion),
+            $agentSpaceId
+        );
+        if ($conversationIds === []) {
+            return;
+        }
+        foreach ($committedFilesWithVersion as $committedFile) {
+            $aiConversationFileChangesService->completeDriveVersionsOfCommittedFile(
+                $conversationIds,
+                $committedFile->path,
+                strtolower((string)$committedFile->sha256),
+                $committedFile->driveNodeId,
+                (int)$committedFile->versionId,
+                (int)($committedFile->previousVersionId ?? 0) ?: null
+            );
+        }
     }
 
     /**
@@ -2237,6 +2947,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         /** @var SandboxWorkspacesService $sandboxWorkspacesService */
         $sandboxWorkspacesService = DDDService::instance()->getService(SandboxWorkspacesService::class);
         return $sandboxWorkspacesService;
+    }
+
+    protected function getSandboxCallChangesService(): SandboxCallChangesService
+    {
+        /** @var SandboxCallChangesService $sandboxCallChangesService */
+        $sandboxCallChangesService = DDDService::instance()->getService(SandboxCallChangesService::class);
+        return $sandboxCallChangesService;
     }
 
     protected function getSandboxRunnerClientService(): SandboxRunnerClientService

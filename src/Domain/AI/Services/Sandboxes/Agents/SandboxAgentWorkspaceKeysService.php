@@ -8,9 +8,11 @@ use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\AIConversation;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
+use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
 use DDD\Infrastructure\Exceptions\ForbiddenException;
 use DDD\Infrastructure\Services\AuthService;
+use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 
 /**
@@ -103,7 +105,27 @@ class SandboxAgentWorkspaceKeysService extends Service
         $sandboxCallContext->operatorAccountId = $operatorAccountId !== null && $operatorAccountId > 0 ? $operatorAccountId : null;
         $turnMessageId = $agentToolCallProvenance?->getSourceUserMessageId() ?? $agentToolCallProvenance?->getToolCallOriginMessageId();
         $sandboxCallContext->turnKey = $turnMessageId !== null ? (string)$turnMessageId : null;
+        $sandboxCallContext->recordsFileChanges = $this->isFileChangeRecordWanted($agentToolCallProvenance);
         return $sandboxCallContext;
+    }
+
+    /**
+     * Whether the file changes of a call are recorded ({@see AIConversationFileChangesService::isRecordedForCall()}):
+     * the save step of the call then also reads what it needs to compare the changed files. False without the
+     * recorder (an agents package without file changes) and for a call it keeps no record of. A host that keeps no
+     * record of sandbox changes overrides this with false.
+     *
+     * @param AgentToolCallProvenance|null $agentToolCallProvenance
+     * @return bool
+     */
+    public function isFileChangeRecordWanted(?AgentToolCallProvenance $agentToolCallProvenance): bool
+    {
+        if ($agentToolCallProvenance === null || !class_exists(AIConversationFileChangesService::class)) {
+            return false;
+        }
+        /** @var AIConversationFileChangesService $aiConversationFileChangesService */
+        $aiConversationFileChangesService = DDDService::instance()->getService(AIConversationFileChangesService::class);
+        return $aiConversationFileChangesService->isRecordedForCall($agentToolCallProvenance);
     }
 
     /**

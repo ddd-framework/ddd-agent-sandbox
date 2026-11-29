@@ -18,7 +18,7 @@ class SandboxShellMCPPackageTest extends TestCase
 
     public function testTheLeftOutLineNamesTheSpillFile(): void
     {
-        self::assertStringContainsString('readFile {"path": ".runner/out-2.log", "offset": 41}', SandboxShellMCPPackage::buildLeftOutLine(1000, '.runner/out-2.log', 41));
+        self::assertStringContainsString('readWorkspaceFile {"path": ".runner/out-2.log", "offset": 41}', SandboxShellMCPPackage::buildLeftOutLine(1000, '.runner/out-2.log', 41));
         self::assertStringContainsString('no copy of the whole output', SandboxShellMCPPackage::buildLeftOutLine(1000, '', 41));
     }
 

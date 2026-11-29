@@ -9,10 +9,10 @@ namespace DDD\Domain\AI\Services\Sandboxes;
  * the sandbox; PHP only moves files). Each command merges stderr into stdout, so a cut answer is read back whole from
  * the runner's spill file.
  *
- * - The text view of readFile: numbered lines of a text file; xlsx per sheet (values, a formula where no value is
+ * - The text view of readWorkspaceFile: numbered lines of a text file; xlsx per sheet (values, a formula where no value is
  *   cached, hidden sheets named and not shown); docx paragraphs and tables; pptx text per slide; pdf text per page
  *   (pdftotext, else pypdf); a binary file is named with its type. At most 12,000 characters.
- * - The search of searchFiles: ripgrep, newest files first, 200 matches and 8,000 characters at most, the rest counted.
+ * - The search of searchWorkspaceFiles: ripgrep, newest files first, 200 matches and 8,000 characters at most, the rest counted.
  */
 class SandboxFileViewScripts
 {
@@ -191,7 +191,7 @@ PYTHON;
     }
 
     /**
-     * The ripgrep command of searchFiles: matching lines (`path:line:text`) of a pattern, or the matching paths of a
+     * The ripgrep command of searchWorkspaceFiles: matching lines (`path:line:text`) of a pattern, or the matching paths of a
      * glob alone; newest files first; then a line `__TOTAL__ <n>`.
      *
      * @param string|null $pattern

@@ -17,7 +17,7 @@ namespace DDD\Domain\AI\Entities\Sandboxes;
  */
 class SandboxSession
 {
-    /** @var string The shell of the file tools (readFile, searchFiles, the state note) */
+    /** @var string The shell of the file tools (readWorkspaceFile, searchWorkspaceFiles, the state note) */
     public const string FILES_SHELL_NAME = 'files';
 
     /** @var string[] The shells the conversations share */

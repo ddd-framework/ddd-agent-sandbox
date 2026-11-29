@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes;
 
+use DDD\Domain\AI\Entities\Sandboxes\SandboxCallChangeBudget;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDirtyMark;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFileWrite;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFreedScratch;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
@@ -173,6 +176,16 @@ class SandboxWorkspacesService extends Service
     /** @var SandboxCallContext|null Who the current call is for (set by the agent part per tool call) */
     protected ?SandboxCallContext $callContext = null;
 
+    /**
+     * @var array<string, array{before: string|null, after: string|null}> The texts the current call holds itself for
+     * files it writes, by path: the content it read before its write and the content it wrote. The typed changes of
+     * the call take them instead of reading the runner again ({@see noteTextsOfCallFile()}).
+     */
+    protected array $knownTextsOfCall = [];
+
+    /** @var bool[] Paths whose content the coming write reads first, by path ({@see requestTextBeforeWrite()}) */
+    protected array $pathsReadBeforeWrite = [];
+
     /** @var int The files the last {@see releaseSession()} made visible in a live store (the admin's offload answer) */
     public int $lastReleaseCommittedChangeCount = 0;
 
@@ -214,6 +227,8 @@ class SandboxWorkspacesService extends Service
     public function setCallContext(?SandboxCallContext $sandboxCallContext): void
     {
         $this->callContext = $sandboxCallContext;
+        $this->knownTextsOfCall = [];
+        $this->pathsReadBeforeWrite = [];
         if ($sandboxCallContext === null) {
             return;
         }
@@ -229,6 +244,74 @@ class SandboxWorkspacesService extends Service
     public function getCallContext(): ?SandboxCallContext
     {
         return $this->callContext;
+    }
+
+    /**
+     * Whether the save step of the current call also answers the changes as typed records with the texts to compare
+     * ({@see SandboxWorkspaceSyncResult::$driveChanges}): only for a call whose caller records them
+     * ({@see SandboxCallContext::$recordsFileChanges}) in the workspace of that call. A console, a job and the flush
+     * process never ask for them.
+     *
+     * @param string $workspaceKey
+     * @return bool
+     */
+    public function isCallChangeDetailWanted(string $workspaceKey): bool
+    {
+        return $this->callContext !== null
+            && $this->callContext->recordsFileChanges
+            && $this->callContext->workspaceKey === $workspaceKey;
+    }
+
+    /**
+     * Notes a text the current call holds for a file it writes, so the typed change of the file needs no read: the
+     * content before (an edit read the file to change it) and the content after. Nothing without a call that records
+     * its changes.
+     *
+     * @param string $workspaceKey
+     * @param string $relativePath
+     * @param string|null $textBefore null = not held
+     * @param string|null $textAfter null = not held
+     * @return void
+     */
+    public function noteTextsOfCallFile(string $workspaceKey, string $relativePath, ?string $textBefore, ?string $textAfter): void
+    {
+        if (!$this->isCallChangeDetailWanted($workspaceKey)) {
+            return;
+        }
+        $knownTexts = $this->knownTextsOfCall[$relativePath] ?? ['before' => null, 'after' => null];
+        $knownTexts['before'] = $textBefore ?? $knownTexts['before'];
+        $knownTexts['after'] = $textAfter ?? $knownTexts['after'];
+        $this->knownTextsOfCall[$relativePath] = $knownTexts;
+    }
+
+    /**
+     * Asks the coming {@see writeWorkspaceFileBytes()} of a path to read the file's content first, so the change can
+     * be compared with what was there: for a write that replaces an existing file. Nothing without a call that
+     * records its changes, for a file larger than a text is read, and for a file name of a binary format.
+     *
+     * @param string $workspaceKey
+     * @param string $relativePath
+     * @param int|null $sizeBytes the size of the file as it is now; null = not known (nothing is read)
+     * @return void
+     */
+    public function requestTextBeforeWrite(string $workspaceKey, string $relativePath, ?int $sizeBytes): void
+    {
+        if (!$this->isCallChangeDetailWanted($workspaceKey)) {
+            return;
+        }
+        $sandboxCallChangesService = $this->getSandboxCallChangesService();
+        if ($sandboxCallChangesService->startBudget()->isWithinTextLimit($sizeBytes) && !$sandboxCallChangesService->isKnownBinaryPath($relativePath)) {
+            $this->pathsReadBeforeWrite[$relativePath] = true;
+        }
+    }
+
+    /**
+     * @param string $relativePath
+     * @return array{before: string|null, after: string|null} the texts the current call holds for the file
+     */
+    public function findKnownTextsOfCallFile(string $relativePath): array
+    {
+        return $this->knownTextsOfCall[$relativePath] ?? ['before' => null, 'after' => null];
     }
 
     /**
@@ -575,7 +658,8 @@ class SandboxWorkspacesService extends Service
         $sandboxSession = $this->ensureSession($workspaceKey);
         $this->flushBeforeCall($workspaceKey, $conversationKey);
         $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
-        $writeAnswer = $this->runOnSession($workspaceKey, $sandboxSession, function (SandboxSession $session) use ($sandboxRunnerClientService, $relativePath, $bytes): array {
+        $writeAnswer = $this->runOnSession($workspaceKey, $sandboxSession, function (SandboxSession $session) use ($sandboxRunnerClientService, $workspaceKey, $relativePath, $bytes): array {
+            $this->readTextBeforeWrite($session, $workspaceKey, $relativePath);
             $runnerStartedAt = hrtime(true);
             try {
                 return $sandboxRunnerClientService->writeFileBytes($session->runnerAddress, $session->sessionId, $relativePath, $bytes);
@@ -585,12 +669,45 @@ class SandboxWorkspacesService extends Service
         });
         $sandboxSession = $this->lastSessionOfCall ?? $sandboxSession;
         $this->touchSession($sandboxSession);
+        $this->noteTextsOfCallFile($workspaceKey, $relativePath, null, $bytes);
         $sandboxFileWrite = new SandboxFileWrite();
         $sandboxFileWrite->path = (string)($writeAnswer['path'] ?? $relativePath);
         $sandboxFileWrite->size = (int)($writeAnswer['size'] ?? strlen($bytes));
         $sandboxFileWrite->sha256 = (string)($writeAnswer['sha256'] ?? hash('sha256', $bytes));
         $sandboxFileWrite->syncResult = $this->syncWorkspace($sandboxSession, $conversationKey);
         return $sandboxFileWrite;
+    }
+
+    /**
+     * Reads the content of a file the call is about to replace, when the call asked for it
+     * ({@see requestTextBeforeWrite()}) and holds no content before yet. A file that is not there, or a failed read,
+     * leaves nothing: the write goes on either way (a failure is logged).
+     *
+     * @param SandboxSession $sandboxSession
+     * @param string $workspaceKey
+     * @param string $relativePath
+     * @return void
+     */
+    protected function readTextBeforeWrite(SandboxSession $sandboxSession, string $workspaceKey, string $relativePath): void
+    {
+        if (!isset($this->pathsReadBeforeWrite[$relativePath]) || ($this->knownTextsOfCall[$relativePath]['before'] ?? null) !== null) {
+            return;
+        }
+        unset($this->pathsReadBeforeWrite[$relativePath]);
+        try {
+            $textBefore = $this->readFileBytesOrNull($sandboxSession, $relativePath);
+        } catch (Throwable $readFailure) {
+            $this->getTimingLogger()->warning(sprintf(
+                'sandboxWorkspace.callChanges workspace=%s: the content before a write was not read (%s: %s)',
+                $workspaceKey,
+                get_class($readFailure),
+                mb_substr($readFailure->getMessage(), 0, 300)
+            ));
+            return;
+        }
+        if ($textBefore !== null) {
+            $this->noteTextsOfCallFile($workspaceKey, $relativePath, $textBefore, null);
+        }
     }
 
     /**
@@ -1192,10 +1309,19 @@ class SandboxWorkspacesService extends Service
      */
     public function syncWorkspace(SandboxSession $sandboxSession, ?string $conversationKey = null): SandboxWorkspaceSyncResult
     {
-        if (!$this->isUploadInBackground()) {
-            return $this->flushWorkspace($sandboxSession, $conversationKey);
+        if ($this->isUploadInBackground()) {
+            return $this->recordWorkspaceChanges($sandboxSession, $conversationKey);
         }
-        return $this->recordWorkspaceChanges($sandboxSession, $conversationKey);
+        // a live store's save answers no typed changes: they are taken from the call's record step, before the save
+        $sandboxLiveWorkspaceStore = $this->isCallChangeDetailWanted($sandboxSession->workspaceKey) ? $this->findLiveStoreOfWorkspace($sandboxSession->workspaceKey) : null;
+        $liveCallChanges = $sandboxLiveWorkspaceStore?->recordCallChanges($sandboxSession)->driveChanges;
+        $sandboxWorkspaceSyncResult = $this->flushWorkspace($sandboxSession, $conversationKey);
+        if ($sandboxLiveWorkspaceStore !== null) {
+            $sandboxWorkspaceSyncResult->driveChanges = $liveCallChanges;
+        } else {
+            $this->readTextsOfManifestChanges($sandboxSession, $sandboxWorkspaceSyncResult);
+        }
+        return $sandboxWorkspaceSyncResult;
     }
 
     /**
@@ -1234,6 +1360,8 @@ class SandboxWorkspacesService extends Service
         $this->addCallTiming('savedManifestMs', $phaseStartedAt);
         $nextManifest = new SandboxWorkspaceManifest();
         $sandboxWorkspaceSyncResult = $this->compareRunnerManifest($runnerManifest, $seenManifest, $nextManifest, null, $conversationKey);
+        // the texts of the call's changes are read before the flush process starts
+        $this->readTextsOfManifestChanges($sandboxSession, $sandboxWorkspaceSyncResult);
         if ($sandboxWorkspaceSyncResult->hasChanges()) {
             $phaseStartedAt = hrtime(true);
             $this->getCache()->set($this->buildCacheKey('seenManifest', $workspaceKey), $this->buildCacheableManifest($nextManifest), static::MANIFEST_CACHE_SECONDS);
@@ -1443,6 +1571,8 @@ class SandboxWorkspacesService extends Service
         $sandboxWorkspaceSyncResult = new SandboxWorkspaceSyncResult();
         $maxSyncedFileBytes = (int)(Config::get('AI.Sandbox.workspaces.maxSyncedFileBytes') ?? 104857600);
         $storedHashes = [];
+        // a call that records its file changes also gets them as typed records (facts only; the texts are read later)
+        $callChanges = $this->callContext !== null && $this->callContext->recordsFileChanges ? [] : null;
         foreach ((array)($runnerManifest['files'] ?? []) as $runnerEntry) {
             if (!is_array($runnerEntry)) {
                 continue;
@@ -1462,6 +1592,9 @@ class SandboxWorkspacesService extends Service
                 $sandboxWorkspaceSyncResult->addChange($path, SandboxWorkspaceSyncResult::CHANGE_NOT_SAVED, $size);
                 if ($baseFile !== null) {
                     $nextManifest->files->add($baseFile);
+                }
+                if ($callChanges !== null) {
+                    $callChanges[] = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
                 }
                 continue;
             }
@@ -1496,6 +1629,9 @@ class SandboxWorkspacesService extends Service
                 $size,
                 SandboxWorkspaceZones::buildExpiryLabelOfChange($path, $now)
             );
+            if ($callChanges !== null) {
+                $callChanges[] = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
+            }
         }
         if ($realConversationKey !== null && $sandboxWorkspaceSyncResult->hasChanges()) {
             $nextManifest->conversationsLastActiveAt[$realConversationKey] = gmdate('Y-m-d\TH:i:s\Z', $now);
@@ -1504,9 +1640,133 @@ class SandboxWorkspacesService extends Service
             $path = (string)$path;
             if (!$nextManifest->files->hasPath($path) && !static::isExcludedPath($path) && !$sandboxWorkspaceSyncResult->namesPath($path)) {
                 $sandboxWorkspaceSyncResult->addChange($path, SandboxWorkspaceSyncResult::CHANGE_DELETED, $baseFile->size);
+                if ($callChanges !== null) {
+                    $callChanges[] = $this->buildManifestCallChange($path, $baseFile, null, null);
+                }
             }
         }
+        if ($callChanges !== null) {
+            $sandboxWorkspaceSyncResult->driveChanges = $this->buildManifestCallChanges($callChanges, $baseManifest);
+        }
         return $sandboxWorkspaceSyncResult;
+    }
+
+    /**
+     * One change of a manifest workspace as a typed record: new without a base file, deleted without a content after,
+     * changed otherwise; the content before is the base file's.
+     *
+     * @param string $path
+     * @param SandboxWorkspaceManifestFile|null $baseFile the file as the base manifest holds it; null for a new file
+     * @param string|null $sha256After null for a deleted file
+     * @param int|null $sizeAfter null for a deleted file
+     * @return SandboxDriveChange
+     */
+    protected function buildManifestCallChange(string $path, ?SandboxWorkspaceManifestFile $baseFile, ?string $sha256After, ?int $sizeAfter): SandboxDriveChange
+    {
+        $sandboxDriveChange = new SandboxDriveChange();
+        $sandboxDriveChange->path = $path;
+        $sandboxDriveChange->mountKind = SandboxDriveChange::MOUNT_KIND_SCRATCH;
+        $sandboxDriveChange->changeType = match (true) {
+            $sha256After === null => SandboxDriveChange::CHANGE_DELETED,
+            $baseFile === null => SandboxDriveChange::CHANGE_ADDED,
+            default => SandboxDriveChange::CHANGE_MODIFIED,
+        };
+        $sandboxDriveChange->sha256After = $sha256After;
+        $sandboxDriveChange->sizeBytes = $sizeAfter;
+        $sandboxDriveChange->sha256Before = $baseFile?->sha256;
+        $sandboxDriveChange->sizeBefore = $baseFile?->size;
+        return $sandboxDriveChange;
+    }
+
+    /**
+     * The typed changes of a call in a manifest workspace, the folders the call created first: a folder is new when
+     * the base manifest holds no file below it.
+     *
+     * @param SandboxDriveChange[] $callChanges
+     * @param SandboxWorkspaceManifest $baseManifest
+     * @return SandboxDriveChanges
+     */
+    protected function buildManifestCallChanges(array $callChanges, SandboxWorkspaceManifest $baseManifest): SandboxDriveChanges
+    {
+        $addedPaths = [];
+        foreach ($callChanges as $callChange) {
+            if ($callChange->changeType === SandboxDriveChange::CHANGE_ADDED) {
+                $addedPaths[] = $callChange->path;
+            }
+        }
+        $sandboxDriveChanges = new SandboxDriveChanges();
+        if ($addedPaths !== []) {
+            $basePaths = [];
+            foreach ($baseManifest->files as $basePath => $baseFile) {
+                $basePaths[] = (string)$basePath;
+            }
+            $isFolderKnown = static function (string $folderPath) use ($basePaths): bool {
+                foreach ($basePaths as $basePath) {
+                    if (str_starts_with($basePath, $folderPath . '/')) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            foreach ($this->getSandboxCallChangesService()->buildCreatedDirectoryChanges($addedPaths, $isFolderKnown) as $createdDirectoryChange) {
+                $createdDirectoryChange->mountKind = SandboxDriveChange::MOUNT_KIND_SCRATCH;
+                $sandboxDriveChanges->add($createdDirectoryChange);
+            }
+        }
+        foreach ($callChanges as $callChange) {
+            $sandboxDriveChanges->add($callChange);
+        }
+        return $sandboxDriveChanges;
+    }
+
+    /**
+     * Reads the texts of the typed changes of a manifest workspace, under the limits of the call: the content before
+     * from the store (the base manifest's content), the content after from the runner's file; a text the call holds
+     * itself is taken as it is. Nothing when the result carries no typed changes. Never fails the call: a change whose
+     * text cannot be read says so ({@see SandboxCallChangesService::readTextsOfChange()}).
+     *
+     * @param SandboxSession $sandboxSession
+     * @param SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult
+     * @return void
+     */
+    protected function readTextsOfManifestChanges(SandboxSession $sandboxSession, SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult): void
+    {
+        if ($sandboxWorkspaceSyncResult->driveChanges === null || $sandboxWorkspaceSyncResult->driveChanges->count() === 0) {
+            return;
+        }
+        $startedAt = hrtime(true);
+        try {
+            $sandboxCallChangesService = $this->getSandboxCallChangesService();
+            $sandboxCallChangeBudget = $sandboxCallChangesService->startBudget();
+            $sandboxWorkspaceStore = $this->getWorkspaceStore();
+            $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
+            foreach ($sandboxWorkspaceSyncResult->driveChanges->getElements() as $sandboxDriveChange) {
+                $knownTexts = $this->findKnownTextsOfCallFile($sandboxDriveChange->path);
+                $sha256Before = $sandboxDriveChange->sha256Before;
+                $sandboxCallChangesService->readTextsOfChange(
+                    $sandboxDriveChange,
+                    $sandboxCallChangeBudget,
+                    $sha256Before === null ? null : static fn(): string => $sandboxWorkspaceStore->readBlob($sandboxSession->workspaceKey, $sha256Before),
+                    static fn(SandboxCallChangeBudget $budget): string => $sandboxRunnerClientService->readFileBytesWithin(
+                        $sandboxSession->runnerAddress,
+                        $sandboxSession->sessionId,
+                        $sandboxDriveChange->path,
+                        $budget->getRemainingSeconds()
+                    ),
+                    $knownTexts['before'],
+                    $knownTexts['after']
+                );
+            }
+        } catch (Throwable $callChangesFailure) {
+            $this->getTimingLogger()->warning(sprintf(
+                'sandboxWorkspace.callChanges workspace=%s: the texts of the changed files were not read (%s: %s)',
+                $sandboxSession->workspaceKey,
+                get_class($callChangesFailure),
+                mb_substr($callChangesFailure->getMessage(), 0, 300)
+            ));
+        } finally {
+            $this->addCallTiming('callChangesMs', $startedAt);
+        }
     }
 
     /**
@@ -2410,6 +2670,13 @@ class SandboxWorkspacesService extends Service
     /**
      * @return SandboxRunnerClientService
      */
+    protected function getSandboxCallChangesService(): SandboxCallChangesService
+    {
+        /** @var SandboxCallChangesService $sandboxCallChangesService */
+        $sandboxCallChangesService = DDDService::instance()->getService(SandboxCallChangesService::class);
+        return $sandboxCallChangesService;
+    }
+
     protected function getSandboxRunnerClientService(): SandboxRunnerClientService
     {
         /** @var SandboxRunnerClientService $sandboxRunnerClientService */

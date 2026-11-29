@@ -6,6 +6,8 @@ namespace DDD\Presentation\Mcp\Client\Sandbox;
 
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxAccountRights;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Services\Sandboxes\SandboxFileViewScripts;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
@@ -24,6 +26,9 @@ use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ShellRequestDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ViewWorkspaceImagesRequestDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\WriteWorkspaceFileRequestDto;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChange;
+use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChangeDraft;
+use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAdminWithAccessToAllResources;
@@ -48,10 +53,10 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  * conversations; shells, cwd and background jobs live while the session is bound ({@see SandboxWorkspacesService}).
  *
  * The sandbox has no network by default and no tools of the agent: a process that opens a file never calls a tool.
- * Every document is parsed inside the sandbox (the text views of readFile); PHP moves bytes only.
+ * Every document is parsed inside the sandbox (the text views of readWorkspaceFile); PHP moves bytes only.
  *
- * Effects: readFile, searchFiles and viewWorkspaceImages are READ; shell, writeFile and editFile WORKSPACE (they change
- * only this workspace; no consent, no outward effect). shell, readFile and searchFiles return file content the agent
+ * Effects: readWorkspaceFile, searchWorkspaceFiles and viewWorkspaceImages are READ; shell, writeWorkspaceFile and editWorkspaceFile WORKSPACE (they change
+ * only this workspace; no consent, no outward effect). shell, readWorkspaceFile and searchWorkspaceFiles return file content the agent
  * did not necessarily write (a file can come from anywhere a command copied it from), so they declare
  * MCPToolReturnsUntrustedContent and their results are screened.
  *
@@ -86,13 +91,13 @@ class SandboxShellMCPPackage extends MCPPackage
     /** @var string The refusal while the sandbox is not enabled */
     public const string SANDBOX_DISABLED_MESSAGE = 'The sandbox is not enabled in this installation (AI.Sandbox.runner.enabled). Nothing was run.';
 
-    /** @var int Default lines of readFile */
+    /** @var int Default lines of readWorkspaceFile */
     public const int DEFAULT_READ_LINES = 200;
 
-    /** @var int The most lines of readFile */
+    /** @var int The most lines of readWorkspaceFile */
     public const int MAX_READ_LINES = 2000;
 
-    /** @var int The most bytes of writeFile */
+    /** @var int The most bytes of writeWorkspaceFile */
     public const int MAX_WRITE_BYTES = 1048576;
 
     /** @var int The most characters of output a state check reads from fields.output */
@@ -167,6 +172,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $timeoutSeconds = max(1, min($maxTimeoutSeconds, $requestDto->timeoutSeconds ?? $defaultTimeoutSeconds));
         $timeoutSeconds = $this->getSandboxSessionRulesService()->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, $background);
         $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, $command, $timeoutSeconds, $background);
+        $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
         $execResult = $sandboxCommandRun->execAnswer;
         $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
         if ($background) {
@@ -226,13 +232,13 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolEffect(MCPToolEffect::READ, resultIsReusedWithinTurn: false)]
     #[MCPToolSummary('Numbered lines of a workspace file; text views of xlsx, docx, pptx and pdf.')]
     #[MCPToolReturnsUntrustedContent('the content of a workspace file, which may come from a third party')]
-    public function readFile(ReadWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
+    public function readWorkspaceFile(ReadWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
         $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'readFile');
+        $relativePath = $this->normalizePath($requestDto->path, 'readWorkspaceFile');
         $offset = max(1, $requestDto->offset ?? 1);
         $limit = max(1, min(static::MAX_READ_LINES, $requestDto->limit ?? static::DEFAULT_READ_LINES));
         $runnerFilePath = static::findRunnerFilePath($relativePath);
@@ -248,7 +254,7 @@ class SandboxShellMCPPackage extends MCPPackage
         );
         $exitCode = (int)($execResult['exitCode'] ?? 1);
         if ($exitCode === SandboxFileViewScripts::EXIT_NOT_FOUND) {
-            throw new BadRequestException(sprintf('No file %s in the workspace. List the files with searchFiles {"glob": "*"} or shell "ls -R".', $relativePath));
+            throw new BadRequestException(sprintf('No file %s in the workspace. List the files with searchWorkspaceFiles {"glob": "*"} or shell "ls -R".', $relativePath));
         }
         if ($exitCode === SandboxFileViewScripts::EXIT_IS_DIRECTORY) {
             throw new BadRequestException(sprintf('%s is a folder. List it with shell "ls -la %s".', $relativePath, $relativePath));
@@ -358,7 +364,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $execResult = $sandboxWorkspacesService->runFilesToolCommand($workspaceKey, 'stat -c %s -- ' . escapeshellarg($relativePath), 15);
         $sizeText = trim((string)($execResult['stdout']['head'] ?? ''));
         if ((int)($execResult['exitCode'] ?? 1) !== 0 || !ctype_digit($sizeText)) {
-            throw new BadRequestException('no such file in the workspace (list pictures with searchFiles {"glob": "work/*.png"})');
+            throw new BadRequestException('no such file in the workspace (list pictures with searchWorkspaceFiles {"glob": "work/*.png"})');
         }
         static::requireViewableImageSize((int)$sizeText);
         $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
@@ -403,7 +409,7 @@ class SandboxShellMCPPackage extends MCPPackage
 
     /**
      * Writes a whole text file (creates folders; replaces an existing file) and saves it. For a change inside an
-     * existing file use editFile. Excel, Word or PDF files are made by a script run with shell (openpyxl,
+     * existing file use editWorkspaceFile. Excel, Word or PDF files are made by a script run with shell (openpyxl,
      * python-docx, soffice), not written here.
      *
      * @example {"path": "out/top10.py", "content": "import openpyxl\n…"}
@@ -413,13 +419,13 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolEffect(MCPToolEffect::WORKSPACE)]
     #[MCPToolSummary('Write a whole text file into the persistent workspace.')]
     #[MCPToolReturnsTrustedContent('a confirmation of the write (path, size, sync state), never file content')]
-    public function writeFile(WriteWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
+    public function writeWorkspaceFile(WriteWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
         $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'writeFile');
+        $relativePath = $this->normalizePath($requestDto->path, 'writeWorkspaceFile');
         $content = $requestDto->content;
         if ($content === null) {
             throw new BadRequestException('Not written: content is missing. Pass the whole text of the file.');
@@ -427,9 +433,15 @@ class SandboxShellMCPPackage extends MCPPackage
         if (strlen($content) > static::MAX_WRITE_BYTES) {
             throw new BadRequestException(sprintf('Not written: %s is larger than 1 MB. Write a script that produces it and run it with shell.', SandboxWorkspaceSyncResult::formatBytes(strlen($content))));
         }
-        $existedBefore = $sandboxWorkspacesService->findCurrentManifest($workspaceKey)->files->hasPath($relativePath);
+        $fileBefore = $sandboxWorkspacesService->findCurrentManifest($workspaceKey)->files->findByPath($relativePath);
+        $existedBefore = $fileBefore !== null;
+        if ($fileBefore !== null) {
+            // the record of file changes compares the new text with what the write replaces
+            $sandboxWorkspacesService->requestTextBeforeWrite($workspaceKey, $relativePath, $fileBefore->size);
+        }
         $sandboxFreedScratch = new SandboxFreedScratch();
-        $sandboxFileWrite = $this->writeFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $content, $conversationKey, $sandboxFreedScratch);
+        $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $content, $conversationKey, $sandboxFreedScratch);
+        $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
         $responseDto = new SandboxToolResponseDto();
         $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', $relativePath, SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
         $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
@@ -441,7 +453,7 @@ class SandboxShellMCPPackage extends MCPPackage
 
     /**
      * Replaces one exact passage of a workspace text file and saves it: oldText must occur exactly once (copy it from
-     * readFile, without the line numbers, whitespace included); otherwise nothing is changed and the answer says how
+     * readWorkspaceFile, without the line numbers, whitespace included); otherwise nothing is changed and the answer says how
      * often it occurs. Answers the changed lines with their numbers.
      *
      * @example {"path": "data/list.csv", "oldText": "3;Summer;120", "newText": "3;Summer;125"}
@@ -450,36 +462,39 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolEffect(MCPToolEffect::WORKSPACE)]
     #[MCPToolSummary('Replace one exact, unique passage of a workspace text file.')]
     #[MCPToolReturnsUntrustedContent('the edited lines and their neighbours, which may come from a third party')]
-    public function editFile(EditWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
+    public function editWorkspaceFile(EditWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
         $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'editFile');
+        $relativePath = $this->normalizePath($requestDto->path, 'editWorkspaceFile');
         $oldText = (string)$requestDto->oldText;
         $newText = (string)$requestDto->newText;
         if ($oldText === '') {
-            throw new BadRequestException('Not changed: oldText is missing. Pass the exact passage to replace, copied from readFile.');
+            throw new BadRequestException('Not changed: oldText is missing. Pass the exact passage to replace, copied from readWorkspaceFile.');
         }
         $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
         if ($bytes === null) {
-            throw new BadRequestException(sprintf('Not changed: no file %s in the workspace. Create it with writeFile.', $relativePath));
+            throw new BadRequestException(sprintf('Not changed: no file %s in the workspace. Create it with writeWorkspaceFile.', $relativePath));
         }
         if (str_contains($bytes, "\0") || !mb_check_encoding($bytes, 'UTF-8')) {
             throw new BadRequestException(sprintf('Not changed: %s is no UTF-8 text file. Change it with a script run by shell (e.g. openpyxl for xlsx).', $relativePath));
         }
         $occurrences = substr_count($bytes, $oldText);
         if ($occurrences === 0) {
-            throw new BadRequestException(sprintf('Not changed: oldText does not occur in %s. Read the lines with readFile and copy the passage exactly (without the line numbers).', $relativePath));
+            throw new BadRequestException(sprintf('Not changed: oldText does not occur in %s. Read the lines with readWorkspaceFile and copy the passage exactly (without the line numbers).', $relativePath));
         }
         if ($occurrences > 1) {
             throw new BadRequestException(sprintf('Not changed: oldText occurs %d times in %s (lines %s). Add surrounding text so it occurs once.', $occurrences, $relativePath, implode(', ', $this->findLineNumbersOf($bytes, $oldText))));
         }
         $position = strpos($bytes, $oldText);
         $updated = substr($bytes, 0, $position) . $newText . substr($bytes, $position + strlen($oldText));
+        // the record of file changes compares the two texts the edit holds
+        $sandboxWorkspacesService->noteTextsOfCallFile($workspaceKey, $relativePath, $bytes, null);
         $sandboxFreedScratch = new SandboxFreedScratch();
-        $sandboxFileWrite = $this->writeFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $updated, $conversationKey, $sandboxFreedScratch);
+        $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $updated, $conversationKey, $sandboxFreedScratch);
+        $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
         $firstLine = substr_count(substr($bytes, 0, $position), "\n") + 1;
         $lastLine = $firstLine + substr_count($newText, "\n");
         $updatedLines = explode("\n", $updated);
@@ -497,7 +512,7 @@ class SandboxShellMCPPackage extends MCPPackage
     /**
      * Finds a regular expression in the workspace files (ripgrep, case-insensitive): `path:line:text`, newest files
      * first, at most 200 matches; with only glob, the matching paths. Searches plain text; to look inside xlsx, docx
-     * or pdf use readFile or a script.
+     * or pdf use readWorkspaceFile or a script.
      *
      * @example {"pattern": "Summer"}
      * @example {"pattern": "TODO", "glob": "*.py"}
@@ -507,7 +522,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolEffect(MCPToolEffect::READ, resultIsReusedWithinTurn: false)]
     #[MCPToolSummary('Search the workspace files for a pattern (ripgrep), or list paths by glob.')]
     #[MCPToolReturnsUntrustedContent('lines of workspace files, which may come from a third party')]
-    public function searchFiles(SearchWorkspaceFilesRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
+    public function searchWorkspaceFiles(SearchWorkspaceFilesRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
@@ -565,6 +580,7 @@ class SandboxShellMCPPackage extends MCPPackage
             }
             throw $sandboxRunnerException;
         }
+        $this->recordFileChanges($sandboxWorkspacesService, $sandboxJobRead->syncResult);
         $jobView = $sandboxJobRead->jobAnswer;
         $state = (string)($jobView['state'] ?? 'running');
         $exitCode = $jobView['exitCode'] ?? null;
@@ -603,7 +619,7 @@ class SandboxShellMCPPackage extends MCPPackage
      * @throws ConflictException
      * @throws InternalErrorException
      */
-    protected function writeFileOrRefuseOverQuota(
+    protected function writeWorkspaceFileOrRefuseOverQuota(
         SandboxWorkspacesService $sandboxWorkspacesService,
         string $workspaceKey,
         string $relativePath,
@@ -702,9 +718,75 @@ class SandboxShellMCPPackage extends MCPPackage
     }
 
     /**
+     * Records the file changes of the call (`AIConversationFileChangesService` of the agents package): one record per
+     * typed change the save step answered, with the texts it read to compare. The call is the one the workspace
+     * service's context names. Nothing without typed changes (a console, a call that keeps no record, an agents
+     * package without file changes); the answer of the tool is not touched, and the recorder never fails the call
+     * (it logs). A host that keeps no record of sandbox changes overrides this with an empty method.
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param SandboxWorkspaceSyncResult|null $sandboxWorkspaceSyncResult
+     * @return void
+     */
+    protected function recordFileChanges(SandboxWorkspacesService $sandboxWorkspacesService, ?SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult): void
+    {
+        $sandboxDriveChanges = $sandboxWorkspaceSyncResult?->driveChanges;
+        $callProvenance = $sandboxWorkspacesService->getCallContext()?->callProvenance;
+        if ($sandboxDriveChanges === null || $sandboxDriveChanges->count() === 0 || !$callProvenance instanceof AgentToolCallProvenance
+            || !class_exists(AIConversationFileChangesService::class)) {
+            return;
+        }
+        /** @var AIConversationFileChangesService $aiConversationFileChangesService */
+        $aiConversationFileChangesService = DDDService::instance()->getService(AIConversationFileChangesService::class);
+        $aiConversationFileChangesService->recordFileChanges($callProvenance, $this->buildFileChangeDrafts($sandboxDriveChanges));
+        // the texts were compared: they are not kept with the result
+        foreach ($sandboxDriveChanges->getElements() as $sandboxDriveChange) {
+            $sandboxDriveChange->textBefore = null;
+            $sandboxDriveChange->textAfter = null;
+        }
+    }
+
+    /**
+     * The typed changes of a call as the recorder's drafts: the same facts, source SANDBOX.
+     *
+     * @param SandboxDriveChanges $sandboxDriveChanges
+     * @return AIConversationFileChangeDraft[]
+     */
+    public function buildFileChangeDrafts(SandboxDriveChanges $sandboxDriveChanges): array
+    {
+        $fileChangeDrafts = [];
+        foreach ($sandboxDriveChanges->getElements() as $sandboxDriveChange) {
+            $fileChangeDraft = AIConversationFileChangeDraft::forChange(
+                AIConversationFileChange::SOURCE_SANDBOX,
+                $sandboxDriveChange->changeType,
+                $sandboxDriveChange->path,
+                $sandboxDriveChange->mountKind
+            );
+            $fileChangeDraft->mountName = $sandboxDriveChange->mountName;
+            $fileChangeDraft->driveSpaceId = $sandboxDriveChange->driveSpaceId;
+            $fileChangeDraft->previousPath = $sandboxDriveChange->previousPath;
+            $fileChangeDraft->sizeBefore = $sandboxDriveChange->sizeBefore;
+            $fileChangeDraft->sizeAfter = $sandboxDriveChange->sizeBytes;
+            $fileChangeDraft->sha256Before = $sandboxDriveChange->sha256Before;
+            $fileChangeDraft->sha256After = $sandboxDriveChange->sha256After;
+            $fileChangeDraft->linesAdded = $sandboxDriveChange->linesAdded;
+            $fileChangeDraft->linesRemoved = $sandboxDriveChange->linesRemoved;
+            $fileChangeDraft->diffState = $sandboxDriveChange->diffState;
+            $fileChangeDraft->isBinary = $sandboxDriveChange->diffState === SandboxDriveChange::DIFF_STATE_BINARY ? true : null;
+            $fileChangeDraft->driveNodeId = $sandboxDriveChange->driveNodeId;
+            $fileChangeDraft->driveFileVersionId = $sandboxDriveChange->driveFileVersionId;
+            $fileChangeDraft->previousDriveFileVersionId = $sandboxDriveChange->previousDriveFileVersionId;
+            $fileChangeDraft->textBefore = $sandboxDriveChange->textBefore;
+            $fileChangeDraft->textAfter = $sandboxDriveChange->textAfter;
+            $fileChangeDrafts[] = $fileChangeDraft;
+        }
+        return $fileChangeDrafts;
+    }
+
+    /**
      * @param SandboxToolResponseDto $responseDto
      * @param SandboxWorkspaceSyncResult|null $sandboxWorkspaceSyncResult
-     * @param string|null $pathNamedAbove a path the answer named already (writeFile, editFile)
+     * @param string|null $pathNamedAbove a path the answer named already (writeWorkspaceFile, editWorkspaceFile)
      * @return void
      */
     protected function addSyncLines(SandboxToolResponseDto $responseDto, ?SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult, ?string $pathNamedAbove = null): void
@@ -737,7 +819,7 @@ class SandboxShellMCPPackage extends MCPPackage
      * @param string $conversationKey
      * @param int|float $startedAt hrtime(true) at the start of the call
      * @param string $toolName
-     * @param string[] $readPaths the files the call read (readFile, the hits of searchFiles): their scratch lifetime counts from now
+     * @param string[] $readPaths the files the call read (readWorkspaceFile, the hits of searchWorkspaceFiles): their scratch lifetime counts from now
      * @return void
      * @throws InternalErrorException
      */
@@ -824,7 +906,7 @@ class SandboxShellMCPPackage extends MCPPackage
     /**
      * Pure (unit tested): the line in place of the output a command printed beyond head and tail. The spill file lies
      * in the runner folder at the root of /workspace (not below the shell's folder), so the line gives the exact
-     * readFile call that reads on from the line where the head stopped.
+     * readWorkspaceFile call that reads on from the line where the head stopped.
      *
      * @param int $leftOutBytes
      * @param string $spillPath relative to /workspace, empty = no spill file
@@ -837,7 +919,7 @@ class SandboxShellMCPPackage extends MCPPackage
             return sprintf('…[%d bytes left out; no copy of the whole output: run the command again with less output, e.g. | sed -n 40,120p]…', $leftOutBytes);
         }
         return sprintf(
-            '…[%d bytes left out; the whole output: readFile {"path": "%s", "offset": %d} (the runner folder at the root of /workspace, while this session lasts)]…',
+            '…[%d bytes left out; the whole output: readWorkspaceFile {"path": "%s", "offset": %d} (the runner folder at the root of /workspace, while this session lasts)]…',
             $leftOutBytes,
             $spillPath,
             max(1, $headLineCount)
@@ -953,7 +1035,7 @@ class SandboxShellMCPPackage extends MCPPackage
         if (str_contains($relativePath, "\0") || str_contains($relativePath, '\\') || in_array('..', explode('/', $relativePath), true)) {
             throw new BadRequestException('Nothing done: the path may not contain "..", a backslash or a NUL byte.');
         }
-        if (!in_array($toolName, ['readFile', 'viewWorkspaceImages'], true) && SandboxWorkspacesService::isExcludedPath($relativePath)) {
+        if (!in_array($toolName, ['readWorkspaceFile', 'viewWorkspaceImages'], true) && SandboxWorkspacesService::isExcludedPath($relativePath)) {
             throw new BadRequestException(sprintf('Nothing done: %s is a session or cache folder that is never saved; write elsewhere, e.g. out/.', $relativePath));
         }
         return $relativePath;
@@ -1035,7 +1117,7 @@ class SandboxShellMCPPackage extends MCPPackage
     }
 
     /**
-     * The paths a searchFiles answer names: `path:line:text` per match, or one path per line for a glob listing.
+     * The paths a searchWorkspaceFiles answer names: `path:line:text` per match, or one path per line for a glob listing.
      *
      * @param string $output
      * @param bool $withPattern

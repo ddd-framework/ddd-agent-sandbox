@@ -228,6 +228,46 @@ class SandboxRunnerClientService extends Service
     }
 
     /**
+     * GET /v1/sessions/{id}/files/{path} with a time limit of the caller: the bytes of one file, for a read that must
+     * not hold a call up (the texts of a changed file).
+     *
+     * @param string $runnerAddress
+     * @param string $sessionId
+     * @param string $relativePath
+     * @param int $timeoutSeconds
+     * @return string
+     * @throws SandboxRunnerException FILE_NOT_FOUND without such a file
+     */
+    public function readFileBytesWithin(string $runnerAddress, string $sessionId, string $relativePath, int $timeoutSeconds): string
+    {
+        $response = $this->request($runnerAddress, 'GET', $this->buildFilePath($sessionId, $relativePath), [], max(1, $timeoutSeconds));
+        return (string)$response->getBody();
+    }
+
+    /**
+     * GET /v1/sessions/{id}/drive/blobs/{sha256}: the bytes of a blob the runner's drive cache holds: the base of a
+     * file (until a commit moves it) or its last staged snapshot (until the next stage).
+     *
+     * @param string $runnerAddress
+     * @param string $sessionId
+     * @param string $sha256
+     * @param int $timeoutSeconds
+     * @return string
+     * @throws SandboxRunnerException BLOB_NOT_FOUND when the cache does not hold the blob (any more)
+     */
+    public function readDriveBlobBytes(string $runnerAddress, string $sessionId, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
+    {
+        $response = $this->request(
+            $runnerAddress,
+            'GET',
+            '/v1/sessions/' . rawurlencode($sessionId) . '/drive/blobs/' . rawurlencode($sha256),
+            [],
+            max(1, $timeoutSeconds)
+        );
+        return (string)$response->getBody();
+    }
+
+    /**
      * PUT /v1/sessions/{id}/files/{path}: writes the file, creating its parents.
      *
      * @param string $runnerAddress

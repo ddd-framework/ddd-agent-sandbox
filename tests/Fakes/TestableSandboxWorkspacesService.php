@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes;
 
+use DDD\Domain\AI\Services\Sandboxes\SandboxCallChangesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxSessionRulesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
@@ -23,6 +24,9 @@ class TestableSandboxWorkspacesService extends SandboxWorkspacesService
     /** @var string[] workspace keys of the flush processes started */
     public array $startedFlushProcesses = [];
 
+    /** @var SandboxCallChangesService|null the limits of a test; null = the defaults */
+    public ?SandboxCallChangesService $sandboxCallChangesService = null;
+
     public function __construct()
     {
         $this->fakeSandboxRunnerClientService = new FakeSandboxRunnerClientService();
@@ -34,6 +38,11 @@ class TestableSandboxWorkspacesService extends SandboxWorkspacesService
     protected function getCache(): Cache
     {
         return $this->inMemorySandboxCache;
+    }
+
+    protected function getSandboxCallChangesService(): SandboxCallChangesService
+    {
+        return $this->sandboxCallChangesService ?? new SandboxCallChangesService();
     }
 
     protected function getSandboxRunnerClientService(): SandboxRunnerClientService

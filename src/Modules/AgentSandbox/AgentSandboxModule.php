@@ -27,6 +27,9 @@ class AgentSandboxModule extends DDDModule
     /** @var string The table condition port of ddd-agents (>= 0.5.0): the sandbox tables' condition registers only beside it */
     public const string FEATURE_TABLE_CONDITION_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Installation\\AgentFeatureTableConditionProvider';
 
+    /** @var string The trace step port of ddd-agents: the terminal block of the shell tool registers only beside it */
+    public const string TRACE_STEP_ENRICHER_CLASS = 'DDD\\Domain\\AI\\Services\\Conversations\\Trace\\AgentTraceStepEnricher';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -60,6 +63,7 @@ class AgentSandboxModule extends DDDModule
             'DDD\\Domain\\AI\\Entities\\Sandboxes\\Drive\\' => self::CLOUDDRIVE_PACKAGE_CLASS,
             'DDD\\Symfony\\Commands\\Sandbox\\Agents\\Drive\\' => self::CLOUDDRIVE_PACKAGE_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Installation\\' => self::FEATURE_TABLE_CONDITION_PROVIDER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Trace\\' => self::TRACE_STEP_ENRICHER_CLASS,
         ];
     }
 }

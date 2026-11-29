@@ -33,6 +33,14 @@ class SandboxWorkspaceSyncResult
     public int $uploadedBytes = 0;
 
     /**
+     * @var SandboxDriveChanges|null The changes of the call as typed records (content before and after, mount, the
+     * texts to compare), for a caller that records them; null when the call asked for none. Beside {@see $changes},
+     * which stays what the answer's change line is made of: a path that went back to its base or a new file that is
+     * gone again is only here.
+     */
+    public ?SandboxDriveChanges $driveChanges = null;
+
+    /**
      * @param string $path
      * @param string $change
      * @param int $size
