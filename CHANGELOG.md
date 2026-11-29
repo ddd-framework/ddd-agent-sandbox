@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** `drive pin <folder>` into a mounted space takes the folder's `spaceId` for every item (it read space 0 and
+  was refused as not mounted).
+- **A failed shell command names the /workspace form** of the relative paths it did not find below its cwd
+  (`SandboxWorkspaceZones::buildCwdRelativePathHintLines()`).
+- Skills: logo preparation in `Agent.Sandbox.Shell` (CairoSVG, Pillow, lxml), a pointer in `Agent.Sandbox.Documents`.
+
 ## 0.3.0
 
 Breaking: needs `mgamadeus/ddd-agents` 0.12 and `mgamadeus/ddd-clouddrive` 0.7.

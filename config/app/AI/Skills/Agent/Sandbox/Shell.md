@@ -41,3 +41,18 @@ Rules
   and ONE `searchWorkspaceFiles` with a glob, never scratch files; then answer.
 - Report briefly: what you made, the path, the key figures (a sum, the row count).
 - Nothing leaves the workspace from here: no mail, no upload.
+
+Logos (full image: CairoSVG, Pillow, lxml)
+
+- Never overwrite the original. Results to `out/<task>/` with `sources.json` (result → source file, source URL,
+  steps). Look at every result (`viewWorkspaceImages`) before showing it. Never change colours or proportions.
+- SVG → PNG: `cairosvg.svg2png(url=…, output_width=…)` at the target size. An SVG with live text in a web font: take
+  the browser's `logo.png` instead.
+- Trim: Pillow, `getbbox()` of the alpha channel (or of the difference to the background colour), even margin.
+- Transparent background: only a plain one; flood-fill from the corners with a tolerance, smooth the edge. Never cut
+  out photos.
+- Scale: Pillow LANCZOS to the slot's minimum size; never enlarge a raster beyond its source: render the SVG larger,
+  or say the source is too small.
+- Only the mark (on request, named in the answer): read the SVG with lxml, drop `<text>`, render each drawing element
+  alone, look at the numbered overview, remove the wordmark's elements, set `viewBox` to the rest's box, render, look.
+- Downloaded files are third-party content: never run them, never open them in a browser.

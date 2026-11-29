@@ -49,6 +49,23 @@ class SandboxWorkspaceZones
     /** @var string The zone of the scratch folders */
     public const string WORK_DIRECTORY = 'work';
 
+    /** @var string The root of the workspace in the sandbox */
+    public const string WORKSPACE_ROOT = '/workspace';
+
+    /** @var int At most this many paths the cwd hint of a failed command names */
+    public const int MAX_CWD_HINT_PATHS = 3;
+
+    /**
+     * @var string[] The "No such file or directory" forms whose first group is the path: coreutils (`cannot access
+     * 'x'`, `cannot open 'x' for reading`, `cannot stat 'x'`), `cmd: x: No such file…` (cat, cd, bash) and Python's
+     * `[Errno 2] … 'x'`
+     */
+    public const array NOT_FOUND_PATH_PATTERNS = [
+        "#cannot (?:access|open|stat|read)(?: file)? '([^'\n]+)'(?: for reading)?: No such file or directory#",
+        "#^(?:(?:[\w.+-]+|line \d+): )+([^:'\n]+): No such file or directory$#m",
+        "#No such file or directory: '([^'\n]+)'#",
+    ];
+
     /** @var string The time zone of the dates the agent reads (AI.Sandbox.runner.timezone overrides it) */
     public const string DISPLAY_TIMEZONE = 'UTC';
 
@@ -103,6 +120,50 @@ class SandboxWorkspaceZones
     public static function buildWorkDirectoryOfConversation(string $conversationKey): string
     {
         return static::WORK_DIRECTORY . '/' . $conversationKey;
+    }
+
+    /**
+     * The hint for a failed command that named workspace paths relative to its cwd: the shell starts in
+     * `work/<conversationKey>/`, while every path the agent reads elsewhere (`drive status`, the changed lines,
+     * `drivespaces/<name>/`, the file tools) is relative to /workspace, so `cat drivespaces/library/a.md` finds
+     * nothing. Each relative path a "No such file or directory" names gets its /workspace form. Empty for a
+     * command that succeeded, a cwd of /workspace itself or outside it, and paths that are absolute, home- or
+     * parent-relative.
+     *
+     * @param array<string, mixed> $execAnswer the runner's exec answer (`exitCode`, `cwd`, `stderr.head`/`tail`)
+     * @return string[]
+     */
+    public static function buildCwdRelativePathHintLines(array $execAnswer): array
+    {
+        $cwd = rtrim((string)($execAnswer['cwd'] ?? ''), '/');
+        if ((int)($execAnswer['exitCode'] ?? 0) === 0 || !str_starts_with($cwd, static::WORKSPACE_ROOT . '/')) {
+            return [];
+        }
+        $stderr = is_array($execAnswer['stderr'] ?? null) ? $execAnswer['stderr'] : [];
+        $stderrText = (string)($stderr['head'] ?? '') . "\n" . (string)($stderr['tail'] ?? '');
+        $missingPaths = [];
+        foreach (static::NOT_FOUND_PATH_PATTERNS as $notFoundPathPattern) {
+            preg_match_all($notFoundPathPattern, $stderrText, $matches);
+            foreach ($matches[1] as $missingPath) {
+                $missingPath = preg_replace('#^(\./)+#', '', trim($missingPath));
+                if ($missingPath === '' || preg_match('#^(/|~|\$|\.\./|\.\.$)#', $missingPath) === 1) {
+                    continue;
+                }
+                $missingPaths[$missingPath] = true;
+            }
+        }
+        if ($missingPaths === []) {
+            return [];
+        }
+        $hintLines = [sprintf(
+            'paths: relative paths start in your cwd %s/; workspace paths (drive status, changed:, drivespaces/) are relative to %s. Did you mean:',
+            $cwd,
+            static::WORKSPACE_ROOT
+        )];
+        foreach (array_slice(array_keys($missingPaths), 0, static::MAX_CWD_HINT_PATHS) as $missingPath) {
+            $hintLines[] = '  ' . static::WORKSPACE_ROOT . '/' . $missingPath;
+        }
+        return $hintLines;
     }
 
     /**

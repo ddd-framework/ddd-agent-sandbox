@@ -208,7 +208,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $this->addOutputLines($responseDto, $execResult);
         $hintLines = $sandboxWorkspacesService->buildCommandHintLines($workspaceKey, $execResult);
         if ($hintLines !== []) {
-            // a drive workspace: files the command named that are not local, with the commands that fetch them
+            // files the command named that are not local (a drive workspace), the /workspace form of relative paths it did not find
             $responseDto->addLines(implode("\n", $hintLines));
         }
         $this->addSyncLines($responseDto, $sandboxCommandRun->syncResult);

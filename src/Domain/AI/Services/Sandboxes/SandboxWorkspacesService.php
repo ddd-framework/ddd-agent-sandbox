@@ -341,8 +341,9 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
-     * Lines the live store adds to a command's answer (files the command named that are not local); none for a manifest
-     * workspace.
+     * Lines added to a command's answer: what the live store adds (files the command named that are not local; none
+     * for a manifest workspace) and, for a failed command, the workspace form of the relative paths it did not find
+     * below its cwd ({@see SandboxWorkspaceZones::buildCwdRelativePathHintLines()}).
      *
      * @param string $workspaceKey
      * @param array<string, mixed> $execAnswer
@@ -351,7 +352,10 @@ class SandboxWorkspacesService extends Service
      */
     public function buildCommandHintLines(string $workspaceKey, array $execAnswer): array
     {
-        return $this->findLiveStoreOfWorkspace($workspaceKey)?->buildCommandHintLines($execAnswer) ?? [];
+        return array_merge(
+            $this->findLiveStoreOfWorkspace($workspaceKey)?->buildCommandHintLines($execAnswer) ?? [],
+            SandboxWorkspaceZones::buildCwdRelativePathHintLines($execAnswer)
+        );
     }
 
     /**

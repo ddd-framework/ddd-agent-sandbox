@@ -251,6 +251,42 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertSame('drive share is not known to the agent host', $responses[1]['message']);
     }
 
+    public function testAPinIntoAMountReadsTheSpaceOfTheRequestWhenItsItemsNameNone(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $driveStore->fakeDriveChangesService->newestChangeIdsBySpaceId = [7 => 40, 50 => 12];
+        $driveStore->fakeDriveWorkingCopiesService->findOrCreateWorkingCopy($driveStore->fakeDriveSpacesService->spacesById[7], 'space-3');
+        $driveStore->fakeDriveWorkingCopiesService->findOrCreateWorkingCopy($driveStore->fakeDriveSpacesService->spacesById[50], 'space-3~library');
+        $reportBlob = $driveStore->fakeDriveBlobsService->addBlob(50, hash('sha256', 'report'), 6);
+        $reportVersion = $driveStore->fakeDriveVersionsService->addVersion(402, 'report');
+        $reportVersion->driveSpaceId = 50;
+        $reportVersion->driveBlobId = (int)$reportBlob->id;
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setUploadInBackground(true);
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        // the runner's `drive pin drivespaces/library/reports`: the space once on the request, not on its items
+        $driveStore->fakeDriveRunnerClientService->pausedExecAnswer = [
+            'status' => 'DRIVE_REQUESTS',
+            'seq' => 4,
+            'driveRequests' => [[
+                'requestId' => 'r1',
+                'verb' => 'pin',
+                'payload' => [
+                    'folder' => 'drivespaces/library/reports',
+                    'space' => 'library',
+                    'spaceId' => 50,
+                    'items' => [['path' => 'drivespaces/library/reports/q3.md', 'nodeId' => 32, 'versionId' => 402, 'sha256' => hash('sha256', 'report'), 'size' => 6]],
+                ],
+            ]],
+        ];
+
+        $sandboxWorkspacesService->runShellCommand('space-3', 'conversation-5', 'drive pin drivespaces/library/reports', 30, false);
+
+        $response = $driveStore->fakeDriveRunnerClientService->continuedResponses[0][0];
+        self::assertTrue($response['ok'], (string)($response['message'] ?? ''));
+        self::assertStringNotContainsString('is not mounted', (string)($response['message'] ?? ''));
+    }
+
     public function testFilesTheCommandNamedThatAreNotLocalGetAHint(): void
     {
         $driveStore = new TestableSandboxDriveWorkspaceStoreService();

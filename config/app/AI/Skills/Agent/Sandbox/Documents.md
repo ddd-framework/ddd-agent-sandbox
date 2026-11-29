@@ -32,7 +32,7 @@ Brand kit
 - Without a kit: one clear sans-serif font (DejaVu Sans, Liberation Sans), one accent colour, plenty of white space.
 - Charts: matplotlib with the kit's style or a plain one, `savefig(…, dpi=200, bbox_inches="tight")`, axis labels in
   the user's language and number format.
-- Logos: never recoloured or distorted.
+- Logos: never recoloured or distorted; preparing one (SVG to PNG, trim, transparent background, scale): the Logos part of Agent.Sandbox.Shell.
 
 Files
 

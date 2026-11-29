@@ -1938,7 +1938,8 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                         $materializeItems = [];
                         $refusedLines = [];
                         foreach ((array)($payload['items'] ?? []) as $item) {
-                            $url = $this->buildUrlOfRequestedItem($sandboxDriveSessionState, (array)$item);
+                            $item = $this->completeRequestedItem((array)$item, $payload);
+                            $url = $this->buildUrlOfRequestedItem($sandboxDriveSessionState, $item);
                             if ($url === null) {
                                 $refusedLines[] = (string)($item['path'] ?? '') . ': its content is not readable (blocked or not scanned yet)';
                                 continue;
@@ -1967,6 +1968,23 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $this->logError(sprintf('sandboxWorkspace.drive.request workspace=%s verb=%s failed: %s', $sandboxSession->workspaceKey, $verb, $throwable->getMessage()), $throwable);
             return ['response' => ['requestId' => $requestId, 'ok' => false, 'message' => 'drive ' . $verb . ' failed on the agent host: ' . mb_substr($throwable->getMessage(), 0, 300) . '; nothing was lost, try again'], 'acknowledgements' => []];
         }
+    }
+
+    /**
+     * An item of `drive get` / `drive pin` with its space: `drive get` names the space per item, `drive pin <folder>`
+     * names it once on the request (`spaceId` beside `folder`) and not per item. Without this a pin into a mount
+     * (`drive pin drivespaces/<mount>/…`) read space 0 and was refused as not mounted.
+     *
+     * @param array<string, mixed> $item {path, spaceId?, nodeId, versionId, sha256, size}
+     * @param array<string, mixed> $payload the request: `spaceId` of the folder for a pin
+     * @return array<string, mixed> the item, its `spaceId` taken from the request when it names none
+     */
+    protected function completeRequestedItem(array $item, array $payload): array
+    {
+        if ((int)($item['spaceId'] ?? 0) <= 0 && (int)($payload['spaceId'] ?? 0) > 0) {
+            $item['spaceId'] = (int)$payload['spaceId'];
+        }
+        return $item;
     }
 
     /**
