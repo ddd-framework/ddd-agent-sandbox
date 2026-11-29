@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Breaking: needs `mgamadeus/ddd-agents` 0.13 and `mgamadeus/ddd-clouddrive` 0.8.
 
 - **Fix:** `drive pin <folder>` into a mounted space takes the folder's `spaceId` for every item (it read space 0 and
   was refused as not mounted).
