@@ -28,6 +28,7 @@ use DDD\Presentation\Mcp\Client\Sandbox\Dtos\WriteWorkspaceFileRequestDto;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChange;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChangeDraft;
+use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChangeDrafts;
 use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
 use DDD\Domain\AI\Entities\MCPPackages\MCPPackage;
 use DDD\Domain\AI\Entities\MCPPackages\MCPRequiresAccountRights;
@@ -750,11 +751,11 @@ class SandboxShellMCPPackage extends MCPPackage
      * The typed changes of a call as the recorder's drafts: the same facts, source SANDBOX.
      *
      * @param SandboxDriveChanges $sandboxDriveChanges
-     * @return AIConversationFileChangeDraft[]
+     * @return AIConversationFileChangeDrafts
      */
-    public function buildFileChangeDrafts(SandboxDriveChanges $sandboxDriveChanges): array
+    public function buildFileChangeDrafts(SandboxDriveChanges $sandboxDriveChanges): AIConversationFileChangeDrafts
     {
-        $fileChangeDrafts = [];
+        $fileChangeDrafts = new AIConversationFileChangeDrafts();
         foreach ($sandboxDriveChanges->getElements() as $sandboxDriveChange) {
             $fileChangeDraft = AIConversationFileChangeDraft::forChange(
                 AIConversationFileChange::SOURCE_SANDBOX,
@@ -778,7 +779,7 @@ class SandboxShellMCPPackage extends MCPPackage
             $fileChangeDraft->previousDriveFileVersionId = $sandboxDriveChange->previousDriveFileVersionId;
             $fileChangeDraft->textBefore = $sandboxDriveChange->textBefore;
             $fileChangeDraft->textAfter = $sandboxDriveChange->textAfter;
-            $fileChangeDrafts[] = $fileChangeDraft;
+            $fileChangeDrafts->add($fileChangeDraft);
         }
         return $fileChangeDrafts;
     }

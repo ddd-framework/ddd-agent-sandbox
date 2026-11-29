@@ -6,6 +6,8 @@ namespace DDD\Domain\AI\Services\Sandboxes;
 
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallChangeBudget;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxFolderKnownCheck;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
@@ -201,27 +203,27 @@ class SandboxCallChangesService extends Service
      * {@see MAX_CREATED_DIRECTORIES_PER_CALL} folders; a folder is named once.
      *
      * @param string[] $addedPaths the paths of the files the call added
-     * @param callable $isFolderKnown `fn(string $folderPath): bool` whether the folder was there before the call
-     * @return SandboxDriveChange[] one DIRECTORY_CREATED change per new folder, without mount facts
+     * @param SandboxFolderKnownCheck $folderKnownCheck whether a folder was there before the call
+     * @return SandboxDriveChanges one DIRECTORY_CREATED change per new folder, without mount facts
      */
-    public function buildCreatedDirectoryChanges(array $addedPaths, callable $isFolderKnown): array
+    public function buildCreatedDirectoryChanges(array $addedPaths, SandboxFolderKnownCheck $folderKnownCheck): SandboxDriveChanges
     {
         $isKnownByFolder = [];
-        $createdDirectoryChanges = [];
+        $createdDirectoryChanges = new SandboxDriveChanges();
         foreach ($addedPaths as $addedPath) {
             $isBelowNewFolder = false;
             foreach (static::listParentFolders((string)$addedPath) as $folderPath) {
                 if (!isset($isKnownByFolder[$folderPath])) {
-                    $isKnownByFolder[$folderPath] = !$isBelowNewFolder && (bool)$isFolderKnown($folderPath);
+                    $isKnownByFolder[$folderPath] = !$isBelowNewFolder && $folderKnownCheck->isFolderKnown($folderPath);
                     if (!$isKnownByFolder[$folderPath]) {
-                        if (count($createdDirectoryChanges) >= static::MAX_CREATED_DIRECTORIES_PER_CALL) {
+                        if ($createdDirectoryChanges->count() >= static::MAX_CREATED_DIRECTORIES_PER_CALL) {
                             return $createdDirectoryChanges;
                         }
                         $sandboxDriveChange = new SandboxDriveChange();
                         $sandboxDriveChange->path = $folderPath;
                         $sandboxDriveChange->changeType = SandboxDriveChange::CHANGE_DIRECTORY_CREATED;
                         $sandboxDriveChange->diffState = SandboxDriveChange::DIFF_STATE_NONE;
-                        $createdDirectoryChanges[] = $sandboxDriveChange;
+                        $createdDirectoryChanges->add($sandboxDriveChange);
                     }
                 }
                 $isBelowNewFolder = !$isKnownByFolder[$folderPath];

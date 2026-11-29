@@ -13,7 +13,9 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFileWrite;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFreedScratch;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxKnownFileTexts;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxLiveClaim;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxManifestFolderKnownCheck;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSweepResult;
@@ -177,9 +179,8 @@ class SandboxWorkspacesService extends Service
     protected ?SandboxCallContext $callContext = null;
 
     /**
-     * @var array<string, array{before: string|null, after: string|null}> The texts the current call holds itself for
-     * files it writes, by path: the content it read before its write and the content it wrote. The typed changes of
-     * the call take them instead of reading the runner again ({@see noteTextsOfCallFile()}).
+     * @var array<string, SandboxKnownFileTexts> The texts the current call holds itself for files it writes, by path
+     * ({@see noteTextsOfCallFile()}). A cache of the current call, never serialised.
      */
     protected array $knownTextsOfCall = [];
 
@@ -278,10 +279,9 @@ class SandboxWorkspacesService extends Service
         if (!$this->isCallChangeDetailWanted($workspaceKey)) {
             return;
         }
-        $knownTexts = $this->knownTextsOfCall[$relativePath] ?? ['before' => null, 'after' => null];
-        $knownTexts['before'] = $textBefore ?? $knownTexts['before'];
-        $knownTexts['after'] = $textAfter ?? $knownTexts['after'];
-        $this->knownTextsOfCall[$relativePath] = $knownTexts;
+        $knownFileTexts = $this->knownTextsOfCall[$relativePath] ??= new SandboxKnownFileTexts();
+        $knownFileTexts->textBefore = $textBefore ?? $knownFileTexts->textBefore;
+        $knownFileTexts->textAfter = $textAfter ?? $knownFileTexts->textAfter;
     }
 
     /**
@@ -307,11 +307,11 @@ class SandboxWorkspacesService extends Service
 
     /**
      * @param string $relativePath
-     * @return array{before: string|null, after: string|null} the texts the current call holds for the file
+     * @return SandboxKnownFileTexts the texts the current call holds for the file (both null when it holds none)
      */
-    public function findKnownTextsOfCallFile(string $relativePath): array
+    public function findKnownTextsOfCallFile(string $relativePath): SandboxKnownFileTexts
     {
-        return $this->knownTextsOfCall[$relativePath] ?? ['before' => null, 'after' => null];
+        return $this->knownTextsOfCall[$relativePath] ?? new SandboxKnownFileTexts();
     }
 
     /**
@@ -690,7 +690,7 @@ class SandboxWorkspacesService extends Service
      */
     protected function readTextBeforeWrite(SandboxSession $sandboxSession, string $workspaceKey, string $relativePath): void
     {
-        if (!isset($this->pathsReadBeforeWrite[$relativePath]) || ($this->knownTextsOfCall[$relativePath]['before'] ?? null) !== null) {
+        if (!isset($this->pathsReadBeforeWrite[$relativePath]) || ($this->knownTextsOfCall[$relativePath]->textBefore ?? null) !== null) {
             return;
         }
         unset($this->pathsReadBeforeWrite[$relativePath]);
@@ -1572,7 +1572,7 @@ class SandboxWorkspacesService extends Service
         $maxSyncedFileBytes = (int)(Config::get('AI.Sandbox.workspaces.maxSyncedFileBytes') ?? 104857600);
         $storedHashes = [];
         // a call that records its file changes also gets them as typed records (facts only; the texts are read later)
-        $callChanges = $this->callContext !== null && $this->callContext->recordsFileChanges ? [] : null;
+        $callChanges = $this->callContext !== null && $this->callContext->recordsFileChanges ? new SandboxDriveChanges() : null;
         foreach ((array)($runnerManifest['files'] ?? []) as $runnerEntry) {
             if (!is_array($runnerEntry)) {
                 continue;
@@ -1594,7 +1594,8 @@ class SandboxWorkspacesService extends Service
                     $nextManifest->files->add($baseFile);
                 }
                 if ($callChanges !== null) {
-                    $callChanges[] = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
+                    $manifestCallChange = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
+                    $callChanges->add($manifestCallChange);
                 }
                 continue;
             }
@@ -1630,7 +1631,8 @@ class SandboxWorkspacesService extends Service
                 SandboxWorkspaceZones::buildExpiryLabelOfChange($path, $now)
             );
             if ($callChanges !== null) {
-                $callChanges[] = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
+                $manifestCallChange = $this->buildManifestCallChange($path, $baseFile, $sha256, $size);
+                $callChanges->add($manifestCallChange);
             }
         }
         if ($realConversationKey !== null && $sandboxWorkspaceSyncResult->hasChanges()) {
@@ -1641,7 +1643,8 @@ class SandboxWorkspacesService extends Service
             if (!$nextManifest->files->hasPath($path) && !static::isExcludedPath($path) && !$sandboxWorkspaceSyncResult->namesPath($path)) {
                 $sandboxWorkspaceSyncResult->addChange($path, SandboxWorkspaceSyncResult::CHANGE_DELETED, $baseFile->size);
                 if ($callChanges !== null) {
-                    $callChanges[] = $this->buildManifestCallChange($path, $baseFile, null, null);
+                    $manifestCallChange = $this->buildManifestCallChange($path, $baseFile, null, null);
+                    $callChanges->add($manifestCallChange);
                 }
             }
         }
@@ -1682,14 +1685,14 @@ class SandboxWorkspacesService extends Service
      * The typed changes of a call in a manifest workspace, the folders the call created first: a folder is new when
      * the base manifest holds no file below it.
      *
-     * @param SandboxDriveChange[] $callChanges
+     * @param SandboxDriveChanges $callChanges
      * @param SandboxWorkspaceManifest $baseManifest
      * @return SandboxDriveChanges
      */
-    protected function buildManifestCallChanges(array $callChanges, SandboxWorkspaceManifest $baseManifest): SandboxDriveChanges
+    protected function buildManifestCallChanges(SandboxDriveChanges $callChanges, SandboxWorkspaceManifest $baseManifest): SandboxDriveChanges
     {
         $addedPaths = [];
-        foreach ($callChanges as $callChange) {
+        foreach ($callChanges->getElements() as $callChange) {
             if ($callChange->changeType === SandboxDriveChange::CHANGE_ADDED) {
                 $addedPaths[] = $callChange->path;
             }
@@ -1700,20 +1703,13 @@ class SandboxWorkspacesService extends Service
             foreach ($baseManifest->files as $basePath => $baseFile) {
                 $basePaths[] = (string)$basePath;
             }
-            $isFolderKnown = static function (string $folderPath) use ($basePaths): bool {
-                foreach ($basePaths as $basePath) {
-                    if (str_starts_with($basePath, $folderPath . '/')) {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            foreach ($this->getSandboxCallChangesService()->buildCreatedDirectoryChanges($addedPaths, $isFolderKnown) as $createdDirectoryChange) {
+            $folderKnownCheck = SandboxManifestFolderKnownCheck::ofBasePaths($basePaths);
+            foreach ($this->getSandboxCallChangesService()->buildCreatedDirectoryChanges($addedPaths, $folderKnownCheck)->getElements() as $createdDirectoryChange) {
                 $createdDirectoryChange->mountKind = SandboxDriveChange::MOUNT_KIND_SCRATCH;
                 $sandboxDriveChanges->add($createdDirectoryChange);
             }
         }
-        foreach ($callChanges as $callChange) {
+        foreach ($callChanges->getElements() as $callChange) {
             $sandboxDriveChanges->add($callChange);
         }
         return $sandboxDriveChanges;
@@ -1753,8 +1749,8 @@ class SandboxWorkspacesService extends Service
                         $sandboxDriveChange->path,
                         $budget->getRemainingSeconds()
                     ),
-                    $knownTexts['before'],
-                    $knownTexts['after']
+                    $knownTexts->textBefore,
+                    $knownTexts->textAfter
                 );
             }
         } catch (Throwable $callChangesFailure) {

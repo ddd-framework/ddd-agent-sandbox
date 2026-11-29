@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes\Drive;
 
+use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFiles;
 use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Services\Sandboxes\Agents\Drive\SandboxDriveWorkspaceStoreService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
@@ -144,13 +145,13 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
         return $this->fakeDriveSpacesService->spacesById[$driveSpaceId] ?? null;
     }
 
-    protected function isFolderInDrive(int $driveSpaceId, string $folderPath, int $operatorAccountId): bool
+    public function isFolderInDrive(int $driveSpaceId, string $folderPath, int $operatorAccountId): bool
     {
         $this->folderLookups[] = $folderPath;
         return in_array($folderPath, $this->driveFolders, true);
     }
 
-    protected function completeFileChangesOfCommittedFiles(string $workspaceKey, array $committedFiles): void
+    protected function completeFileChangesOfCommittedFiles(string $workspaceKey, DriveWorkingCopyFiles $committedFiles): void
     {
         $this->completedCommits[] = ['workspaceKey' => $workspaceKey, 'files' => $committedFiles];
     }

@@ -176,7 +176,7 @@ class SandboxDriveCallChangesTest extends TestCase
         self::assertArrayNotHasKey('a.txt', $driveStore->getSeenState('space-3'), 'the committed content left the state seen');
         self::assertArrayHasKey('b.txt', $driveStore->getSeenState('space-3'));
         self::assertSame('space-3', $driveStore->completedCommits[0]['workspaceKey']);
-        self::assertSame([$committedFile], $driveStore->completedCommits[0]['files'], 'the records of that content get the version');
+        self::assertSame([$committedFile], $driveStore->completedCommits[0]['files']->getElements(), 'the records of that content get the version');
 
         $driveStore->testableSandboxWorkspacesService->setCallContext($this->buildCallContext(true));
         $driveStore->fakeDriveRunnerClientService->filePathsReadWithin = [];

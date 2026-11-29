@@ -11,6 +11,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Services\Sandboxes\SandboxCallChangesService;
 use DDD\Presentation\Mcp\Client\Sandbox\SandboxShellMCPPackage;
+use DDD\Tests\AgentSandbox\Fakes\RecordingSandboxFolderKnownCheck;
 use DDD\Tests\AgentSandbox\Fakes\TestableSandboxWorkspacesService;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -102,21 +103,17 @@ class SandboxCallChangesTest extends TestCase
     public function testTheFoldersACallCreatedAreNamedOnceTheHighestFirst(): void
     {
         $sandboxCallChangesService = new SandboxCallChangesService();
-        $askedFolders = [];
-        $isFolderKnown = static function (string $folderPath) use (&$askedFolders): bool {
-            $askedFolders[] = $folderPath;
-            return $folderPath === 'out';
-        };
+        $folderKnownCheck = new RecordingSandboxFolderKnownCheck(['out']);
 
         $createdDirectoryChanges = $sandboxCallChangesService->buildCreatedDirectoryChanges(
             ['out/2026/q4/report.csv', 'out/2026/q4/chart.png', 'out/2026/notes.md', 'out/top.md', 'README.md'],
-            $isFolderKnown
+            $folderKnownCheck
         );
 
-        self::assertSame(['out/2026', 'out/2026/q4'], array_map(static fn(SandboxDriveChange $change): string => $change->path, $createdDirectoryChanges));
-        self::assertSame(['out', 'out/2026'], $askedFolders, 'a folder below a new folder is not asked for');
-        self::assertSame(SandboxDriveChange::CHANGE_DIRECTORY_CREATED, $createdDirectoryChanges[0]->changeType);
-        self::assertSame(SandboxDriveChange::DIFF_STATE_NONE, $createdDirectoryChanges[0]->diffState);
+        self::assertSame(['out/2026', 'out/2026/q4'], array_map(static fn(SandboxDriveChange $change): string => $change->path, $createdDirectoryChanges->getElements()));
+        self::assertSame(['out', 'out/2026'], $folderKnownCheck->askedFolders, 'a folder below a new folder is not asked for');
+        self::assertSame(SandboxDriveChange::CHANGE_DIRECTORY_CREATED, $createdDirectoryChanges->first()->changeType);
+        self::assertSame(SandboxDriveChange::DIFF_STATE_NONE, $createdDirectoryChanges->first()->diffState);
         self::assertSame(['a', 'a/b'], SandboxCallChangesService::listParentFolders('a/b/c.txt'));
         self::assertSame([], SandboxCallChangesService::listParentFolders('c.txt'));
     }
@@ -187,13 +184,13 @@ class SandboxCallChangesTest extends TestCase
         $sandboxWorkspacesService->setCallContext($this->buildCallContext(false));
         self::assertFalse($sandboxWorkspacesService->isCallChangeDetailWanted('account-9'));
         $sandboxWorkspacesService->noteTextsOfCallFile('account-9', 'a.txt', 'before', 'after');
-        self::assertSame(['before' => null, 'after' => null], $sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt'));
+        self::assertSame([null, null], [$sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt')->textBefore, $sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt')->textAfter]);
         $sandboxWorkspacesService->setCallContext($this->buildCallContext(true));
         self::assertTrue($sandboxWorkspacesService->isCallChangeDetailWanted('account-9'));
         self::assertFalse($sandboxWorkspacesService->isCallChangeDetailWanted('account-10'), 'only the workspace of the call');
         $sandboxWorkspacesService->noteTextsOfCallFile('account-9', 'a.txt', 'before', null);
         $sandboxWorkspacesService->setCallContext($this->buildCallContext(true));
-        self::assertSame(['before' => null, 'after' => null], $sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt'), 'the texts of a call end with it');
+        self::assertSame([null, null], [$sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt')->textBefore, $sandboxWorkspacesService->findKnownTextsOfCallFile('a.txt')->textAfter], 'the texts of a call end with it');
     }
 
     protected function buildManifestService(bool $recordsFileChanges): TestableSandboxWorkspacesService

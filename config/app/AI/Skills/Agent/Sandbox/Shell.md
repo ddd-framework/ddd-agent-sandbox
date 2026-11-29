@@ -2,7 +2,7 @@
 requiredAccountRights: ['useSandbox']
 decisionCriteria: "The user wants a file made, read or changed (Excel, Word, PDF, a presentation, CSV, a script), a calculation or analysis over data, or asks what is in the workspace."
 shortDescription: "works in the persistent workspace like on a computer: files, documents, calculations, scripts"
-subSkillNames: [Agent.Sandbox.Documents]
+subSkillNames: [Agent.Sandbox.Documents, Agent.Sandbox.Pptx, Agent.Sandbox.Excel]
 description: >-
   Your own persistent workspace with a shell in an isolated sandbox: create, read and change files (Excel/xlsx,
   Word/docx, PDF, presentations/pptx, CSV, text), compute and analyse data, run scripts and long jobs, look at
@@ -36,7 +36,8 @@ Rules
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - Work longer than a minute: `shell` with background true, then ask with the jobId.
 - `NOTES.md`: short, current (what lives in `lib/`, conventions); update it when you add to `lib/`.
-- The first workspace answer of a conversation shows the workspace state and `NOTES.md`. A named file: open it
-  directly. What is in the workspace: that state and `searchWorkspaceFiles` with a glob, never scratch files.
+- The first workspace answer of a conversation shows the workspace state and, where one exists, `NOTES.md` ("No
+  NOTES.md yet" = there is none: never open it). A named file: open it directly. What is in the workspace: that state
+  and ONE `searchWorkspaceFiles` with a glob, never scratch files; then answer.
 - Report briefly: what you made, the path, the key figures (a sum, the row count).
 - Nothing leaves the workspace from here: no mail, no upload.
