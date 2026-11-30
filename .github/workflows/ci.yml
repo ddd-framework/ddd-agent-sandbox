@@ -53,3 +53,22 @@ jobs:
       - run: pnpm test
       - run: pnpm i18n:check
       - run: pnpm build
+
+  # The knowledge gate: new public symbols are named by the skills / READMEs, every named symbol and link exists
+  # (bin/ddd-knowledge-check of mgamadeus/ddd; README "Knowledge check of packages" there). Red means no tag.
+  knowledge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ddd-framework/ddd
+          ref: v3.50.0
+          path: .ddd-core
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - run: php .ddd-core/bin/ddd-knowledge-check check --dir .
