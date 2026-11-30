@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - **Fix:** the runner contract check (`SandboxRunnerContract::isCompatibleContractVersion()`, `app:agent-sandbox:check-runner`)
   compared the runner's minor with `MINIMUM_CONTRACT_VERSION` (0.2.0) instead of `CONTRACT_VERSION`, so every runner
