@@ -1,6 +1,6 @@
-# Knowledge check 0.4.2
+# Knowledge check 0.5.0
 
-Version: 0.4.2
+Version: 0.5.0
 Since: v0.4.1
 
 ## Changelog entries
@@ -23,7 +23,7 @@ None (documentation-only release: no file added below `src/`, no new console com
   names images base and -full, mounted spaces, drive get / drive pin, file changes of a shell call
   (`SandboxCallChangesService`, `AI.fileChanges`), and the triggers "choosing the runner image tag", "drive pin is
   refused", "a command finds no file under drivespaces/"; 983 chars, no `#`; frontmatter gained `metadata` with the
-  skill version 0.4.2).
+  skill version 0.5.0).
 - References and READMEs updated: `runner/README.md` › Administration now names `SandboxAdministrationService` (the
   former name `AgentSandboxAdministration` no longer exists in the package or in ddd-agents).
 - Stale knowledge removed: the README class name above; the "Building blocks" row names only classes that exist (the

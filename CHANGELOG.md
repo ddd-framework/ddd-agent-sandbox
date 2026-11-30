@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+- Works with mgamadeus/ddd-agents 0.14 and mgamadeus/ddd-clouddrive 0.9 (conflicts `<0.14.0 || >=0.15.0`, `<0.9.0 ||
+  >=0.10.0`): a host on ddd-agents 0.13 stays on 0.4.x. No code change; runner contract 0.5.0.
 - docs: runner images and tags, `drive pin` into mounted spaces, the path hint of a failed command, the file changes
   of a shell call and their building blocks, logo preparation; runner README names `SandboxAdministrationService`;
   `knowledge-check.json`, gate `check --since v0.2.13` green.

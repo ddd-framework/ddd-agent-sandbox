@@ -3,7 +3,7 @@ name: ddd-module-agent-sandbox-specialist
 description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, one session per pod, contract in /healthz, images base and -full), the store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store beside ddd-clouddrive (workspace = working copy of the agent space's drive, mounted spaces, drive get / drive pin, pull mark, migrate-to-drive, library seed), file changes of a shell call (SandboxCallChangesService, AI.fileChanges), session rules (pools, network), image.yaml and build-image, seed, render-deploy, admin SandboxesControllerTrait, and beside ddd-agents the package agent.sandbox.shell (right useSandbox), the Agent.Sandbox skills, turn-end flush. Use when adding the sandbox, check-runner fails, choosing the runner image tag, sessions are busy, a workspace change is lost, drive pin is refused, a command finds no file under drivespaces/, configuring network or pools, building the image, or a drive change never reaches the sandbox."
 metadata:
   author: mgamadeus
-  version: "0.4.2"
+  version: "0.5.0"
   framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 
