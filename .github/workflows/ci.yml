@@ -70,5 +70,10 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
+          extensions: imagick, intl
           coverage: none
+          # Composer 2.9 refuses firebase/php-jwt 6.x (an advisory) which mgamadeus/ddd still requires
+          tools: composer:2.8
+      # the knowledge names classes of the packages this one requires: they must be in vendor/
+      - run: composer install --no-interaction --no-progress --no-scripts
       - run: php .ddd-core/bin/ddd-knowledge-check check --dir .
