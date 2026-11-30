@@ -1,0 +1,6 @@
+{
+    "consistencyExceptions": [
+        {"pattern": "SecretMinChars", "reason": "a Go constant of the runner (runner/admin.go); the knowledge check indexes PHP and TypeScript only"},
+        {"pattern": "AdminUiProvider", "reason": "the provider component of the peer package @mgamadeus/ddd-admin-ui, which the screens need above them"}
+    ]
+}

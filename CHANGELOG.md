@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- docs: runner images and tags, `drive pin` into mounted spaces, the path hint of a failed command, the file changes
+  of a shell call and their building blocks, logo preparation; runner README names `SandboxAdministrationService`;
+  `knowledge-check.json`, gate `check --since v0.2.13` green.
+
 ## 0.4.1
 
 - Release of 0.4.0 as runner image as well: the tag v0.4.0 built no image (the release files of the pinned Debian

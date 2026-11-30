@@ -217,7 +217,7 @@ full 73/73 in both).
 
 ### Administration
 
-Reads for the admin screen "Sandboxen" (superadmins, through PHP's `AgentSandboxAdministration`). Same access as
+Reads for the admin screen "Sandboxen" (superadmins, through PHP's `SandboxAdministrationService`). Same access as
 every other call (the NetworkPolicy: app and worker pods only). They never count as activity of the session (the idle
 release stays as it was; `lastActivityAt` does not move), never answer the session's `env`, and pass every command,
 argv and output tail through the secret mask: each value of the claim's `env` with at least 4 characters

@@ -1,6 +1,10 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, one session per pod, contract in /healthz), SandboxRunnerClientService, SandboxWorkspacesService (explicit keys), the store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store beside ddd-clouddrive (workspace = working copy of the agent space's drive, pull mark, migrate-to-drive, library seed), SandboxSessionRulesService (pools, network), image.yaml and build-image, preload and seed, render-deploy, admin endpoints SandboxesControllerTrait, audit table, screen, and beside ddd-agents the MCP package agent.sandbox.shell (right useSandbox), the Agent.Sandbox skills, turn-end flush, eval participant. Use when adding the sandbox to an application, check-runner fails, sessions are refused as busy, a workspace change is lost or not saved, configuring network, pools or preload, building the runner image, mounting the admin screen, switching workspaces to the drive, or a drive change never reaches the sandbox."
+description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, one session per pod, contract in /healthz, images base and -full), the store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store beside ddd-clouddrive (workspace = working copy of the agent space's drive, mounted spaces, drive get / drive pin, pull mark, migrate-to-drive, library seed), file changes of a shell call (SandboxCallChangesService, AI.fileChanges), session rules (pools, network), image.yaml and build-image, seed, render-deploy, admin SandboxesControllerTrait, and beside ddd-agents the package agent.sandbox.shell (right useSandbox), the Agent.Sandbox skills, turn-end flush. Use when adding the sandbox, check-runner fails, choosing the runner image tag, sessions are busy, a workspace change is lost, drive pin is refused, a command finds no file under drivespaces/, configuring network or pools, building the image, or a drive change never reaches the sandbox."
+metadata:
+  author: mgamadeus
+  version: "0.4.2"
+  framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 
 # Agent sandbox
@@ -21,6 +25,10 @@ description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the 
 | Rules per workspace | `SandboxSessionRulesService::findRulesOfWorkspace()` → `SandboxSessionRules` (pool, timeout caps, background jobs, environment) |
 | Admin | `SandboxesControllerTrait` → `SandboxesAdminService` (guard, audit, file delivery) → `SandboxAdministrationService` (runner, store); port `SandboxWorkspaceActivity` (tag `ai.sandbox_workspace_activity`) |
 | Agent part | `SandboxShellMCPPackage` (`agent.sandbox.shell`), `SandboxAgentWorkspaceKeysService`, `SandboxSettledTurnFlushListener`, `SandboxAgentEvalWorkspaceParticipantService`, `SandboxAgentWorkspaceActivityService` |
+| Images | `ghcr.io/ddd-framework/ddd-agent-sandbox-runner:<version>` (toolkit `base`) and `:<version>-full` (LibreOffice, Chromium headless shell, Node, Typst, fonts, the full Python list), same tag as the Composer package; every Debian package from a pinned snapshot date (`DEBIAN_SNAPSHOT`, read without the Valid-Until check, so an old snapshot still builds); a project image (`image.yaml` `base: base` / `full`) builds `FROM` the matching tag (`SandboxImageConfigService::buildImageTag()`) |
+| File changes of a call | `SandboxCallChangesService` (limits from `AI.fileChanges`: `textMaxBytesPerSide`, `maxDiffedFilesPerCall`, `diffTimeBudgetMilliseconds`, `enabled`; binary endings never read) → `SandboxDriveChanges` (created folders included); `SandboxShellMCPPackage` hands them to ddd-agents as `AIConversationFileChangeDrafts`; `Agents\Trace\SandboxTraceStepEnricherService` (ddd-agents' `AgentTraceStepEnricher`) adds them and the terminal to the trace steps of the admin views and reads stored steps of the old tool names (readFile, writeFile, editFile) |
+| Building blocks of the file changes | `SandboxCallChangeBudget` (what one call may spend on reading changed texts: files, size per text, time; past it a change is recorded without texts); `SandboxKnownFileTexts` (texts the call holds itself for a file it writes: read before, written; used instead of reading the runner again); the "was the folder there before the call" check `SandboxFolderKnownCheck` for `SandboxCallChangesService::buildCreatedDirectoryChanges()`, as `SandboxDriveFolderKnownCheck` (drive workspace: below a path that was there, or the drive holds it; bounded drive lookups, found folders cached in the session) and `SandboxManifestFolderKnownCheck` (manifest workspace: the base manifest holds a file below it); drive-store state as value objects: `SandboxDriveSeenEntry` / `SandboxDriveSeenEntries` (per path the change signature and the facts of what was there before: kind, sha256, size, moved-from path, base version, node; kept in the session cache), `SandboxDriveVersionFact` / `SandboxDriveVersionFacts` (sha256 and size of a drive version), `SandboxDriveCommittedFile` / `SandboxDriveCommittedFiles` (files committed during a recording call, in commit order, with the state seen before); `SandboxShellResultReader` (the one place that splits a stored `shell` answer into status line, output, error output and background-job answer; the trace enricher reads through it, a test pins it to the tool's wording) |
+| Skills | `config/app/AI/Skills/Agent/Sandbox/Shell.md` (`Agent.Sandbox.Shell`, sub-skills Documents, Pptx, Excel; the "Logos" part: SVG to PNG with CairoSVG, trim / transparent background / scale with Pillow, lxml, results to `out/<task>/` with `sources.json`), `Documents.md` (sub-skills Pptx, Pdf, Excel; points to the Logos part), `Pptx.md`, `Pdf.md`, `Excel.md` |
 | Installation check | beside ddd-agents ≥ 0.5.0: `Services\Installation\SandboxFeatureTableConditionProviderService` — `SandboxActionLogEntries` is required by `app:agent:check-installation` only while the sandbox is on |
 
 ## Rules
@@ -44,6 +52,13 @@ description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the 
   with an eval scratch drive, are drive workspaces; everything else stays in the manifest store. Pull at the first
   call of a turn and on ddd-clouddrive's pull mark (`requestPull()`), commit at the turn end / release / `drive
   commit`; a conflict stays uncommitted and becomes a note of the next call. The runner needs the transfer proxy.
+- Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file, `drive pin <folder>`
+  keeps a folder local; the pin request names the folder's `spaceId` once and each item takes it
+  (`completeRequestedItem()`), so a pin into a mount works (before 0.4.0 it read space 0 and was refused as not
+  mounted).
+- The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`: a failed command whose
+  stderr names missing relative paths gets their `/workspace` form as a hint
+  (`SandboxWorkspaceZones::buildCwdRelativePathHintLines()`), e.g. `cat drivespaces/library/a.md` from the cwd.
 - A host overrides behaviour by a same-path subclass under `App\` (rules, keys, activity names) or registers its own
   store / activity by the tags.
 
@@ -72,3 +87,7 @@ description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the 
 | `the runner has no transfer proxy` in the log | `RUNNER_TRANSFER_PROXY_URL` on the runner pods (drive store only) |
 | a file the server stored is not in the session | the writer must call `DriveWorkingCopiesService::requestPull()`; the next call pulls |
 | tools not offered | the account lacks `useSandbox` (`AI.accountRights`) |
+| `drive pin drivespaces/<mount>/…` refused as not mounted | runner and package before 0.4.0: update both (the image tag is the package version) |
+| `No such file or directory` for `drivespaces/…` in a shell call | the cwd is `work/<conversation>/`: `cd /workspace` or the `/workspace/…` path the hint names |
+| the runner image of a release is missing on the registry | 0.4.0 built none (expired snapshot release files); 0.4.1 is the same code with an image |
+| file changes of a shell call missing in the trace | `AI.fileChanges` `enabled`, the limits (texts only, size per side, files and time per call): past a limit the change keeps path, sizes and sha256 without texts |
