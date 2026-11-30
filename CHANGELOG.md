@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** the runner contract check (`SandboxRunnerContract::isCompatibleContractVersion()`, `app:agent-sandbox:check-runner`)
+  compared the runner's minor with `MINIMUM_CONTRACT_VERSION` (0.2.0) instead of `CONTRACT_VERSION`, so every runner
+  from 0.3 on was reported as not serving the package (the runner itself worked). It now checks the major and, while
+  0.x, the minor of `CONTRACT_VERSION`; `MINIMUM_CONTRACT_VERSION` is 0.5.0 (a test keeps it on the contract's minor).
+
 ## 0.5.0
 
 - Works with mgamadeus/ddd-agents 0.14 and mgamadeus/ddd-clouddrive 0.9 (conflicts `<0.14.0 || >=0.15.0`, `<0.9.0 ||

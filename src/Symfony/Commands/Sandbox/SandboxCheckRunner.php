@@ -167,7 +167,8 @@ class SandboxCheckRunner extends Command
         }
         if (!SandboxRunnerContract::isCompatibleContractVersion($sandboxRunnerHealth->contractVersion)) {
             $podCheck->problems[] = 'contract ' . ($sandboxRunnerHealth->contractVersion ?? 'unknown') . ' does not serve this package (needs '
-                . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ' or newer, same major, while 0.x the same minor)';
+                . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ' or newer, the major of ' . SandboxRunnerContract::CONTRACT_VERSION
+                . ', while 0.x its minor)';
         }
         if ($expectedImageConfigHash === null) {
             $podCheck->problems[] = 'image.yaml is not valid, the image configuration cannot be compared';

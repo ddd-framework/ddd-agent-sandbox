@@ -15,7 +15,7 @@ metadata:
 
 | Piece | Class / file |
 |---|---|
-| Runner contract | `runner/README.md`; `SandboxRunnerContract` (`CONTRACT_VERSION` = package version; same major, ≥ minimum, while 0.x the same minor) |
+| Runner contract | `runner/README.md`; `SandboxRunnerContract` (`CONTRACT_VERSION` = package version; same major, ≥ `MINIMUM_CONTRACT_VERSION`, while 0.x the same minor as `CONTRACT_VERSION`) |
 | HTTP client | `SandboxRunnerClientService` (`resolveRunnerAddresses($pool)`, `readHealth()`, sessions, exec, jobs, files, manifest, admin reads) |
 | Workspaces | `SandboxWorkspacesService`: `runShellCommand()`, `readBackgroundJob()`, `readWorkspaceFileBytes()`, `writeWorkspaceFileBytes()`, `buildStateNoteOnce()`, `releaseSession()`, `offloadAllSessions()`, `sweepWorkspaces()`, `expireWorkspaces()`, `createWorkspaceFromFiles()`, `deleteWorkspace()`, `seedPreloadContent()` |
 | Store | port `SandboxWorkspaceStore` (tag `ai.sandbox_workspace_store`, chosen by `AI.Sandbox.workspaces.store`); built in: `SandboxManifestWorkspaceStoreService` (`manifest`) |

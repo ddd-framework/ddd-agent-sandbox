@@ -113,7 +113,8 @@ step of a key it serves to it, every other key stays in the manifest store.
 ## Runner contract
 
 `runner/README.md`. `SandboxRunnerContract::CONTRACT_VERSION` equals the package version; compatible is the same major
-and at least `MINIMUM_CONTRACT_VERSION`, and while the major is 0 the same minor. With a store other than the manifest
+as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION`, and while the major is 0 the same minor as
+`CONTRACT_VERSION` (the minimum is raised with every 0.x minor). With a store other than the manifest
 store `check-runner` requires the capability `drive`.
 
 ## Development
