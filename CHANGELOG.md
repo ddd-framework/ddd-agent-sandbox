@@ -6,6 +6,8 @@
   compared the runner's minor with `MINIMUM_CONTRACT_VERSION` (0.2.0) instead of `CONTRACT_VERSION`, so every runner
   from 0.3 on was reported as not serving the package (the runner itself worked). It now checks the major and, while
   0.x, the minor of `CONTRACT_VERSION`; `MINIMUM_CONTRACT_VERSION` is 0.5.0 (a test keeps it on the contract's minor).
+  A runner below 0.5.0 (a 0.2.x runner was accepted before) is now reported as not serving: deploy the runner image
+  of the package version.
 
 ## 0.5.0
 

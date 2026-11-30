@@ -65,7 +65,7 @@ libraries, file tools — without network and without access to anything but its
 - **Installed software: `config/app/AI/Sandbox/image.yaml`** — `base` (base or full), `apt`, `python` (exact pins
   `name==1.2.3`), `npm` (exact pins, full only), `fonts` (paths or globs), `files` (project path → absolute image
   path), `env`. `app:agent-sandbox:build-image --image=<registry path> --build --push` writes the Dockerfile
-  (`FROM` the module image of the installed version) and builds it; the tag is `<module version>-<config hash>`.
+  (`FROM` the module image of the installed version) and builds it; the tag is `<module version>-<first 12 characters of the config hash>`.
   The hash is written into the image and reported by `/healthz`; `check-runner` fails on drift.
 - **Preloaded content: a folder, default `resources/Sandbox/preload/`** — templates, kits, sample files.
   `app:agent-sandbox:seed` makes the store equal to the folder; every claim restores it read-only below

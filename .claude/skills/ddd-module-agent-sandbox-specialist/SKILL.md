@@ -78,7 +78,7 @@ metadata:
 | Symptom | Check |
 |---|---|
 | `no runner host is configured` | `AGENT_SANDBOX_RUNNER_HOST` / `AI.Sandbox.runner.host` |
-| `contract … does not serve this package` | runner image tag = package version (same minor while 0.x) |
+| `contract … does not serve this package` | deploy the runner image of the package version: while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
 | `The object store "sandbox-workspaces" … is not configured` | `OBJECT_STORAGE_SANDBOX_WORKSPACES_*` |
 | tools answer "sandbox is not enabled" | `AGENT_SANDBOX_ENABLED=true` |
