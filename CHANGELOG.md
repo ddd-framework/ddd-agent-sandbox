@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tests: the bootstrap defines `APP_PREFIX` and `APP_ROOT_DIR` (as a front controller does) and drops the host's
+  `CACHE_*` settings, so the suite run inside a host's vendor/ with a filled `$_ENV` no longer fails on
+  `%APP_PREFIX%` (`tests/Config/TestBootstrapIsolationTest.php`).
+
 - **Breaking: the drive store runs on ddd-clouddrive 0.10** (the client of the drive service
   mgamadeus/ddd-clouddrive-server; Composer `^0.10.0`, conflict outside it). What changes:
   - Every drive call inside `runAsOperator()` goes out as the operator's USER call context (the host's

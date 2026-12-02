@@ -27,6 +27,22 @@ if (is_file(__DIR__ . '/../vendor/autoload.php')) {
     ));
 }
 
+// a front controller defines these; Core's cache settings resolve `%APP_PREFIX%` and `%APP_ROOT_DIR%` with them
+if (!defined('APP_PREFIX')) {
+    define('APP_PREFIX', 'ddd_agent_sandbox_test');
+}
+if (!defined('APP_ROOT_DIR')) {
+    define('APP_ROOT_DIR', dirname(__DIR__));
+}
+
+// inside a host (a pod's environment) the host's cache settings must not reach the suite: it uses Core's defaults
+foreach (array_keys(array_merge($_ENV, $_SERVER, getenv())) as $environmentVariableName) {
+    if (is_string($environmentVariableName) && str_starts_with($environmentVariableName, 'CACHE_')) {
+        unset($_ENV[$environmentVariableName], $_SERVER[$environmentVariableName]);
+        putenv($environmentVariableName);
+    }
+}
+
 // entities with lazy relations read the application's default repository type (the drive tests build such entities)
 if (getenv('LAZYLOAD_DEFAULT_REPO_TYPE') === false) {
     putenv('LAZYLOAD_DEFAULT_REPO_TYPE=DB');
