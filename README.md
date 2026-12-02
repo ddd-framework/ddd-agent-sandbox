@@ -57,7 +57,8 @@ libraries, file tools — without network and without access to anything but its
    `skillRequirements.php`. The package requires the account right `useSandbox` (ddd-agents maps it to roles in
    `AI.accountRights`, by default the superadmins) and an admin with access to all resources
    (`MCPRequiresAdminWithAccessToAllResources`).
-9. With ddd-clouddrive: `store` = `drive`, the transfer proxy beside the runner pool (`RUNNER_TRANSFER_PROXY_URL`), and
+9. With ddd-clouddrive: `store` = `drive`, the transfer proxy beside the runner pool (`RUNNER_TRANSFER_PROXY_URL`; it
+   forwards only to the drive service's `/drive-content/workingCopies/*` and sets the host's service credential), and
    once `app:agent-sandbox:migrate-to-drive` (see "Drive store").
 
 ## A project's sandbox
@@ -80,7 +81,7 @@ libraries, file tools — without network and without access to anything but its
 
 ## Drive store
 
-Beside ddd-agents and ddd-clouddrive ^0.3.1 or ^0.4 (Composer `conflict` outside that range), `AI.Sandbox.workspaces.store` =
+Beside ddd-agents and ddd-clouddrive ^0.10 (the client of the drive service ddd-clouddrive-server; Composer `conflict` outside that range), `AI.Sandbox.workspaces.store` =
 `drive` selects `SandboxDriveWorkspaceStoreService`, a `SandboxLiveWorkspaceStore`: the workspace service hands every
 step of a key it serves to it, every other key stays in the manifest store.
 
@@ -89,11 +90,13 @@ step of a key it serves to it, every other key stays in the manifest store.
   scratch drive. `account-<id>`, keys made from files (`createWorkspaceFromFiles()`) and `system.*` stay in the
   manifest store; an agent space without an own drive (link table missing, host gives none) too.
 - **Claim:** the runner gets the own drive's base map (latest versions plus the saved, uncommitted entries) with
-  restore URLs through the transfer proxy, and every further space of the mount resolver read-only below
+  restore URLs (the drive service's working-copy read I19, the working-copy token in the URL's fragment) through the
+  transfer proxy, and every further space of the mount resolver read-only below
   `drivespaces/<name>/` (the library as `drivespaces/library/`, `$SANDBOX_PRELOAD` points there, its `start.sh` runs
   once per session).
 - **After a call:** the runner's status names the call's changes; the flush stages them in the working copy and the
-  runner uploads the snapshots (presigned PUTs). Nothing is visible in the drive yet.
+  runner uploads the snapshots to the drive service's staged-blob routes (I16 / I17, `X-Drive-Token`); PHP completes
+  each blob (I18). Nothing is visible in the drive yet.
 - **Commit:** at the end of a turn (settled-turn listener: the conversation's changes), at release (every change),
   on `drive commit` in the shell; the runner's base moves in the drive's after-commit hook
   (`SandboxDriveWorkingCopyListener`). A conflict stays uncommitted and comes back as one note of the next call.

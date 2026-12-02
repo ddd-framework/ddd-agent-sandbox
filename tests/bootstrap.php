@@ -10,7 +10,22 @@ declare(strict_types=1);
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 
-require __DIR__ . '/../vendor/autoload.php';
+// the package's own vendor in CI; inside a host's vendor/ (built in place) the host's autoloader plus the test namespace
+if (is_file(__DIR__ . '/../vendor/autoload.php')) {
+    require __DIR__ . '/../vendor/autoload.php';
+} else {
+    /** @var Composer\Autoload\ClassLoader $hostClassLoader */
+    $hostClassLoader = require __DIR__ . '/../../../autoload.php';
+    $hostClassLoader->addPsr4('DDD\\Tests\\AgentSandbox\\', __DIR__ . '/');
+    // the package's suite tests the package: the host's same-path overrides (`App\…`) must not replace its classes
+    $hostClassLoader->setPsr4('App\\', []);
+    $classMapProperty = new ReflectionProperty($hostClassLoader, 'classMap');
+    $classMapProperty->setValue($hostClassLoader, array_filter(
+        $classMapProperty->getValue($hostClassLoader),
+        static fn(string $className): bool => !str_starts_with($className, 'App\\'),
+        ARRAY_FILTER_USE_KEY
+    ));
+}
 
 // entities with lazy relations read the application's default repository type (the drive tests build such entities)
 if (getenv('LAZYLOAD_DEFAULT_REPO_TYPE') === false) {

@@ -41,9 +41,19 @@ use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspaceStore;
 use DDD\Domain\CloudDrive\Services\AI\External\ExternalDriveAgentStoreService;
 use DDD\Domain\CloudDrive\Entities\AI\Mounts\DriveSpaceMount;
 use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
+use DDD\Domain\CloudDrive\Entities\Content\DriveRestoreGrant;
+use DDD\Domain\CloudDrive\Entities\Contexts\DriveCallContext;
+use DDD\Domain\CloudDrive\Entities\Contexts\DriveScopeGrant;
 use DDD\Domain\CloudDrive\Entities\Changes\DriveChangeEvent;
 use DDD\Domain\CloudDrive\Entities\Nodes\DriveNode;
 use DDD\Domain\CloudDrive\Entities\Spaces\DriveSpace;
+use DDD\Domain\CloudDrive\Exceptions\DriveServiceNotFoundException;
+use DDD\Infrastructure\Exceptions\Exception;
+use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveStagedUpload;
+use DDD\Domain\CloudDrive\Exceptions\DriveServiceBadRequestException;
+use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersionState;
+use DDD\Domain\CloudDrive\Exceptions\DriveServiceConflictException;
+use DDD\Domain\CloudDrive\Entities\Uploads\DriveStagedBlobUpload;
 use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersion;
 use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersions;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResolution;
@@ -55,10 +65,10 @@ use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopy;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyEntry;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFile;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFiles;
-use DDD\Domain\CloudDrive\Repo\DB\Spaces\DBDriveSpace;
 use DDD\Domain\CloudDrive\Services\AI\CloudDriveAgentDriveStoreService;
 use DDD\Domain\CloudDrive\Services\AI\DriveSpaceMountResolverService;
 use DDD\Domain\CloudDrive\Services\DriveBlobsService;
+use DDD\Domain\CloudDrive\Services\DriveCallContextsService;
 use DDD\Domain\CloudDrive\Services\DriveChangesService;
 use DDD\Domain\CloudDrive\Services\DriveContentGrantsService;
 use DDD\Domain\CloudDrive\Services\DriveNodesService;
@@ -82,16 +92,17 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
- * The drive store (`AI.Sandbox.workspaces.store` = drive; beside mgamadeus/ddd-clouddrive 0.2.x and
+ * The drive store (`AI.Sandbox.workspaces.store` = drive; beside mgamadeus/ddd-clouddrive 0.10 and
  * mgamadeus/ddd-agents): the workspace of an agent space IS the working copy of its own drive
  * ({@see DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()}); further spaces (the library) are mounted
  * read-only below drivespaces/. The runner's drive protocol is runner/README.md › "Protocol (drive mode)".
  *
  * - **Claim:** the own drive's base map (latest versions overlaid with the saved, uncommitted entries) and the mounts
- *   go to the runner with restore URLs (presigned GETs through the transfer proxy), so a lost runner gets its
- *   uncommitted state back.
- * - **Save** after a call that may change files (in the flush process): runner stage → stageChanges() → upload through
- *   the runner (presigned PUTs; known content is skipped). Nothing is visible in the drive yet.
+ *   go to the runner with restore URLs (the drive service's I19 path with the working-copy token, fetched through the
+ *   transfer proxy), so a lost runner gets its uncommitted state back.
+ * - **Save** after a call that may change files (in the flush process): runner stage → stageChanges() (I8) → upload
+ *   through the runner to the service's staged-blob routes (I16 / I17 with the working-copy token; known content is
+ *   skipped) → completeStagedBlob() from PHP (I18). Nothing is visible in the drive yet.
  * - **Commit** at turn end, on `drive commit` and at release: save, then commitChanges() with the conversation as key,
  *   then the runner's base moves (the drive's after-commit hook, {@see SandboxDriveWorkingCopyListener}). A conflict
  *   stays saved and uncommitted and comes back as one note; the turn never fails because of it.
@@ -103,12 +114,22 @@ use Throwable;
  *
  * Keys without a drive (`account-<id>`, an eval key made from scratch files without a scratch drive, `system.*`) stay
  * in the manifest store ({@see SandboxManifestWorkspaceStoreService}), which this store delegates to. Every drive call
- * runs with the rights of the conversation's operator ({@see runAsOperator()}).
+ * runs with the rights of the conversation's operator ({@see runAsOperator()}: a USER call context of the operator);
+ * only the lookups of spaces by key or id the sandbox does on its own go out SYSTEM ({@see SYSTEM_JOB}).
  */
 class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWorkspaceStore
 {
     /** @var string The name `AI.Sandbox.workspaces.store` selects this store by */
     public const string STORE_NAME = 'drive';
+
+    /** @var string The SYSTEM job of the store's own lookups (own drive, scratch drive, a space by id) */
+    public const string SYSTEM_JOB = 'sandbox';
+
+    /** @var string The fragment key a restore URL carries its working-copy token under; the runner sends it as `X-Drive-Token` */
+    public const string URL_TOKEN_FRAGMENT_KEY = 'driveToken';
+
+    /** @var string The header of the working-copy token on the service's byte routes */
+    public const string HEADER_DRIVE_TOKEN = 'X-Drive-Token';
 
     /** @var string The runner's claim mode */
     public const string CLAIM_MODE_DRIVE = 'drive';
@@ -734,7 +755,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         $limitBytes = $isOwnDrive ? $thresholdBytes : $this->getMountTextMaxBytes();
         if ($changedFile->driveBlobId !== null && (int)$changedFile->sizeBytes <= $limitBytes) {
             $url = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), $isOwnDrive, $changedFile->path)
-                ?? ($isOwnDrive ? $this->waitForScannedRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, $changedFile->path) : null);
+                ?? ($isOwnDrive ? $this->waitForScannedRestoreUrl($driveWorkingCopy, $changedFile) : null);
             if ($url !== null) {
                 $change['url'] = $url;
             }
@@ -745,19 +766,30 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /**
      * The restore URL of an own-drive version someone saved a moment ago and the drive still scans: waits within the
      * pull's scan budget. A spent budget or a stuck scan gives none and holds the cursor ({@see $isChangeHeldBack}).
+     * The first state is the one the change carries (I11); the wait polls the version's state (D5), never the blob.
      *
      * @throws InternalErrorException
      */
-    protected function waitForScannedRestoreUrl(DriveWorkingCopy $driveWorkingCopy, int $driveBlobId, string $path): ?string
+    protected function waitForScannedRestoreUrl(DriveWorkingCopy $driveWorkingCopy, DriveWorkingCopyFile $changedFile): ?string
     {
-        while (in_array($this->findBlobState($driveBlobId), [DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING], true)) {
-            if ($this->scanWaitEndsAt === null || microtime(true) >= $this->scanWaitEndsAt || $this->isBlobScanStuck($driveBlobId)) {
+        $blobState = $changedFile->blobState;
+        $blobCreatedAt = $changedFile->blobCreatedAt;
+        if ($blobState === null) {
+            $driveFileVersionState = $this->findBlobStateOfVersion((int)$changedFile->versionId, (int)$driveWorkingCopy->driveSpaceId);
+            $blobState = $driveFileVersionState?->blobState;
+            $blobCreatedAt = $driveFileVersionState?->blobCreatedAt;
+        }
+        while (in_array($blobState, [DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING], true)) {
+            if ($this->scanWaitEndsAt === null || microtime(true) >= $this->scanWaitEndsAt || $this->isBlobScanStuck($blobCreatedAt)) {
                 $this->isChangeHeldBack = true;
                 return null;
             }
             $this->pauseForScan();
+            $driveFileVersionState = $this->findBlobStateOfVersion((int)$changedFile->versionId, (int)$driveWorkingCopy->driveSpaceId);
+            $blobState = $driveFileVersionState?->blobState;
+            $blobCreatedAt = $driveFileVersionState?->blobCreatedAt ?? $blobCreatedAt;
         }
-        return $this->buildRestoreUrl($driveWorkingCopy, $driveBlobId, basename($path), true, $path);
+        return $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), true, $changedFile->path);
     }
 
     protected function pauseForScan(): void
@@ -765,17 +797,21 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         usleep(static::SCAN_POLL_MICROSECONDS);
     }
 
-    protected function findBlobState(int $driveBlobId): ?string
+    /**
+     * The state of a version's blob and when the blob was made (D5, narrowed to the space); null when unknown
+     */
+    protected function findBlobStateOfVersion(int $driveFileVersionId, int $driveSpaceId): ?DriveFileVersionState
     {
-        $driveBlob = $this->getDriveBlobsService()->find($driveBlobId, false);
-        return $driveBlob instanceof DriveBlob ? $driveBlob->state : null;
+        if ($driveFileVersionId <= 0) {
+            return null;
+        }
+        $driveFileVersionState = $this->getDriveVersionsService()->findVersionStates([$driveFileVersionId], $driveSpaceId > 0 ? $driveSpaceId : null)->first();
+        return $driveFileVersionState instanceof DriveFileVersionState ? $driveFileVersionState : null;
     }
 
-    protected function isBlobScanStuck(int $driveBlobId): bool
+    protected function isBlobScanStuck(?\DateTimeInterface $blobCreatedAt): bool
     {
-        $driveBlob = $this->getDriveBlobsService()->find($driveBlobId, false);
-        $createdTime = $driveBlob instanceof DriveBlob ? $driveBlob->getCreatedTime() : null;
-        return $createdTime !== null && time() - $createdTime->getTimestamp() > static::SCAN_STUCK_SECONDS;
+        return $blobCreatedAt !== null && time() - $blobCreatedAt->getTimestamp() > static::SCAN_STUCK_SECONDS;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1336,19 +1372,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     protected function readVersionBytesOrNull(int $driveNodeId, int $driveFileVersionId, int $operatorAccountId, int $maxBytes): ?string
     {
-        $driveVersionsService = $this->getDriveVersionsService();
-        if ($driveNodeId <= 0 || !method_exists($driveVersionsService, 'readVersionContent')) {
+        if ($driveNodeId <= 0 || $driveFileVersionId <= 0) {
             return null;
         }
         try {
-            return $this->runAsOperator($operatorAccountId, function () use ($driveVersionsService, $driveNodeId, $driveFileVersionId, $maxBytes): ?string {
-                $driveNode = $this->getDriveNodesService()->find($driveNodeId, false);
-                $driveFileVersion = $driveVersionsService->find($driveFileVersionId, false);
-                if (!$driveNode instanceof DriveNode || !$driveFileVersion instanceof DriveFileVersion) {
-                    return null;
-                }
-                return $driveVersionsService->readVersionContent($driveNode, $driveFileVersion, $maxBytes);
-            });
+            // D4 by ids: the service answers 404 for a version of another node or one not released
+            return $this->runAsOperator($operatorAccountId, $this->getDriveVersionsService()->readVersionContent(...), $driveNodeId, $driveFileVersionId, $maxBytes);
         } catch (NotFoundException|ForbiddenException|BadRequestException) {
             // the drive releases no content of that version to the operator: the change has no text before
             return null;
@@ -1566,90 +1595,202 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if ($revertedPaths !== []) {
             $driveWorkingCopiesService->discardChanges($driveWorkingCopy, $revertedPaths);
         }
-        if ($driveStagedChanges->count() > 0) {
-            $runnerUploads = [];
-            foreach ($driveWorkingCopiesService->stageChanges($driveWorkingCopy, $driveStagedChanges)->getElements() as $driveStagedUpload) {
-                $driveUploadReservation = $driveStagedUpload->reservation;
-                $sha256 = $sha256sByPath[$driveStagedUpload->path] ?? null;
-                if ($driveUploadReservation === null || $driveUploadReservation->isContentKnown || $sha256 === null) {
-                    continue;
-                }
-                if ($driveUploadReservation->uploadRequest !== null) {
-                    $runnerUploads[] = [
-                        'sha256' => $sha256,
-                        'url' => $driveUploadReservation->uploadRequest->url,
-                        'headers' => (object)$driveUploadReservation->uploadRequest->headers,
-                        'path' => $driveStagedUpload->path,
-                        'driveBlobId' => $driveUploadReservation->driveBlobId,
-                    ];
-                    continue;
-                }
-                foreach (($driveUploadReservation->partRequests?->getElements() ?? []) as $driveUploadPartRequest) {
-                    $offset = ($driveUploadPartRequest->partNumber - 1) * $driveUploadReservation->partSizeBytes;
-                    $runnerUploads[] = [
-                        'sha256' => $sha256,
-                        'url' => (string)$driveUploadPartRequest->request?->url,
-                        'headers' => (object)($driveUploadPartRequest->request?->headers ?? []),
-                        'offset' => $offset,
-                        'length' => min($driveUploadReservation->partSizeBytes, $driveUploadReservation->sizeBytes - $offset),
-                        'path' => $driveStagedUpload->path,
-                        'driveBlobId' => $driveUploadReservation->driveBlobId,
-                    ];
-                }
+        /** @var array<string, string> $failedLinesByPath what was not saved, by path (it stays dirty for the next save) */
+        $failedLinesByPath = [];
+        $runnerUploads = [];
+        /** @var DriveStagedBlobUpload[] $stagedBlobUploadsById the staged blobs to upload, by blob id (one per path) */
+        $stagedBlobUploadsById = [];
+        foreach ($this->stageChangesInChunks($driveWorkingCopy, $driveStagedChanges, $failedLinesByPath) as $driveStagedUpload) {
+            $driveStagedBlobUpload = $driveStagedUpload->stagedBlob;
+            $sha256 = $sha256sByPath[$driveStagedUpload->path] ?? null;
+            if ($driveStagedBlobUpload === null || $driveStagedBlobUpload->isContentKnown || $sha256 === null) {
+                continue;
             }
-            $this->uploadThroughRunner($sandboxSession, $runnerUploads, $sandboxWorkspaceSyncResult);
+            $stagedBlobUploadsById[$driveStagedBlobUpload->driveBlobId] = $driveStagedBlobUpload;
+            array_push($runnerUploads, ...static::buildRunnerUploadsOfStagedBlob($driveStagedBlobUpload, $sha256, $driveStagedUpload->path));
         }
-        $this->getCache()->set($savedKey, $currentSignatures, SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+        $failedLinesByPath += $this->uploadThroughRunner($sandboxSession, $runnerUploads, $stagedBlobUploadsById, $sandboxWorkspaceSyncResult);
+        // the saved paths are not staged again; a failed one is, by the next call or the turn end
+        $this->getCache()->set($savedKey, array_diff_key($currentSignatures, $failedLinesByPath), SandboxWorkspacesService::SESSION_CACHE_SECONDS);
+        if ($failedLinesByPath !== []) {
+            throw new InternalErrorException('The drive save failed for ' . implode('; ', array_slice(array_values($failedLinesByPath), 0, 5))
+                . (count($failedLinesByPath) > 5 ? sprintf(' (and %d more)', count($failedLinesByPath) - 5) : '')
+                . '. Those changes stay in the workspace and are saved again by the next call or the turn end; every other change is saved.');
+        }
         return $sandboxWorkspaceSyncResult;
     }
 
     /**
-     * The runner PUTs the uploads from its snapshots; a failed upload fails the save (the entries stay; the next save
-     * stages and sends them again). Uploaded blobs become STAGED (restorable into this working copy after a lost runner).
+     * I8 in chunks of at most {@see DriveWorkingCopiesService::MAX_STAGED_CHANGES}; each chunk's answer carries its own
+     * tokens. A 409 (the target folder is trashed or held by a transfer) fails its path only: a refused chunk is staged
+     * again path by path, and the refused paths go into `$failedLinesByPath`.
+     *
+     * @param array<string, string> $failedLinesByPath
+     * @return DriveStagedUpload[]
+     * @throws Exception any other refusal of the service fails the save
+     */
+    protected function stageChangesInChunks(DriveWorkingCopy $driveWorkingCopy, DriveStagedChanges $driveStagedChanges, array &$failedLinesByPath): array
+    {
+        $driveStagedUploads = [];
+        foreach (array_chunk($driveStagedChanges->getElements(), DriveWorkingCopiesService::MAX_STAGED_CHANGES) as $driveStagedChangeChunk) {
+            array_push($driveStagedUploads, ...$this->stageChunk($driveWorkingCopy, $driveStagedChangeChunk, $failedLinesByPath));
+        }
+        return $driveStagedUploads;
+    }
+
+    /**
+     * @param DriveStagedChange[] $driveStagedChangeChunk
+     * @param array<string, string> $failedLinesByPath
+     * @return DriveStagedUpload[]
+     * @throws Exception
+     */
+    protected function stageChunk(DriveWorkingCopy $driveWorkingCopy, array $driveStagedChangeChunk, array &$failedLinesByPath): array
+    {
+        $chunkChanges = new DriveStagedChanges();
+        foreach ($driveStagedChangeChunk as $driveStagedChange) {
+            $chunkChanges->add($driveStagedChange);
+        }
+        try {
+            return $this->getDriveWorkingCopiesService()->stageChanges($driveWorkingCopy, $chunkChanges)->getElements();
+        } catch (DriveServiceConflictException $driveServiceConflictException) {
+            if (count($driveStagedChangeChunk) === 1) {
+                $failedLinesByPath[$driveStagedChangeChunk[0]->path] = $driveStagedChangeChunk[0]->path . ': ' . static::describeDriveRefusal($driveServiceConflictException);
+                return [];
+            }
+        }
+        $driveStagedUploads = [];
+        foreach ($driveStagedChangeChunk as $driveStagedChange) {
+            array_push($driveStagedUploads, ...$this->stageChunk($driveWorkingCopy, [$driveStagedChange], $failedLinesByPath));
+        }
+        return $driveStagedUploads;
+    }
+
+    /**
+     * The runner's upload items of one staged blob (I8): one PUT to I16, or one PUT per part to I17 (offset and length
+     * into the snapshot); each carries the working-copy token as `X-Drive-Token` (the transfer proxy adds the host's
+     * credential). `path` and `driveBlobId` stay with PHP.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function buildRunnerUploadsOfStagedBlob(DriveStagedBlobUpload $driveStagedBlobUpload, string $sha256, string $path): array
+    {
+        $headers = (object)[static::HEADER_DRIVE_TOKEN => (string)$driveStagedBlobUpload->workingCopyToken];
+        if (!$driveStagedBlobUpload->isMultipart || $driveStagedBlobUpload->partCount <= 1) {
+            return [[
+                'sha256' => $sha256,
+                'url' => (string)$driveStagedBlobUpload->contentUrl,
+                'headers' => $headers,
+                'path' => $path,
+                'driveBlobId' => $driveStagedBlobUpload->driveBlobId,
+            ]];
+        }
+        $runnerUploads = [];
+        for ($partNumber = 1; $partNumber <= $driveStagedBlobUpload->partCount; $partNumber++) {
+            $offset = ($partNumber - 1) * $driveStagedBlobUpload->partSizeBytes;
+            $runnerUploads[] = [
+                'sha256' => $sha256,
+                'url' => rtrim((string)$driveStagedBlobUpload->partUrlPrefix, '/') . '/' . $partNumber,
+                'headers' => $headers,
+                'offset' => $offset,
+                'length' => min($driveStagedBlobUpload->partSizeBytes, $driveStagedBlobUpload->sizeBytes - $offset),
+                'path' => $path,
+                'driveBlobId' => $driveStagedBlobUpload->driveBlobId,
+            ];
+        }
+        return $runnerUploads;
+    }
+
+    /**
+     * The runner PUTs the uploads from its snapshots; its outcomes come back in the order of the items. Each uploaded
+     * blob is completed as STAGED from PHP (I18; restorable into this working copy after a lost runner), with the part
+     * ETags the runner reports, else the service lists the parts itself. A failed upload or completion fails its path
+     * only (the entry stays; the next save stages and sends it again); every other blob is completed.
      *
      * @param array<int, array<string, mixed>> $runnerUploads
+     * @param DriveStagedBlobUpload[] $stagedBlobUploadsById by blob id
+     * @return array<string, string> the failed lines by path
      * @throws SandboxRunnerException
-     * @throws InternalErrorException
      */
-    protected function uploadThroughRunner(SandboxSession $sandboxSession, array $runnerUploads, SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult): void
+    protected function uploadThroughRunner(SandboxSession $sandboxSession, array $runnerUploads, array $stagedBlobUploadsById, SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult): array
     {
         if ($runnerUploads === []) {
-            return;
+            return [];
         }
-        $pathsBySha256 = [];
-        $blobIdsBySha256 = [];
         $uploadItems = [];
         foreach ($runnerUploads as $runnerUpload) {
-            $pathsBySha256[$runnerUpload['sha256']] = $runnerUpload['path'];
-            $blobIdsBySha256[$runnerUpload['sha256']] = (int)$runnerUpload['driveBlobId'];
             unset($runnerUpload['path'], $runnerUpload['driveBlobId']);
             $uploadItems[] = $runnerUpload;
         }
         $uploadAnswer = $this->callRunnerDrive($sandboxSession, 'POST', 'upload', ['uploads' => $uploadItems]);
-        $failedLines = [];
-        $failedSha256s = [];
-        $uploadedSha256s = [];
-        foreach ((array)($uploadAnswer['uploads'] ?? []) as $uploadOutcome) {
-            $sha256 = (string)($uploadOutcome['sha256'] ?? '');
+        $uploadOutcomes = array_values((array)($uploadAnswer['uploads'] ?? []));
+        /** @var array<string, string> $failedLinesByPath */
+        $failedLinesByPath = [];
+        /** @var array<int, string> $pathsByBlobId */
+        $pathsByBlobId = [];
+        /** @var array<int, array<int, string>> $partEtagsByBlobId part ETags by part number (multipart only) */
+        $partEtagsByBlobId = [];
+        $failedBlobIds = [];
+        foreach ($runnerUploads as $index => $runnerUpload) {
+            $driveBlobId = (int)$runnerUpload['driveBlobId'];
+            $path = (string)$runnerUpload['path'];
+            $pathsByBlobId[$driveBlobId] = $path;
+            $uploadOutcome = (array)($uploadOutcomes[$index] ?? []);
             if (!($uploadOutcome['ok'] ?? false)) {
-                $failedSha256s[$sha256] = true;
-                $failedLines[] = ($pathsBySha256[$sha256] ?? $sha256) . ': ' . (string)($uploadOutcome['error'] ?? ('HTTP ' . ($uploadOutcome['statusCode'] ?? '?')));
+                $failedBlobIds[$driveBlobId] = true;
+                $failedLinesByPath[$path] ??= $path . ': ' . (string)($uploadOutcome['error'] ?? ($uploadOutcome === [] ? 'no answer of the runner' : 'HTTP ' . ($uploadOutcome['statusCode'] ?? '?')));
                 continue;
             }
-            $uploadedSha256s[$sha256] = true;
-        }
-        $uploadedSha256s = array_diff_key($uploadedSha256s, $failedSha256s);
-        $sandboxWorkspaceSyncResult->uploadedContents += count($uploadedSha256s);
-        foreach (array_keys($uploadedSha256s) as $sha256) {
-            $stagedBlob = $this->getDriveBlobsService()->find($blobIdsBySha256[$sha256] ?? 0, false);
-            if ($stagedBlob instanceof DriveBlob) {
-                $this->getDriveBlobsService()->completeUpload($stagedBlob, DriveBlob::STATE_STAGED);
-                $sandboxWorkspaceSyncResult->uploadedBytes += (int)$stagedBlob->sizeBytes;
+            $driveStagedBlobUpload = $stagedBlobUploadsById[$driveBlobId] ?? null;
+            if ($driveStagedBlobUpload !== null && $driveStagedBlobUpload->isMultipart && $driveStagedBlobUpload->partSizeBytes > 0 && ($uploadOutcome['etag'] ?? '') !== '') {
+                $partNumber = intdiv((int)($runnerUpload['offset'] ?? 0), $driveStagedBlobUpload->partSizeBytes) + 1;
+                $partEtagsByBlobId[$driveBlobId][$partNumber] = (string)$uploadOutcome['etag'];
             }
         }
-        if ($failedLines !== []) {
-            throw new InternalErrorException('The drive upload failed for ' . implode('; ', array_slice($failedLines, 0, 5)) . '. The changes stay in the workspace and are saved again by the next call or the turn end.');
+        foreach ($stagedBlobUploadsById as $driveBlobId => $driveStagedBlobUpload) {
+            if (isset($failedBlobIds[$driveBlobId]) || !isset($pathsByBlobId[$driveBlobId])) {
+                continue;
+            }
+            $sandboxWorkspaceSyncResult->uploadedContents++;
+            try {
+                $stagedBlob = $this->getDriveWorkingCopiesService()->completeStagedBlob($driveStagedBlobUpload, static::buildPartEtagList($driveStagedBlobUpload, $partEtagsByBlobId[$driveBlobId] ?? []));
+            } catch (DriveServiceConflictException|DriveServiceBadRequestException|DriveServiceNotFoundException $driveServiceException) {
+                // this blob only: reported with its path, the others are completed
+                $failedLinesByPath[$pathsByBlobId[$driveBlobId]] = $pathsByBlobId[$driveBlobId] . ': ' . static::describeDriveRefusal($driveServiceException);
+                continue;
+            }
+            $sandboxWorkspaceSyncResult->uploadedBytes += (int)($stagedBlob->sizeBytes ?? $driveStagedBlobUpload->sizeBytes);
         }
+        return $failedLinesByPath;
+    }
+
+    /**
+     * One path's refusal for the save's failure line: the service's message and its reason code (`FOLDER_TRASHED`,
+     * `BLOB_PURGED`, `NODE_LOCKED_BY_TRANSFER`, …), so the operator and the agent see why this path was not saved
+     */
+    public static function describeDriveRefusal(DriveServiceConflictException|DriveServiceBadRequestException|DriveServiceNotFoundException $driveServiceException): string
+    {
+        $reasonCode = $driveServiceException->reasonCode ?? null;
+        return $driveServiceException->getMessage() . ($reasonCode !== null && $reasonCode !== '' ? ' [' . $reasonCode . ']' : '');
+    }
+
+    /**
+     * The ETag list of I18 when the runner reported one for every part of a multipart blob; null otherwise (the service
+     * lists the parts itself, I18)
+     *
+     * @param array<int, string> $partEtagsByNumber
+     * @return array<int, array{partNumber: int, etag: string}>|null
+     */
+    public static function buildPartEtagList(DriveStagedBlobUpload $driveStagedBlobUpload, array $partEtagsByNumber): ?array
+    {
+        if (!$driveStagedBlobUpload->isMultipart || $driveStagedBlobUpload->partCount <= 1 || count($partEtagsByNumber) !== $driveStagedBlobUpload->partCount) {
+            return null;
+        }
+        ksort($partEtagsByNumber);
+        $parts = [];
+        foreach ($partEtagsByNumber as $partNumber => $etag) {
+            $parts[] = ['partNumber' => (int)$partNumber, 'etag' => $etag];
+        }
+        return $parts;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1988,7 +2129,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
-     * The presigned GET of a file the CLI asked for (`drive get`, `drive pin`): own drive and mounts alike, only for
+     * The restore URL of a file the CLI asked for (`drive get`, `drive pin`): own drive and mounts alike, only for
      * content the operator may read.
      *
      * @param array<string, mixed> $item {path, spaceId, nodeId, versionId, sha256, size}
@@ -2046,7 +2187,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         $sandboxDriveSessionState = $sandboxSession !== null ? $this->findSessionState($sandboxSession) : null;
         $driveSpace = null;
         if ($sandboxDriveSessionState !== null && $sandboxDriveSessionState->driveSpaceId > 0) {
-            $driveSpace = $this->runAsOperator($sandboxDriveSessionState->operatorAccountId, fn(): ?DriveSpace => $this->getDriveSpacesService()->findSpaceWithRight($sandboxDriveSessionState->driveSpaceId, DBDriveSpace::RIGHT_READ));
+            $driveSpace = $this->runAsOperator($sandboxDriveSessionState->operatorAccountId, $this->getDriveSpacesService()->findSpaceWithRight(...), $sandboxDriveSessionState->driveSpaceId, DriveScopeGrant::RIGHT_READ);
         }
         $lines = [sprintf(
             'Workspace %s: /workspace is its own drive, %d files, %s. What you change is saved to the drive at the end of every turn; `drive status` lists what is not saved yet, `drive commit -m "…"` saves at once.',
@@ -2395,9 +2536,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
-     * A presigned GET through the transfer proxy for content the sandbox may hold: released content (or one whose scan
-     * could not run); in the own drive also the working copy's own staged blob and pending scratch of work/. Never
-     * blocked or unscanned content of others.
+     * The restore URL the runner fetches through the transfer proxy (I14 → I19) for content the sandbox may hold:
+     * released content (or one whose scan could not run); in the own drive also the working copy's own staged blob and
+     * pending scratch of work/. Never blocked or unscanned content of others. The blob's state is read as SYSTEM by the
+     * client (K10: the working copy's own reference); the service checks the grant again.
      *
      * @throws InternalErrorException
      */
@@ -2413,7 +2555,25 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if (!$isAllowed) {
             return null;
         }
-        return $this->getDriveContentGrantsService()->createWorkspaceRestoreGrant($driveWorkingCopy, (int)$driveBlob->id, $fileName)->url;
+        return static::buildRunnerUrlOfRestoreGrant($this->getDriveContentGrantsService()->createWorkspaceRestoreGrant($driveWorkingCopy, (int)$driveBlob->id, $fileName));
+    }
+
+    /**
+     * The runner's form of a restore grant: the service's absolute I19 URL with the working-copy token in the fragment
+     * (`#driveToken=<token>`). The runner moves the token into `X-Drive-Token`; a fragment never goes on the wire, so
+     * the token reaches neither the proxy's nor the service's access log as part of the URL.
+     */
+    public static function buildRunnerUrlOfRestoreGrant(DriveRestoreGrant $driveRestoreGrant): string
+    {
+        $url = $driveRestoreGrant->url;
+        if ($driveRestoreGrant->workingCopyToken === '') {
+            return $url;
+        }
+        $hashPosition = strpos($url, '#');
+        if ($hashPosition !== false) {
+            $url = substr($url, 0, $hashPosition);
+        }
+        return $url . '#' . http_build_query([static::URL_TOKEN_FRAGMENT_KEY => $driveRestoreGrant->workingCopyToken], '', '&', PHP_QUERY_RFC3986);
     }
 
     /**
@@ -2726,13 +2886,11 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             return $cachedDriveSpaceId;
         }
         try {
-            DDDService::instance()->deactivateEntityRightsRestrictions();
-            try {
-                $agentSpace = $this->findAgentSpace($agentSpaceId);
-                $ownDriveSpace = $agentSpace !== null ? $this->getDriveSpaceMountResolverService()->findOrCreateOwnDriveSpace($agentSpace) : null;
-            } finally {
-                DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
-            }
+            $agentSpace = $this->findAgentSpace($agentSpaceId);
+            // K2 / K1 by the space key `agentSpace:<id>` (the mount resolver runs them SYSTEM)
+            $ownDriveSpace = $agentSpace !== null
+                ? $this->getDriveCallContextsService()->runAsSystem(static::SYSTEM_JOB, $this->getDriveSpaceMountResolverService()->findOrCreateOwnDriveSpace(...), $agentSpace)
+                : null;
         } catch (Throwable $throwable) {
             $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive agent space %d: no own drive (%s); its workspace stays in the manifest store', $agentSpaceId, $throwable->getMessage()));
             return 0;
@@ -2762,29 +2920,28 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if (($this->scratchLookupExpiresAtByKey[$workspaceKey] ?? 0) > time()) {
             return $this->scratchDriveSpaceIdsByKey[$workspaceKey] ?? 0;
         }
-        DDDService::instance()->deactivateEntityRightsRestrictions();
         try {
-            $scratchDriveSpaceId = (int)($this->getDriveSpacesService()->findSpaceByScratchKey($workspaceKey)?->id ?? 0);
-        } catch (Throwable) {
-            // a schema without the column: no scratch drives
+            // K2 by `evalScratch:<workspaceKey>` (SYSTEM)
+            $scratchDriveSpace = $this->getDriveCallContextsService()->runAsSystem(
+                static::SYSTEM_JOB,
+                $this->getDriveSpacesService()->findSpaceByKey(...),
+                DriveSpaceMountResolverService::buildScratchSpaceKey($workspaceKey)
+            );
+            $scratchDriveSpaceId = (int)($scratchDriveSpace?->id ?? 0);
+        } catch (DriveServiceNotFoundException) {
+            // the service knows no space of the key: no scratch drive (any other failure is thrown, never read as "none")
             $scratchDriveSpaceId = 0;
-        } finally {
-            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
         }
         $this->scratchDriveSpaceIdsByKey[$workspaceKey] = $scratchDriveSpaceId;
         $this->scratchLookupExpiresAtByKey[$workspaceKey] = time() + static::SCRATCH_LOOKUP_MEMO_SECONDS;
         return $scratchDriveSpaceId;
     }
 
+    /** B2 as SYSTEM: a space the store found by its own key (own drive, scratch drive), whoever the operator is */
     protected function findDriveSpaceAsSystem(int $driveSpaceId): ?DriveSpace
     {
-        DDDService::instance()->deactivateEntityRightsRestrictions();
-        try {
-            $driveSpace = $this->getDriveSpacesService()->find($driveSpaceId, false);
-            return $driveSpace instanceof DriveSpace ? $driveSpace : null;
-        } finally {
-            DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
-        }
+        $driveSpace = $this->getDriveCallContextsService()->runAsSystem(static::SYSTEM_JOB, $this->getDriveSpacesService()->find(...), $driveSpaceId, false);
+        return $driveSpace instanceof DriveSpace ? $driveSpace : null;
     }
 
     /**
@@ -2810,10 +2967,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                     }
                 }
             }
-            if (!$driveBlob instanceof DriveBlob || $driveBlob->storageKey === null) {
+            if (!$driveBlob instanceof DriveBlob || !isset($driveBlob->id)) {
                 return null;
             }
-            return $this->getDriveBlobsService()->getObjectStorage()->getObjectContent((string)$driveBlob->storageKey);
+            // I14 + I19: the restore read of the working copy serves its released and its own staged blobs
+            $driveRestoreGrant = $this->getDriveContentGrantsService()->createWorkspaceRestoreGrant($driveWorkingCopy, (int)$driveBlob->id, $sha256);
+            return $this->getDriveWorkingCopiesService()->readRestoreBlob($driveRestoreGrant);
         });
     }
 
@@ -2823,31 +2982,49 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
-     * Runs an operation with the rights of an operator account. The account already signed in stays when it is the
-     * operator or none is named.
+     * Runs an operation with the rights of an operator account: the operator is the signed-in account and every drive
+     * call inside goes out as the operator's USER call context (`runAsOperator()`), also when the caller
+     * switched the entity rights off (a worker, a console). A SYSTEM lookup inside ({@see SYSTEM_JOB}) names itself
+     * with `runAsSystem()`. Without an operator the operation runs as it is.
+     *
+     * `$arguments` go to the operation, so a caller passes a method (`$this->buildDriveClaim(...)`) instead of a closure.
      *
      * @template T
-     * @param callable(): T $operation
+     * @param callable(mixed ...): T $operation
      * @return T
      * @throws ForbiddenException the operator account does not exist
      */
-    public function runAsOperator(int $operatorAccountId, callable $operation): mixed
+    public function runAsOperator(int $operatorAccountId, callable $operation, mixed ...$arguments): mixed
     {
+        if ($operatorAccountId <= 0) {
+            return $operation(...$arguments);
+        }
         $authService = AuthService::instance();
         $previousAccount = $authService->getAccount();
-        if ($operatorAccountId <= 0 || (int)($previousAccount?->id ?? 0) === $operatorAccountId) {
-            return $operation();
-        }
-        $operatorAccount = $this->findOperatorAccount($operatorAccountId);
+        $isOperatorSignedIn = (int)($previousAccount?->id ?? 0) === $operatorAccountId;
+        $operatorAccount = $isOperatorSignedIn ? $previousAccount : $this->findOperatorAccount($operatorAccountId);
         if ($operatorAccount === null) {
             throw new ForbiddenException(sprintf('The operator %d of the workspace does not exist.', $operatorAccountId));
         }
+        if ($isOperatorSignedIn) {
+            return $this->getDriveCallContextsService()->runWithContext($this->buildOperatorCallContext($operatorAccount), $operation, ...$arguments);
+        }
         $authService->setAccount($operatorAccount);
         try {
-            return $operation();
+            return $this->getDriveCallContextsService()->runWithContext($this->buildOperatorCallContext($operatorAccount), $operation, ...$arguments);
         } finally {
             $authService->setAccount($previousAccount);
         }
+    }
+
+    /** The USER call context of the operator, as the host's call context provider builds it */
+    protected function buildOperatorCallContext(Account $operatorAccount): DriveCallContext
+    {
+        $driveCallContextsService = $this->getDriveCallContextsService();
+        $driveCallContext = $driveCallContextsService->getDriveCallContextProvider()->buildCallContext($operatorAccount);
+        $driveCallContext->mode = DriveCallContext::MODE_USER;
+        $driveCallContext->audience = $driveCallContextsService->getCurrentAudience();
+        return $driveCallContext;
     }
 
     /**
@@ -2929,11 +3106,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     protected function logError(string $message, Throwable $throwable): void
     {
-        try {
-            DDDService::instance()->getLogger()->error($message, ['exception' => $throwable]);
-        } catch (Throwable) {
-            error_log($message);
-        }
+        DDDService::instance()->getLogger()->error($message, ['exception' => $throwable]);
         $this->getTimingLogger()->error($message);
     }
 
@@ -2992,6 +3165,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         /** @var CloudDriveAgentDriveStoreService $cloudDriveAgentDriveStoreService */
         $cloudDriveAgentDriveStoreService = DDDService::instance()->getService(CloudDriveAgentDriveStoreService::class);
         return $cloudDriveAgentDriveStoreService;
+    }
+
+    protected function getDriveCallContextsService(): DriveCallContextsService
+    {
+        /** @var DriveCallContextsService $driveCallContextsService */
+        $driveCallContextsService = DDDService::instance()->getService(DriveCallContextsService::class);
+        return $driveCallContextsService;
     }
 
     protected function getDriveWorkingCopiesService(): DriveWorkingCopiesService

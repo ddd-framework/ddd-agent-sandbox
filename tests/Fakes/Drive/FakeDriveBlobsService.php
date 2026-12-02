@@ -4,17 +4,16 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes\Drive;
 
-use DDD\Domain\Base\Entities\Entity;
 use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
 use DDD\Domain\CloudDrive\Services\DriveBlobsService;
 
-/** Blobs in memory: their state, sha256 and size; completeUpload() moves the state */
+/** Blobs in memory: their state, sha256 and size; the working copies' completeStagedBlob() moves the state */
 class FakeDriveBlobsService extends DriveBlobsService
 {
     /** @var DriveBlob[] by id */
     public array $blobsById = [];
 
-    /** @var int[] ids of the blobs completeUpload() moved, in order */
+    /** @var int[] ids of the blobs completed as STAGED (I18), in order */
     public array $completedBlobIds = [];
 
     protected int $nextBlobId = 1000;
@@ -41,15 +40,16 @@ class FakeDriveBlobsService extends DriveBlobsService
         return $this->addBlob($driveSpaceId, $sha256, $sizeBytes, DriveBlob::STATE_UPLOADING);
     }
 
-    public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?Entity
+    public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?DriveBlob
     {
         return $this->blobsById[(int)$entityId] ?? null;
     }
 
-    public function completeUpload(DriveBlob $driveBlob, string $nextState = DriveBlob::STATE_PENDING): DriveBlob
+    public function completeBlobAsStaged(int $driveBlobId): DriveBlob
     {
-        $driveBlob->state = $nextState;
-        $this->completedBlobIds[] = (int)$driveBlob->id;
+        $driveBlob = $this->blobsById[$driveBlobId];
+        $driveBlob->state = DriveBlob::STATE_STAGED;
+        $this->completedBlobIds[] = $driveBlobId;
         return $driveBlob;
     }
 

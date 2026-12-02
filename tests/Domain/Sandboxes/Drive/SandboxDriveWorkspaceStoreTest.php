@@ -75,6 +75,7 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertSame(40, $driveClaimBlock['cursor']);
         self::assertSame('NOTES.md', $driveClaimBlock['entries'][0]['path']);
         self::assertStringStartsWith('https://proxy.test/restore/' . $releasedBlob->id, $driveClaimBlock['entries'][0]['url']);
+        self::assertStringContainsString('#driveToken=wc-token-' . $ownWorkingCopy->id . '-blob-', $driveClaimBlock['entries'][0]['url'], 'the working-copy token rides in the fragment, never on the wire');
         self::assertSame('library', $driveClaimBlock['mounts'][0]['name']);
         self::assertSame('READ_ONLY', $driveClaimBlock['mounts'][0]['mode']);
         self::assertSame('/workspace/drivespaces/library', $driveStore->fakeDriveRunnerClientService->driveClaimEnvironments[0]['SANDBOX_PRELOAD']);
@@ -129,9 +130,13 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         $scannedBlob = $driveStore->fakeDriveBlobsService->addBlob(7, hash('sha256', 'new'), 3, DriveBlob::STATE_PENDING);
         $removedFile = $this->buildFile('old.txt', 23, 600, null, hash('sha256', 'old'), 3);
         $removedFile->isRemoved = true;
+        $scannedFile = $this->buildFile('report.csv', 22, 601, (int)$scannedBlob->id, hash('sha256', 'new'), 3);
+        // the change carries its blob's state (I11); the wait polls the version's state (D5), never the blob
+        $scannedFile->blobState = DriveBlob::STATE_PENDING;
+        $driveStore->fakeDriveVersionsService->blobStatesByVersionId[601] = DriveBlob::STATE_PENDING;
         $driveStore->fakeDriveWorkingCopiesService->changePagesByWorkingCopyId[(int)$ownWorkingCopy->id][] = $this->buildChanges(
             45,
-            $this->buildFile('report.csv', 22, 601, (int)$scannedBlob->id, hash('sha256', 'new'), 3),
+            $scannedFile,
             $removedFile
         );
         $driveStore->fakeDriveRunnerClientService->driveAnswersByCall['pull'] = [['target' => '', 'applied' => ['old.txt'], 'needBlobs' => [['sha256' => hash('sha256', 'new'), 'paths' => ['report.csv']]]]];
@@ -143,6 +148,7 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertArrayNotHasKey('url', $pullBody['changes'][0], 'content still in the scan does not go into the sandbox');
         self::assertSame('delete', $pullBody['changes'][1]['op']);
         self::assertSame(0, (int)$ownWorkingCopy->changeCursor, 'the cursor stays: the next pull sends the change again');
+        self::assertSame([601], $driveStore->fakeDriveVersionsService->stateLookups, 'one poll of the version state within the wait');
         $pendingNotes = $sandboxWorkspacesService->takePendingNotes('space-3', 'conversation-5');
         self::assertStringContainsString('1 file(s) updated from the drive', implode("\n", $pendingNotes));
         self::assertStringContainsString('report.csv has a newer version in the drive that could not come in yet', implode("\n", $pendingNotes));
@@ -175,6 +181,10 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertSame('5', $stagedChange->conversationKey, 'the conversation the change is committed with');
         $uploadBody = $driveStore->fakeDriveRunnerClientService->findDriveCallBodies('upload')[0];
         self::assertSame($sha256, $uploadBody['uploads'][0]['sha256']);
+        self::assertStringEndsWith('/drive-content/workingCopies/blobs/' . $driveStore->fakeDriveBlobsService->completedBlobIds[0] . '/content', $uploadBody['uploads'][0]['url']);
+        self::assertStringStartsWith('wc-token-', (string)((array)$uploadBody['uploads'][0]['headers'])['X-Drive-Token']);
+        self::assertArrayNotHasKey('driveBlobId', $uploadBody['uploads'][0], 'blob ids stay with PHP');
+        self::assertNull($driveStore->fakeDriveWorkingCopiesService->completedPartListsByBlobId[$driveStore->fakeDriveBlobsService->completedBlobIds[0]], 'one PUT: I18 without a part list');
         $stagedBlobId = $driveStore->fakeDriveBlobsService->completedBlobIds[0];
         self::assertSame(DriveBlob::STATE_STAGED, $driveStore->fakeDriveBlobsService->blobsById[$stagedBlobId]->state);
         self::assertNull($sandboxWorkspacesService->findDirtyMark('space-3'));

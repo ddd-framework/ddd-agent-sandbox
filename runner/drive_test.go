@@ -630,7 +630,7 @@ func TestDriveProxyTransfer(t *testing.T) {
 	content := "from the store\n"
 	var mutex sync.Mutex
 	var uploaded []byte
-	var uploadMD5, token, ifNoneMatch string
+	var uploadMD5, token, ifNoneMatch, driveToken string
 	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -640,6 +640,7 @@ func TestDriveProxyTransfer(t *testing.T) {
 			return
 		}
 		token, ifNoneMatch = request.Header.Get("X-Transfer-Token"), request.Header.Get("If-None-Match")
+		driveToken = request.Header.Get("X-Drive-Token")
 		switch request.Method {
 		case http.MethodGet:
 			io.WriteString(writer, content)
@@ -668,6 +669,10 @@ func TestDriveProxyTransfer(t *testing.T) {
 	}
 	if token != "test-credential" {
 		t.Fatalf("proxy token header: %q", token)
+	}
+	// a URL without a #driveToken= fragment goes out as before: no X-Drive-Token header
+	if driveToken != "" {
+		t.Fatalf("X-Drive-Token without a fragment: %q", driveToken)
 	}
 	if got := tr.shellOut(session, "env | grep -c test-credential"); got != "0" {
 		t.Fatal("the proxy credential reached the session")
@@ -703,6 +708,63 @@ func TestDriveProxyTransfer(t *testing.T) {
 	encoded, _ := json.Marshal(result)
 	if strings.Contains(string(encoded), "test-credential") {
 		t.Fatal("the credential appears in an answer")
+	}
+}
+
+// The drive service's working-copy routes through the proxy: a restore URL carries its working-copy token in the
+// fragment, which goes out as X-Drive-Token and never on the wire; an upload's token comes in its headers; a part's
+// ETag is read from the service's JSON answer when it sets no header.
+func TestDriveProxyTransferDriveTokens(t *testing.T) {
+	content := "from the drive\n"
+	var mutex sync.Mutex
+	var getToken, getURI, putToken string
+	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		if request.URL.Host != "clouddrive-server.test:8080" || !strings.HasPrefix(request.URL.Path, "/drive-content/workingCopies/blobs/") {
+			http.Error(writer, "route", http.StatusForbidden)
+			return
+		}
+		switch request.Method {
+		case http.MethodGet:
+			getToken, getURI = request.Header.Get("X-Drive-Token"), request.RequestURI
+			io.WriteString(writer, content)
+		case http.MethodPut:
+			io.Copy(io.Discard, request.Body)
+			putToken = request.Header.Get("X-Drive-Token")
+			writer.Header().Set("Content-Type", "application/json")
+			io.WriteString(writer, `{"etag":"\"p2\""}`)
+		}
+	}))
+	defer proxy.Close()
+	tr := newDriveRunner(t, func(config *Config) {
+		config.TransferProxyURL = proxy.URL
+		config.TransferProxyToken = "test-credential"
+	})
+	client, err := newTransferClient(tr.runner.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.runner.transfer = client
+	session, answer := tr.claimDrive(map[string]any{"spaceId": 7, "entries": []map[string]any{
+		{"path": "store.txt", "nodeId": 1, "versionId": 1, "sha256": shaOf(content), "size": len(content),
+			"url": "http://clouddrive-server.test:8080/drive-content/workingCopies/blobs/41#driveToken=wc.tok%2Ben"},
+	}})
+	if answer["transfer"] != "proxy" || tr.shellOut(session, "cat store.txt") != strings.TrimSpace(content) {
+		t.Fatalf("proxy claim: %v", answer)
+	}
+	if getToken != "wc.tok+en" || strings.Contains(getURI, "driveToken") || strings.Contains(getURI, "#") {
+		t.Fatalf("restore read: token %q, request %q", getToken, getURI)
+	}
+	tr.shellOut(session, "echo more >> store.txt")
+	_, staged := tr.call("POST", "/v1/sessions/"+session+"/drive/stage", nil)
+	sha := staged["changes"].([]any)[0].(map[string]any)["sha256"].(string)
+	status, result := tr.call("POST", "/v1/sessions/"+session+"/drive/upload", map[string]any{"uploads": []map[string]any{
+		{"sha256": sha, "url": "http://clouddrive-server.test:8080/drive-content/workingCopies/blobs/42/parts/2", "offset": 5, "length": 4,
+			"headers": map[string]string{"X-Drive-Token": "upload-token"}}}})
+	outcome := result["uploads"].([]any)[0].(map[string]any)
+	if status != http.StatusOK || outcome["ok"] != true || outcome["etag"] != `"p2"` || putToken != "upload-token" {
+		t.Fatalf("part upload: %d %v token %q", status, result, putToken)
 	}
 }
 

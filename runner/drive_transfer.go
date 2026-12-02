@@ -1,10 +1,14 @@
 package main
 
 // Transfers of drive mode. Two paths behind one switch (the claim's drive.transfer, answered back):
-//   proxy:  the runner itself GETs and PUTs presigned URLs that PHP issues, through the in-cluster transfer proxy.
+//   proxy:  the runner itself GETs and PUTs the drive service's working-copy byte routes
+//           (/drive-content/workingCopies/blobs/…, URLs PHP hands over), through the in-cluster transfer proxy.
 //           Requests go to the proxy in absolute form over plain HTTP (https becomes http) with X-Transfer-Token,
-//           which the proxy strips; it forwards only our bucket host signed with our key and opens TLS upstream.
-//           The headers PHP signed into the URL are sent exactly as given. The default once a proxy is configured.
+//           which the proxy strips; it forwards only to the drive service's working-copy routes and sets the host's
+//           service credential (Authorization). The runner never holds that credential. The working-copy token goes
+//           in X-Drive-Token: from the item's headers (uploads) or from the URL's fragment `#driveToken=<token>`
+//           (restore URLs; a fragment is never sent). PHP's other headers are sent exactly as given. The default once
+//           a proxy is configured.
 //   stream: today's path. PHP pushes blobs with PUT …/drive/blobs/{sha256} and reads snapshots with GET of the same
 //           route; the runner opens no connection.
 // The proxy address and token live in the runner process only: sessions get neither (their environment is built
@@ -13,6 +17,7 @@ package main
 import (
 	"crypto/md5"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +29,13 @@ import (
 )
 
 var errTransfer = errors.New("transfer failed")
+
+// driveTokenHeader carries the working-copy token of the drive service's byte routes; driveTokenFragmentKey names it
+// in a URL's fragment.
+const (
+	driveTokenHeader      = "X-Drive-Token"
+	driveTokenFragmentKey = "driveToken"
+)
 
 type transferClient struct {
 	proxy  *url.URL
@@ -50,12 +62,20 @@ func newTransferClient(config Config) (*transferClient, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-// request builds a request for a presigned URL in absolute form: the scheme becomes http (the proxy originates TLS);
-// the signature covers host, path, query and the signed headers, not the scheme. headers are PHP's, sent unchanged.
+// request builds a request for a transfer URL in absolute form: the scheme becomes http (the proxy originates TLS
+// where the upstream needs it). headers are PHP's, sent unchanged; a `#driveToken=` fragment becomes X-Drive-Token
+// (a header PHP set wins) and the fragment is dropped.
 func (client *transferClient) request(method, rawURL string, body io.Reader, size int64, headers map[string]string) (*http.Request, error) {
 	target, err := url.Parse(rawURL)
 	if err != nil || (target.Scheme != "https" && target.Scheme != "http") || target.Host == "" {
 		return nil, fmt.Errorf("invalid transfer url")
+	}
+	fragmentToken := ""
+	if target.Fragment != "" {
+		if values, parseErr := url.ParseQuery(target.EscapedFragment()); parseErr == nil {
+			fragmentToken = values.Get(driveTokenFragmentKey)
+		}
+		target.Fragment, target.RawFragment = "", ""
 	}
 	target.Scheme = "http"
 	request, err := http.NewRequest(method, target.String(), body)
@@ -70,6 +90,9 @@ func (client *transferClient) request(method, rawURL string, body io.Reader, siz
 			continue
 		}
 		request.Header.Set(name, value)
+	}
+	if fragmentToken != "" && request.Header.Get(driveTokenHeader) == "" {
+		request.Header.Set(driveTokenHeader, fragmentToken)
 	}
 	if client.token != "" {
 		request.Header.Set("X-Transfer-Token", client.token)
@@ -98,7 +121,7 @@ func (client *transferClient) download(state *DriveState, sha string, size int64
 	return receiveBlob(state, sha, response.Body, limit)
 }
 
-// UploadItem is one presigned PUT of a staged snapshot.
+// UploadItem is one PUT of a staged snapshot to the drive service's I16 (whole) or I17 (part) route.
 // Offset and Length select one part of a multipart upload (Length 0: the whole blob).
 type UploadItem struct {
 	SHA256  string            `json:"sha256"`
@@ -108,7 +131,8 @@ type UploadItem struct {
 	Length  int64             `json:"length,omitempty"`
 }
 
-// UploadOutcome answers one upload (ETag: the store's answer, needed to complete a multipart upload).
+// UploadOutcome answers one upload (ETag: the part's ETag, from the ETag header or the service's JSON body
+// {"etag": …}; PHP may pass the list to the completion).
 type UploadOutcome struct {
 	SHA256     string `json:"sha256"`
 	Offset     int64  `json:"offset,omitempty"`
@@ -144,8 +168,8 @@ func (client *transferClient) upload(state *DriveState, item UploadItem) UploadO
 		return outcome
 	}
 	outcome.Offset = item.Offset
-	// the presigned PUT carries a signed Content-MD5 (Hetzner verifies it, it ignores x-amz-checksum-sha256): check it
-	// against the snapshot before sending, so a wrong URL fails here and not as a store refusal
+	// a Content-MD5 PHP sends is checked by the service: check it against the snapshot before sending, so a wrong
+	// item fails here and not as a refusal upstream
 	md5Sum := md5.New()
 	if _, err := io.Copy(md5Sum, io.NewSectionReader(file, offset, length)); err != nil {
 		outcome.Error = "BLOB_NOT_STAGED"
@@ -167,10 +191,14 @@ func (client *transferClient) upload(state *DriveState, item UploadItem) UploadO
 		outcome.Error = "TRANSFER_FAILED"
 		return outcome
 	}
-	io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	answer, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	io.Copy(io.Discard, response.Body)
 	response.Body.Close()
 	outcome.StatusCode = response.StatusCode
 	outcome.ETag = response.Header.Get("ETag")
+	if outcome.ETag == "" {
+		outcome.ETag = etagOfAnswer(answer)
+	}
 	outcome.OK = response.StatusCode >= 200 && response.StatusCode < 300
 	if !outcome.OK {
 		outcome.Error = "UPSTREAM_REFUSED"
@@ -178,7 +206,18 @@ func (client *transferClient) upload(state *DriveState, item UploadItem) UploadO
 	return outcome
 }
 
-// Upload PUTs staged snapshots to presigned URLs (proxy transfer only); uploads read only from the snapshots.
+// etagOfAnswer reads the part ETag of the drive service's JSON answer ({"etag": "…"}); "" when there is none.
+func etagOfAnswer(answer []byte) string {
+	var body struct {
+		ETag string `json:"etag"`
+	}
+	if json.Unmarshal(answer, &body) != nil {
+		return ""
+	}
+	return body.ETag
+}
+
+// Upload PUTs staged snapshots to the drive service (proxy transfer only); uploads read only from the snapshots.
 func (session *Session) Upload(items []UploadItem) ([]UploadOutcome, error) {
 	state := session.drive
 	if state == nil {

@@ -55,8 +55,10 @@ class SandboxMigrateToDrive extends Command
         $table = new Table($output);
         $table->setHeaders(['workspace', 'drive', 'files', 'size', 'staged', 'uploaded', 'known', 'unchanged', 'committed', 'conflicts', 'state']);
         $hasConflicts = false;
+        $hasFailures = false;
         foreach ($sandboxDriveMigrationReports->getElements() as $sandboxDriveMigrationReport) {
             $hasConflicts = $hasConflicts || $sandboxDriveMigrationReport->conflictCount > 0;
+            $hasFailures = $hasFailures || str_starts_with($sandboxDriveMigrationReport->state, 'failed: ');
             $table->addRow([
                 $sandboxDriveMigrationReport->workspaceKey,
                 $sandboxDriveMigrationReport->driveSpaceId ?? '-',
@@ -72,6 +74,10 @@ class SandboxMigrateToDrive extends Command
             ]);
         }
         $table->render();
+        if ($hasFailures) {
+            $symfonyStyle->error('Some workspaces failed (state "failed: …"); the others were migrated. Run the command again: what was staged stays.');
+            return Command::FAILURE;
+        }
         if ($hasConflicts) {
             $symfonyStyle->warning('Some files conflicted with the drive; they stay staged in the migration-<key> working copy.');
             return Command::FAILURE;

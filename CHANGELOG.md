@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: the drive store runs on ddd-clouddrive 0.10** (the client of the drive service
+  mgamadeus/ddd-clouddrive-server; Composer `^0.10.0`, conflict outside it). What changes:
+  - Every drive call inside `runAsOperator()` goes out as the operator's USER call context (the host's
+    `DriveCallContextProvider`), also from a worker or console that switched the entity rights off; the store's own
+    lookups (own drive `agentSpace:<id>`, scratch drive `evalScratch:<key>` by `findSpaceByKey()`, a space by id) run
+    `runAsSystem('sandbox')`. The library seed runs SYSTEM `sandbox-library-seed` (K5 `findSpacesByKind()`, K1
+    `findOrCreateSpaceByKey()` with key and scope key `library`, overridable `buildLibraryScopeKeys()`), the
+    migration SYSTEM `sandbox-migration`.
+  - Saving: `stageChanges()` answers `DriveStagedBlobUpload` per path; the runner PUTs to the service's I16 (whole) or
+    I17 (parts, offset and length) with the working-copy token in `X-Drive-Token`, then PHP completes each blob with
+    `DriveWorkingCopiesService::completeStagedBlob()` (I18, the part ETags when the runner reported all of them).
+  - Restore URLs (I14 → I19) carry the working-copy token in their fragment (`#driveToken=<token>`); stream mode reads
+    a blob through the same grant (`readRestoreBlob()`), the migration sends bytes with `putStagedBlob()` (no object
+    store in the package any more).
+  - A pull waits for a version in its scan by its state (D5 `findVersionStates()`, first state from the change of
+    I11), not by reading the blob; `isBlobScanStuck()` takes the blob's creation time.
+  - Version text for call changes is read by ids (D4 `readVersionContent()`).
+- **A save never loses other paths to one failure:** I8 runs in chunks of at most
+  `DriveWorkingCopiesService::MAX_STAGED_CHANGES` (each chunk's answer carries its own tokens); a 409 of the service
+  (target folder trashed or held by a transfer) fails only its path (a refused chunk is staged again path by path); a
+  failed upload or completion (I18) fails only its blob. Staged blobs are tracked by blob id, so two paths with the
+  same content both complete (the runner's outcomes are matched by position). The failed paths stay unsaved (not in
+  the saved signatures) and the save still ends with one error that names them.
+- **Refusals with their code:** a path the service refuses on I8 or I18 (409 `FOLDER_TRASHED`, `BLOB_PURGED`,
+  `NODE_LOCKED_BY_TRANSFER`, a 400 or 404) is reported per path with the reason code
+  (`describeDriveRefusal()`). Every runner upload carries the token of its own staged blob from the current I8
+  answer, every restore URL the token of its own grant (the service binds a working-copy token to one blob).
+- **Scratch lookup:** only `DriveServiceNotFoundException` means "no scratch drive"; any other failure is thrown.
+- **Migration:** a failing workspace gets the state `failed: <reason>` and the run goes on;
+  `app:agent-sandbox:migrate-to-drive` exits with failure when any workspace failed.
+- `logError()` no longer falls back to `error_log()`.
+- **Runner (protocol, deploy the runner image first):** the transfer client moves a `#driveToken=` fragment into
+  `X-Drive-Token` (never sent as part of the URL) and reads a part's `etag` from the service's JSON answer when no
+  `ETag` header comes back. Older runners send restore reads without the token (403).
+- **Transfer proxy (operations):** forwards only to the drive service's `/drive-content/workingCopies/*` (no bucket
+  host) and sets the host's service credential (`Authorization: Bearer`) in place of the stripped
+  `X-Transfer-Token`.
+- tests: the suite runs inside a host's `vendor/` (host autoloader plus the test namespace, the host's `App\`
+  overrides hidden), like ddd-clouddrive's.
+
 ## 0.5.1
 
 - **Fix:** the runner contract check (`SandboxRunnerContract::isCompatibleContractVersion()`, `app:agent-sandbox:check-runner`)

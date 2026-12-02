@@ -20,7 +20,7 @@ metadata:
 | Workspaces | `SandboxWorkspacesService`: `runShellCommand()`, `readBackgroundJob()`, `readWorkspaceFileBytes()`, `writeWorkspaceFileBytes()`, `buildStateNoteOnce()`, `releaseSession()`, `offloadAllSessions()`, `sweepWorkspaces()`, `expireWorkspaces()`, `createWorkspaceFromFiles()`, `deleteWorkspace()`, `seedPreloadContent()` |
 | Store | port `SandboxWorkspaceStore` (tag `ai.sandbox_workspace_store`, chosen by `AI.Sandbox.workspaces.store`); built in: `SandboxManifestWorkspaceStoreService` (`manifest`) |
 | Live store | port `SandboxLiveWorkspaceStore` (extends the store port): claim, record, save, CLI pause, release commit, turn-end commit, pull, state note, reset of the keys it serves live (`isLiveWorkspace()`); call context `SandboxWorkspacesService::setCallContext()` (`SandboxCallContext`) |
-| Drive store | beside ddd-agents and ddd-clouddrive 0.2.x: `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService`, `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
+| Drive store | beside ddd-agents and ddd-clouddrive 0.10 (client of the drive service; drive calls as the operator's USER context, own lookups SYSTEM `system:sandbox`; staged blobs I8 → runner PUT I16/I17 with `X-Drive-Token` → PHP I18; restore URLs I14 with `#driveToken=` for the runner): `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService`, `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
 | Rights | `SandboxAccountRights::USE_SANDBOX` (`useSandbox`) on `agent.sandbox.shell` and in `Agent.Sandbox.Shell` |
 | Rules per workspace | `SandboxSessionRulesService::findRulesOfWorkspace()` → `SandboxSessionRules` (pool, timeout caps, background jobs, environment) |
 | Admin | `SandboxesControllerTrait` → `SandboxesAdminService` (guard, audit, file delivery) → `SandboxAdministrationService` (runner, store); port `SandboxWorkspaceActivity` (tag `ai.sandbox_workspace_activity`) |
@@ -69,7 +69,7 @@ metadata:
 | `app:agent-sandbox:check-runner [--isolation] [--format=json]` | deploy check; exit 1 on a problem |
 | `app:agent-sandbox:sessions` | list; `--sweep` (every minute), `--expire [--dryRun]` (daily), `--offload` (before a rollout), `--release=<key>`, `--release-idle`, `--flush=<key>`, `--bench=N` |
 | `app:agent-sandbox:seed [--dryRun]` | preload folder → store, with the drive store also → library space (every deploy) |
-| `app:agent-sandbox:migrate-to-drive [--workspaceKey] [--dryRun]` | manifest-store workspaces of agent spaces → their own drives (idempotent) |
+| `app:agent-sandbox:migrate-to-drive [--workspaceKey] [--dryRun]` | manifest-store workspaces of agent spaces → their own drives (idempotent; a failing workspace is reported as `failed: …` and the run goes on, exit 1) |
 | `app:agent-sandbox:render-deploy [--output] [--image] [--stdout]` | Kustomize overlay of the runner pool |
 | `app:agent-sandbox:build-image [--image] [--build] [--push] [--printTag]` | the project's runner image from image.yaml |
 
@@ -85,6 +85,8 @@ metadata:
 | admin screen "No sandbox runner is configured" | the runner host of the PHP process serving the admin API |
 | a drive workspace stays in the manifest store | the agent space has no own drive (link table, host resolver), or the key was made from files |
 | `the runner has no transfer proxy` in the log | `RUNNER_TRANSFER_PROXY_URL` on the runner pods (drive store only) |
+| restores fail (`failed` paths after a claim or pull) or uploads `UPSTREAM_REFUSED` 401/403 | the transfer proxy must forward to the drive service's `/drive-content/workingCopies/*` and set the host's credential; a runner older than this package's minor sends restore reads without `X-Drive-Token` (deploy the runner first) |
+| a drive workspace stays in the manifest store after the move to ddd-clouddrive 0.10 | the drive service is unreachable or the own drive's space key `agentSpace:<id>` is missing (logged `no own drive`) |
 | a file the server stored is not in the session | the writer must call `DriveWorkingCopiesService::requestPull()`; the next call pulls |
 | tools not offered | the account lacks `useSandbox` (`AI.accountRights`) |
 | `drive pin drivespaces/<mount>/…` refused as not mounted | runner and package before 0.4.0: update both (the image tag is the package version) |

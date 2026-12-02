@@ -7,7 +7,7 @@ One slot of the agent sandbox: a persistent shell workspace in which an agent (o
 - **One session at a time.** A session binds the runner to an opaque `workspaceKey` and a fresh unprivileged uid. The
   PHP side resolves the key, restores the workspace's files into the slot and saves them back by content hash
   (manifest), or, in drive mode, hands it the drive's working copy (section Drive mode). The runner holds no store
-  credentials; its only outbound calls are presigned transfers through the transfer proxy in drive mode.
+  credentials; its only outbound calls are drive transfers through the transfer proxy in drive mode.
 - **Persistent shells.** Every session has a bash (more on request, by name) that keeps cwd and exported variables
   between calls; background jobs run beside it.
 - **Isolation.** gVisor on the node; inside it the runner is root with only `SETUID`, `SETGID` and `KILL`, and every
@@ -305,19 +305,26 @@ above applies unchanged (the default until the PHP side switches).
   to use the tool. Paths are relative to the cwd, absolute below `/workspace`, or `drive/<nodeId>`.
 - **Transfers.** `proxy` (the default once `RUNNER_TRANSFER_PROXY_URL` is set; dev:
   `http://transfer-proxy.agent-sandbox-proxy-dev.svc:8080`, resolved through a hostAlias): the runner GETs and PUTs
-  presigned URLs itself in absolute form (`https` becomes `http`, the proxy opens TLS upstream) with
-  `X-Transfer-Token: <token>`, which the proxy strips. The token comes from `RUNNER_TRANSFER_PROXY_TOKEN_FILE`
+  the drive service's working-copy byte routes itself (`/drive-content/workingCopies/blobs/{id}` to restore,
+  `…/content` and `…/parts/{n}` to upload; absolute URLs on the service's internal address that PHP hands over) in
+  absolute form (`https` becomes `http`) with `X-Transfer-Token: <token>`, which the proxy strips. The proxy forwards
+  only to the drive service's `/drive-content/workingCopies/*` and sets the host's service credential
+  (`Authorization: Bearer …`); the runner never holds it. The token comes from `RUNNER_TRANSFER_PROXY_TOKEN_FILE`
   (root:root 0400; `RUNNER_TRANSFER_PROXY_TOKEN` for local runs only), lives in the runner's memory and never in a
-  session's env or argv; session processes reach the proxy but get 403 without it. The headers PHP signed into a
-  URL (`If-None-Match: *`, `Content-MD5`) are sent exactly as given; a `Content-MD5` that does not match the snapshot
-  fails the item (`CONTENT_MD5_MISMATCH`) before anything is sent. `stream`: PHP pushes and reads blobs through the
+  session's env or argv; session processes reach the proxy but get 403 without it. The working-copy token travels in
+  `X-Drive-Token`: an upload item names it in its `headers`, a restore URL in its fragment (`#driveToken=<token>`,
+  URL-encoded), which the runner moves into the header and never sends (an older runner sends restore
+  reads without the token and the service answers 403). Other headers of an item (`Content-MD5`) are sent exactly as
+  given; a `Content-MD5` that does not match the snapshot fails the item (`CONTENT_MD5_MISMATCH`) before anything is
+  sent. A part's `etag` comes from the `ETag` header or the service's JSON answer (`{"etag": …}`). `stream`: PHP pushes and reads blobs through the
   runner. A claim gets `proxy` when a proxy is configured, unless it asks for `stream`.
 
 ### Protocol (drive mode)
 
 Every path is workspace-relative; mount paths are `drivespaces/<name>/…`. A change is
 `{op: create|update|delete|move, path, fromPath?, nodeId, versionId, sha256, size, mode?, contentType?, linkTarget?,
-url?}` (`url`: presigned GET, proxy transfer; without it the blob must be cached). Results of pull, materialize,
+url?}` (`url`: the drive service's restore read with `#driveToken=` in the fragment, proxy transfer; without it the
+blob must be cached). Results of pull, materialize,
 resolve and the claim share one shape: `{target, cursor, applied[], merged[], conflicts[{path, kind: both-changed|
 trashed, theirsVersionId, theirsSha256, sideFile?, binary?, baseVersionId}], needBlobs[{sha256, size, paths}],
 failed[{path, reason}], evicted[], skipped}`. `needBlobs`: push them (stream), then repeat the call; pulls and

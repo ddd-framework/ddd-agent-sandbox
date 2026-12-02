@@ -9,26 +9,27 @@ use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveMigrationReport;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveMigrationReports;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxManifestWorkspaceStoreService;
-use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
 use DDD\Domain\CloudDrive\Entities\Nodes\DriveNode;
-use DDD\Domain\CloudDrive\Entities\Uploads\DriveUploadReservation;
+use DDD\Domain\CloudDrive\Entities\Uploads\DriveStagedBlobUpload;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveStagedChange;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveStagedChanges;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopy;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyEntry;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFile;
 use DDD\Domain\CloudDrive\Services\AI\DriveSpaceMountResolverService;
-use DDD\Domain\CloudDrive\Services\DriveBlobsService;
+use DDD\Domain\CloudDrive\Services\DriveCallContextsService;
 use DDD\Domain\CloudDrive\Services\DriveWorkingCopiesService;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
+use Throwable;
 
 /**
  * Moves the workspaces the manifest store holds for agent spaces (`space-<id>`) into each space's own drive, so the
  * drive store finds them there: through the drive's working-copy protocol as the working copy `migration-<key>` —
- * stage every file whose content differs from the drive (or is new there), put the bytes into the drive's object
- * store from PHP, commit with origin MIGRATED. Idempotent: a second run finds every file with its sha256 in the drive
+ * stage every file whose content differs from the drive (or is new there), send the bytes from PHP to the drive
+ * service's staged-blob routes (I16, then I18), commit with origin MIGRATED. Every drive call runs SYSTEM as
+ * `system:sandbox-migration`. Idempotent: a second run finds every file with its sha256 in the drive
  * and stages nothing. The manifest store is left as it is (switching `AI.Sandbox.workspaces.store` back to manifest
  * finds it unchanged). Keys without an agent space (`account-<id>`, eval keys) are reported and skipped.
  */
@@ -40,26 +41,54 @@ class SandboxDriveMigrationService extends Service
     /** @var int Files staged per call (the drive takes at most 1000) */
     public const int STAGE_BATCH_SIZE = 200;
 
+    /** @var string The SYSTEM job of the migration's drive calls */
+    public const string SYSTEM_JOB = 'sandbox-migration';
+
     /**
      * @param string|null $onlyWorkspaceKey one key, or null for every key of the manifest store
      * @param bool $dryRun count only, write nothing (no drive, no working copy is created)
-     * @return SandboxDriveMigrationReports
-     * @throws InternalErrorException an upload failed (what was staged stays; the next run goes on)
+     * @return SandboxDriveMigrationReports one report per workspace; a workspace that failed has the state `failed: <reason>`
      */
     public function migrateManifestWorkspaces(?string $onlyWorkspaceKey, bool $dryRun): SandboxDriveMigrationReports
     {
-        $workspaceKeys = $onlyWorkspaceKey !== null ? [$onlyWorkspaceKey] : $this->getManifestWorkspaceStore()->listWorkspaceKeys();
+        $workspaceKeys = $this->findWorkspaceKeysToMigrate($onlyWorkspaceKey);
         $sandboxDriveMigrationReports = new SandboxDriveMigrationReports();
+        // the agent spaces are read without rights; every drive call goes out SYSTEM (innermost context wins)
         DDDService::instance()->deactivateEntityRightsRestrictions();
         try {
-            foreach ($workspaceKeys as $workspaceKey) {
-                $sandboxDriveMigrationReport = $this->migrateManifestWorkspace((string)$workspaceKey, $dryRun);
-                $sandboxDriveMigrationReports->add($sandboxDriveMigrationReport);
-            }
+            $this->getDriveCallContextsService()->runAsSystem(static::SYSTEM_JOB, $this->migrateWorkspacesInto(...), $workspaceKeys, $dryRun, $sandboxDriveMigrationReports);
         } finally {
             DDDService::instance()->restoreEntityRightsRestrictionsStateSnapshot();
         }
         return $sandboxDriveMigrationReports;
+    }
+
+    /**
+     * Migrates each workspace into `$sandboxDriveMigrationReports`; a failing one gets the state `failed: <reason>` and
+     * the run goes on (what was staged stays, the next run continues it)
+     *
+     * @param string[] $workspaceKeys
+     */
+    protected function migrateWorkspacesInto(array $workspaceKeys, bool $dryRun, SandboxDriveMigrationReports $sandboxDriveMigrationReports): void
+    {
+        foreach ($workspaceKeys as $workspaceKey) {
+            try {
+                $sandboxDriveMigrationReport = $this->migrateManifestWorkspace((string)$workspaceKey, $dryRun);
+            } catch (Throwable $throwable) {
+                $sandboxDriveMigrationReport = new SandboxDriveMigrationReport();
+                $sandboxDriveMigrationReport->workspaceKey = (string)$workspaceKey;
+                $sandboxDriveMigrationReport->state = 'failed: ' . $throwable->getMessage();
+            }
+            $sandboxDriveMigrationReports->add($sandboxDriveMigrationReport);
+        }
+    }
+
+    /**
+     * @return string[] the one key given, or every key of the manifest store
+     */
+    protected function findWorkspaceKeysToMigrate(?string $onlyWorkspaceKey): array
+    {
+        return $onlyWorkspaceKey !== null ? [$onlyWorkspaceKey] : $this->getManifestWorkspaceStore()->listWorkspaceKeys();
     }
 
     /**
@@ -166,44 +195,34 @@ class SandboxDriveMigrationService extends Service
             $sha256sByPath[$driveStagedChange->path] = (string)$driveStagedChange->sha256;
         }
         foreach ($this->getDriveWorkingCopiesService()->stageChanges($driveWorkingCopy, $driveStagedChanges)->getElements() as $driveStagedUpload) {
-            $driveUploadReservation = $driveStagedUpload->reservation;
-            if ($driveUploadReservation === null) {
+            $driveStagedBlobUpload = $driveStagedUpload->stagedBlob;
+            if ($driveStagedBlobUpload === null) {
                 continue;
             }
-            if ($driveUploadReservation->isContentKnown) {
+            if ($driveStagedBlobUpload->isContentKnown) {
                 $sandboxDriveMigrationReport->knownCount++;
                 continue;
             }
             $content = $this->getManifestWorkspaceStore()->readBlob($workspaceKey, $sha256sByPath[$driveStagedUpload->path]);
-            $this->putReservedContent($driveUploadReservation, $content, $driveStagedUpload->path);
+            $this->putStagedContent($driveStagedBlobUpload, (string)$content, $driveStagedUpload->path);
             $sandboxDriveMigrationReport->uploadedCount++;
         }
     }
 
     /**
-     * Puts the bytes of a reserved upload into the drive's object store from PHP (no presigned request: the server
-     * holds the content) and marks the blob STAGED for the working copy.
+     * Sends the bytes of a staged blob from PHP to the drive service (I16 as one PUT: on a blob reserved for parts the
+     * service aborts the multipart upload first) and completes it as STAGED for the working copy (I18, repeatable).
      *
      * @throws InternalErrorException
      */
-    protected function putReservedContent(DriveUploadReservation $driveUploadReservation, string $content, string $path): void
+    protected function putStagedContent(DriveStagedBlobUpload $driveStagedBlobUpload, string $content, string $path): void
     {
-        $driveBlobsService = $this->getDriveBlobsService();
-        $driveBlob = $driveBlobsService->find($driveUploadReservation->driveBlobId, false);
-        if (!$driveBlob instanceof DriveBlob || $driveBlob->storageKey === null) {
-            throw new InternalErrorException(sprintf('The reserved blob of %s is gone.', $path));
+        if ($driveStagedBlobUpload->driveBlobId <= 0) {
+            throw new InternalErrorException(sprintf('The drive staged no blob for %s.', $path));
         }
-        if ($driveBlob->state !== DriveBlob::STATE_UPLOADING) {
-            return;
-        }
-        $objectStorage = $driveBlobsService->getObjectStorage();
-        if ($driveBlob->multipartUploadId !== null) {
-            $objectStorage->abortMultipartUpload((string)$driveBlob->storageKey, $driveBlob->multipartUploadId);
-            $driveBlob->multipartUploadId = null;
-            $driveBlob->updatePartialIgnoringRights('multipartUploadId');
-        }
-        $objectStorage->putObjectIfAbsent((string)$driveBlob->storageKey, $content, $driveBlob->contentType);
-        $driveBlobsService->completeUpload($driveBlob, DriveBlob::STATE_STAGED);
+        $driveWorkingCopiesService = $this->getDriveWorkingCopiesService();
+        $driveWorkingCopiesService->putStagedBlob($driveStagedBlobUpload, $content, strlen($content), base64_encode(md5($content, true)));
+        $driveWorkingCopiesService->completeStagedBlob($driveStagedBlobUpload);
     }
 
     protected function findAgentSpace(int $agentSpaceId): ?AgentSpace
@@ -240,10 +259,10 @@ class SandboxDriveMigrationService extends Service
         return $driveWorkingCopiesService;
     }
 
-    protected function getDriveBlobsService(): DriveBlobsService
+    protected function getDriveCallContextsService(): DriveCallContextsService
     {
-        /** @var DriveBlobsService $driveBlobsService */
-        $driveBlobsService = DDDService::instance()->getService(DriveBlobsService::class);
-        return $driveBlobsService;
+        /** @var DriveCallContextsService $driveCallContextsService */
+        $driveCallContextsService = DDDService::instance()->getService(DriveCallContextsService::class);
+        return $driveCallContextsService;
     }
 }

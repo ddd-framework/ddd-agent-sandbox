@@ -135,8 +135,14 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
         return $agentSpaceId > 0 && $this->fakeDriveSpaceMountResolverService->ownDriveSpace !== null ? (int)$this->fakeDriveSpaceMountResolverService->ownDriveSpace->id : 0;
     }
 
+    /** @var bool true: the store's own scratch lookup (K2 on the fake spaces) instead of the table above */
+    public bool $usesScratchLookupOfTheStore = false;
+
     protected function findScratchDriveSpaceId(string $workspaceKey): int
     {
+        if ($this->usesScratchLookupOfTheStore) {
+            return parent::findScratchDriveSpaceId($workspaceKey);
+        }
         return $this->scratchDriveSpaceIds[$workspaceKey] ?? 0;
     }
 
@@ -184,7 +190,7 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
         return is_array($seenEntries) ? $seenEntries : [];
     }
 
-    protected function isBlobScanStuck(int $driveBlobId): bool
+    protected function isBlobScanStuck(?\DateTimeInterface $blobCreatedAt): bool
     {
         return $this->isScanStuck;
     }
