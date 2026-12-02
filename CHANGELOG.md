@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **Breaking: the drive store runs on ddd-clouddrive 0.10** (the client of the drive service
   mgamadeus/ddd-clouddrive-server; Composer `^0.10.0`, conflict outside it). What a host with the drive store does,
