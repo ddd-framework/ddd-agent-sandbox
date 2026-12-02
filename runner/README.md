@@ -313,7 +313,7 @@ above applies unchanged (the default until the PHP side switches).
   (root:root 0400; `RUNNER_TRANSFER_PROXY_TOKEN` for local runs only), lives in the runner's memory and never in a
   session's env or argv; session processes reach the proxy but get 403 without it. The working-copy token travels in
   `X-Drive-Token`: an upload item names it in its `headers`, a restore URL in its fragment (`#driveToken=<token>`,
-  URL-encoded), which the runner moves into the header and never sends (an older runner sends restore
+  URL-encoded), which the runner moves into the header and never sends (a runner below 0.6.0 sends restore
   reads without the token and the service answers 403). Other headers of an item (`Content-MD5`) are sent exactly as
   given; a `Content-MD5` that does not match the snapshot fails the item (`CONTENT_MD5_MISMATCH`) before anything is
   sent. A part's `etag` comes from the `ETag` header or the service's JSON answer (`{"etag": …}`). `stream`: PHP pushes and reads blobs through the
@@ -338,7 +338,7 @@ materialisations are idempotent.
 | `POST …/drive/materialize` | `{items: [{path, url?}]}`; empty: every pending entry | result |
 | `GET …/drive/status` | | `{changes: [{path, kind: added\|modified\|deleted\|renamed, from?, type: file\|link, sha256, size, mode, nodeId, baseVersionId, linkTarget?, linkResolved?, wasNotLocal?}], conflicts, refusedSymlinks: [{path, target, reason}], notLocalFiles, notLocalBytes, mounts: [{name, spaceId, mode, cursor, pinned, files, localFiles, notLocalFiles}], budget, cursor, transfer}` |
 | `POST …/drive/stage` | | the status, every changed file snapshotted under the `sha256` it names, plus `snapshots`. The save step: upload from these snapshots only |
-| `POST …/drive/upload` | `{uploads: [{sha256, url, headers?, offset?, length?}]}` (proxy; `headers`: exactly the signed ones; `offset`/`length` for a multipart part) | `{uploads: [{sha256, offset, ok, statusCode, etag, error?}]}`; `409 NO_TRANSFER_PROXY` in stream transfer |
+| `POST …/drive/upload` | `{uploads: [{sha256, url, headers?, offset?, length?}]}` (proxy; `url`: the drive service's staged-blob route, whole or part; `headers`: sent exactly as given, among them `X-Drive-Token`; `offset`/`length` for a part) | `{uploads: [{sha256, offset, ok, statusCode, etag, error?, reasonCode?}]}` (`etag` from the `ETag` header or the service's JSON answer; `reasonCode`: the service's code of a refused PUT, e.g. `UPLOAD_COMPLETED`); `409 NO_TRANSFER_PROXY` in stream transfer |
 | `POST …/drive/commit` | `{committed: [change], deleted: [path], conflicts: [{path, theirsNodeId, theirsVersionId, theirsSha256, theirsSize}]}` | the status; the base moves for committed and deleted paths (a committed node id at a new path is a rename) |
 | `POST …/drive/pull` | `{target: ""\|own\|<mount>, cursor, changes: [change], pinned?}` | result. Untouched locally: replaced. Both changed, text up to `RUNNER_DRIVE_MERGE_MAX_BYTES` (4 MiB): `git merge-file` as the session uid; clean → `merged` (a local change on the new base), overlapping → conflict with markers in `.runner/conflicts/<path>`. Binary, large or without a cached base: conflict. Deleted remotely, changed locally: `trashed` conflict. Nothing is overwritten |
 | `POST …/drive/merge` | `{path, theirs: change}` | `{result: merged\|conflict\|binary, conflicts, sideFile, sha256, size, needBlobs, failed}` |

@@ -2,43 +2,47 @@
 
 ## Unreleased
 
-- Tests: the bootstrap defines `APP_PREFIX` and `APP_ROOT_DIR` (as a front controller does) and drops the host's
-  `CACHE_*` settings, so the suite run inside a host's vendor/ with a filled `$_ENV` no longer fails on
-  `%APP_PREFIX%` (`tests/Config/TestBootstrapIsolationTest.php`).
-
 - **Breaking: the drive store runs on ddd-clouddrive 0.10** (the client of the drive service
-  mgamadeus/ddd-clouddrive-server; Composer `^0.10.0`, conflict outside it). What changes:
-  - Every drive call inside `runAsOperator()` goes out as the operator's USER call context (the host's
+  mgamadeus/ddd-clouddrive-server; Composer `^0.10.0`, conflict outside it). What a host with the drive store does,
+  in this order:
+  1. **Deploy the runner image 0.6.0 before (or with) the PHP.** The runner contract minimum
+     (`SandboxRunnerContract::MINIMUM_CONTRACT_VERSION`) is 0.6.0: an older runner sends restore reads without the
+     working-copy token and gets 403 on every restore, and `app:agent-sandbox:check-runner` reports it as not serving.
+  2. Point the transfer proxy at the drive service (below, "Transfer proxy") instead of the bucket host.
+  3. Move to ddd-clouddrive 0.10 (its own upgrade steps: the drive service, the host's `DriveCallContextProvider`).
+
+  What changes:
+  - Every drive call inside `runAsOperator()` goes out as the operator's USER call context (built by the host's
     `DriveCallContextProvider`), also from a worker or console that switched the entity rights off; the store's own
-    lookups (own drive `agentSpace:<id>`, scratch drive `evalScratch:<key>` by `findSpaceByKey()`, a space by id) run
-    `runAsSystem('sandbox')`. The library seed runs SYSTEM `sandbox-library-seed` (K5 `findSpacesByKind()`, K1
-    `findOrCreateSpaceByKey()` with key and scope key `library`, overridable `buildLibraryScopeKeys()`), the
-    migration SYSTEM `sandbox-migration`.
-  - Saving: `stageChanges()` answers `DriveStagedBlobUpload` per path; the runner PUTs to the service's I16 (whole) or
-    I17 (parts, offset and length) with the working-copy token in `X-Drive-Token`, then PHP completes each blob with
-    `DriveWorkingCopiesService::completeStagedBlob()` (I18, the part ETags when the runner reported all of them).
-  - Restore URLs (I14 → I19) carry the working-copy token in their fragment (`#driveToken=<token>`); stream mode reads
-    a blob through the same grant (`readRestoreBlob()`), the migration sends bytes with `putStagedBlob()` (no object
-    store in the package any more).
-  - A pull waits for a version in its scan by its state (D5 `findVersionStates()`, first state from the change of
-    I11), not by reading the blob; `isBlobScanStuck()` takes the blob's creation time.
-  - Version text for call changes is read by ids (D4 `readVersionContent()`).
-- **A save never loses other paths to one failure:** I8 runs in chunks of at most
+    lookups (own drive by the space key `agentSpace:<id>`, scratch drive `evalScratch:<key>` by `findSpaceByKey()`, a
+    space by id) run `runAsSystem('sandbox')`. The library seed runs SYSTEM `sandbox-library-seed` (the library by kind
+    with `findSpacesByKind()`, a new one by `findOrCreateSpaceByKey()` with key and scope key `library`, the scope keys
+    overridable in `buildLibraryScopeKeys()`), the migration SYSTEM `sandbox-migration`.
+  - Saving: `stageChanges()` answers a `DriveStagedBlobUpload` per path; the runner PUTs the bytes to the service's
+    staged-blob routes (whole, or parts with offset and length) with the working-copy token in `X-Drive-Token`, then
+    PHP completes each blob with `DriveWorkingCopiesService::completeStagedBlob()` (with the part ETags when the runner
+    reported all of them).
+  - Restore URLs are the service's working-copy reads and carry the working-copy token in their fragment
+    (`#driveToken=<token>`); stream mode reads a blob through the same grant (`readRestoreBlob()`), the migration sends
+    bytes with `putStagedBlob()` (no object store in the package any more).
+  - A pull waits for a version in its scan by its state (`findVersionStates()`), not by reading the blob;
+    `isBlobScanStuck()` takes the blob's creation time.
+  - Version text for call changes is read by ids (`readVersionContent()`).
+- **A save never loses other paths to one failure:** staging runs in chunks of at most
   `DriveWorkingCopiesService::MAX_STAGED_CHANGES` (each chunk's answer carries its own tokens); a 409 of the service
   (target folder trashed or held by a transfer) fails only its path (a refused chunk is staged again path by path); a
-  failed upload or completion (I18) fails only its blob. Staged blobs are tracked by blob id, so two paths with the
-  same content both complete (the runner's outcomes are matched by position). The failed paths stay unsaved (not in
-  the saved signatures) and the save still ends with one error that names them.
-- **Refusals with their code:** a path the service refuses on I8 or I18 (409 `FOLDER_TRASHED`, `BLOB_PURGED`,
-  `NODE_LOCKED_BY_TRANSFER`, a 400 or 404) is reported per path with the reason code
-  (`describeDriveRefusal()`). Every runner upload carries the token of its own staged blob from the current I8
+  failed upload or completion fails only its blob. Staged blobs are tracked by blob id, so two paths with the same
+  content both complete (the runner's outcomes are matched by position). The failed paths stay unsaved (not in the
+  saved signatures) and the save still ends with one error that names them.
+- **Refusals with their code:** a path the service refuses on staging or completion (409 `FOLDER_TRASHED`,
+  `BLOB_PURGED`, `NODE_LOCKED_BY_TRANSFER`, a 400 or 404) is reported per path with the reason code
+  (`describeDriveRefusal()`). Every runner upload carries the token of its own staged blob from the current staging
   answer, every restore URL the token of its own grant (the service binds a working-copy token to one blob).
 - Staging returns a `SandboxDriveStagingResult` (staged uploads and the failure line of each refused path) instead of
   filling an out-parameter; `buildPartEtagList()` returns `ObjectStorageUploadedParts` for
   `DriveWorkingCopiesService::completeStagedBlob()` (typed parts instead of `partNumber`/`etag` arrays).
 - **Runner (additive field):** a refused PUT reports the drive service's `reasonCode` (e.g. 409 `UPLOAD_COMPLETED` on a
   single PUT to a blob that is no longer uploading); PHP names it in the path's failure line (`describeUploadFailure()`).
-  An older runner omits the field; the line then names error and status only.
 - **Scratch lookup:** only `DriveServiceNotFoundException` means "no scratch drive"; any other failure is thrown.
 - **Migration:** a failing workspace gets the state `failed: <reason>` and the run goes on;
   `app:agent-sandbox:migrate-to-drive` exits with failure when any workspace failed.
@@ -49,8 +53,10 @@
 - **Transfer proxy (operations):** forwards only to the drive service's `/drive-content/workingCopies/*` (no bucket
   host) and sets the host's service credential (`Authorization: Bearer`) in place of the stripped
   `X-Transfer-Token`.
-- tests: the suite runs inside a host's `vendor/` (host autoloader plus the test namespace, the host's `App\`
-  overrides hidden), like ddd-clouddrive's.
+- Tests: the suite runs inside a host's `vendor/` (host autoloader plus the test namespace, the host's `App\`
+  overrides hidden), like ddd-clouddrive's. The bootstrap defines `APP_PREFIX` and `APP_ROOT_DIR` (as a front
+  controller does) and drops the host's `CACHE_*` settings, so a run with a filled `$_ENV` no longer fails on
+  `%APP_PREFIX%` (`tests/Config/TestBootstrapIsolationTest.php`).
 
 ## 0.5.1
 

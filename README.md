@@ -81,22 +81,38 @@ libraries, file tools — without network and without access to anything but its
 
 ## Drive store
 
-Beside ddd-agents and ddd-clouddrive ^0.10 (the client of the drive service ddd-clouddrive-server; Composer `conflict` outside that range), `AI.Sandbox.workspaces.store` =
-`drive` selects `SandboxDriveWorkspaceStoreService`, a `SandboxLiveWorkspaceStore`: the workspace service hands every
-step of a key it serves to it, every other key stays in the manifest store.
+Beside ddd-agents and ddd-clouddrive ^0.10 (the client of the drive service ddd-clouddrive-server; Composer
+`conflict` outside that range), `AI.Sandbox.workspaces.store` = `drive` selects `SandboxDriveWorkspaceStoreService`, a
+`SandboxLiveWorkspaceStore`: the workspace service hands every step of a key it serves to it, every other key stays in
+the manifest store.
+
+**Rollout order:** the runner image of the package version first (or together with the PHP), then the PHP. From 0.6.0
+the PHP hands the runner restore URLs whose working-copy token sits in the URL fragment; a runner below 0.6.0 sends
+them without the token and every restore answers 403 (`check-runner` reports such a runner as not serving).
 
 - **Which keys:** `space-<agentSpaceId>` and a key a call of the space bound (an eval run's), when the agent space has
   an own drive (ddd-clouddrive's `DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()`); a key with an eval
   scratch drive. `account-<id>`, keys made from files (`createWorkspaceFromFiles()`) and `system.*` stay in the
   manifest store; an agent space without an own drive (link table missing, host gives none) too.
+- **Rights:** every drive call of a session runs as the conversation's operator (`runAsOperator()`: a USER call context
+  built by the host's `DriveCallContextProvider`), also from a worker or a console; only the store's own lookups (own
+  drive by the space key `agentSpace:<id>`, scratch drive `evalScratch:<key>`, a space by id) run SYSTEM as
+  `sandbox`, the library seed as `sandbox-library-seed`, the migration as `sandbox-migration`.
 - **Claim:** the runner gets the own drive's base map (latest versions plus the saved, uncommitted entries) with
-  restore URLs (the drive service's working-copy read I19, the working-copy token in the URL's fragment) through the
-  transfer proxy, and every further space of the mount resolver read-only below
+  restore URLs (the drive service's working-copy reads, the working-copy token in the URL's fragment
+  `#driveToken=<token>`) through the transfer proxy, and every further space of the mount resolver read-only below
   `drivespaces/<name>/` (the library as `drivespaces/library/`, `$SANDBOX_PRELOAD` points there, its `start.sh` runs
   once per session).
-- **After a call:** the runner's status names the call's changes; the flush stages them in the working copy and the
-  runner uploads the snapshots to the drive service's staged-blob routes (I16 / I17, `X-Drive-Token`); PHP completes
-  each blob (I18). Nothing is visible in the drive yet.
+- **After a call:** the runner's status names the call's changes; the flush stages them in the working copy (in chunks
+  of at most `DriveWorkingCopiesService::MAX_STAGED_CHANGES`, the outcome a `SandboxDriveStagingResult`), the runner
+  uploads the snapshots to the drive service's staged-blob routes (whole or in parts, the working-copy token in
+  `X-Drive-Token`) and PHP completes each blob (`DriveWorkingCopiesService::completeStagedBlob()`). Nothing is visible
+  in the drive yet.
+- **Failed paths:** one refused path never costs the others. A path the service refuses on staging or completion
+  (`FOLDER_TRASHED`, `BLOB_PURGED`, `NODE_LOCKED_BY_TRANSFER`, a 400 or 404) or whose upload fails stays unsaved and
+  is saved again by the next flush; the save ends with one error that names each failed path with its reason code
+  (`describeDriveRefusal()`, `describeUploadFailure()`; a runner from 0.6.0 passes the service's `reasonCode` of a
+  refused PUT on).
 - **Commit:** at the end of a turn (settled-turn listener: the conversation's changes), at release (every change),
   on `drive commit` in the shell; the runner's base moves in the drive's after-commit hook
   (`SandboxDriveWorkingCopyListener`). A conflict stays uncommitted and comes back as one note of the next call.
@@ -107,23 +123,26 @@ step of a key it serves to it, every other key stays in the manifest store.
   rights of the conversation's owner.
 - **Config** `config/app/AI/Sandbox/drive.php` (`AI.Sandbox.drive.*`): `thresholdBytes` (own-drive files above stay
   not local), `mirrorBudgetBytes`, `mountTextMaxBytes`, `ignore`, `maxRequestRounds`, `libraryTitle`.
-- **Preload:** `app:agent-sandbox:seed` also writes the preload folder into the library space (created on first
-  seed; new or changed files only).
+- **Preload:** `app:agent-sandbox:seed` also writes the preload folder into the library space (found by its kind;
+  created on first seed with the space key and scope key `library`, a host overrides the scope keys in
+  `SandboxDriveLibrarySeedService::buildLibraryScopeKeys()`; new or changed files only).
 - **Moving existing workspaces:** `app:agent-sandbox:migrate-to-drive [--workspaceKey=space-<id>] [--dryRun]` copies
   the manifest-store workspaces of agent spaces into their own drives (working copy `migration-<key>`, origin
-  MIGRATED; idempotent; the manifest store is left as it is, so switching back to `manifest` finds it unchanged).
+  MIGRATED; idempotent; the manifest store is left as it is, so switching back to `manifest` finds it unchanged). A
+  failing workspace is reported as `failed: <reason>`, the run goes on and the command exits with failure.
 
 ## Runner contract
 
 `runner/README.md`. `SandboxRunnerContract::CONTRACT_VERSION` equals the package version; compatible is the same major
 as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION`, and while the major is 0 the same minor as
 `CONTRACT_VERSION` (the minimum is raised with every 0.x minor). With a store other than the manifest
-store `check-runner` requires the capability `drive`.
+store `check-runner` requires the capability `drive`. A minor that changes the runner protocol (0.6.0: the
+working-copy token of the drive store) is rolled out runner first, then PHP.
 
 ## Development
 
 ```bash
-composer install && vendor/bin/phpunit
+composer install && vendor/bin/phpunit        # also runs inside a host's vendor/mgamadeus/ddd-agent-sandbox (host autoloader)
 docker run --rm -v "$PWD/runner:/src" -w /src golang:1.27.4-trixie sh -c 'go vet ./... && go test ./...'
 cd web && pnpm install && pnpm typecheck && pnpm test && pnpm build
 ```
