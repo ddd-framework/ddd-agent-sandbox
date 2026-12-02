@@ -98,6 +98,27 @@ class SandboxDriveSaveFailuresTest extends TestCase
         }
     }
 
+    public function testASinglePutOnACompletedUploadFailsItsPathWithTheReasonCode(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $doneSha256 = hash('sha256', 'done');
+        $goodSha256 = hash('sha256', 'fine');
+        $this->recordChanges($driveStore, [
+            ['path' => 'out/done.txt', 'kind' => 'added', 'sha256' => $doneSha256, 'size' => 4, 'type' => 'file'],
+            ['path' => 'out/fine.txt', 'kind' => 'added', 'sha256' => $goodSha256, 'size' => 4, 'type' => 'file'],
+        ], [
+            ['sha256' => $doneSha256, 'ok' => false, 'statusCode' => 409, 'error' => 'UPSTREAM_REFUSED', 'reasonCode' => 'UPLOAD_COMPLETED'],
+            ['sha256' => $goodSha256, 'ok' => true],
+        ]);
+
+        $failure = $this->flushAndCatch($driveStore);
+
+        self::assertNotNull($failure);
+        self::assertStringContainsString('out/done.txt: UPSTREAM_REFUSED HTTP 409 [UPLOAD_COMPLETED]', $failure->getMessage());
+        self::assertStringNotContainsString('out/fine.txt', $failure->getMessage());
+        self::assertCount(1, $driveStore->fakeDriveBlobsService->completedBlobIds, 'the other path is completed');
+    }
+
     public function testAFailedCompletionOfOneBlobStillCompletesTheOthers(): void
     {
         $driveStore = new TestableSandboxDriveWorkspaceStoreService();

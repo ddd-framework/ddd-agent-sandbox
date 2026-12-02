@@ -29,6 +29,12 @@
   `NODE_LOCKED_BY_TRANSFER`, a 400 or 404) is reported per path with the reason code
   (`describeDriveRefusal()`). Every runner upload carries the token of its own staged blob from the current I8
   answer, every restore URL the token of its own grant (the service binds a working-copy token to one blob).
+- Staging returns a `SandboxDriveStagingResult` (staged uploads and the failure line of each refused path) instead of
+  filling an out-parameter; `buildPartEtagList()` returns `ObjectStorageUploadedParts` for
+  `DriveWorkingCopiesService::completeStagedBlob()` (typed parts instead of `partNumber`/`etag` arrays).
+- **Runner (additive field):** a refused PUT reports the drive service's `reasonCode` (e.g. 409 `UPLOAD_COMPLETED` on a
+  single PUT to a blob that is no longer uploading); PHP names it in the path's failure line (`describeUploadFailure()`).
+  An older runner omits the field; the line then names error and status only.
 - **Scratch lookup:** only `DriveServiceNotFoundException` means "no scratch drive"; any other failure is thrown.
 - **Migration:** a failing workspace gets the state `failed: <reason>` and the run goes on;
   `app:agent-sandbox:migrate-to-drive` exits with failure when any workspace failed.

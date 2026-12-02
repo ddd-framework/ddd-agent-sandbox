@@ -768,6 +768,21 @@ func TestDriveProxyTransferDriveTokens(t *testing.T) {
 	}
 }
 
+// A refused PUT keeps the drive service's reason code (e.g. 409 UPLOAD_COMPLETED); anything but a plain code is dropped.
+func TestUploadOutcomeKeepsTheReasonCodeOfARefusal(t *testing.T) {
+	cases := map[string]string{
+		`{"error":"The upload is complete.","reasonCode":"UPLOAD_COMPLETED"}`: "UPLOAD_COMPLETED",
+		`{"error":"no code"}`: "",
+		`not json`:            "",
+		`{"reasonCode":"<script>alert(1)</script>"}`: "",
+	}
+	for answer, want := range cases {
+		if got := reasonCodeOfAnswer([]byte(answer)); got != want {
+			t.Fatalf("reasonCodeOfAnswer(%s) = %q, want %q", answer, got, want)
+		}
+	}
+}
+
 // The state directory as on the cluster: a pre-existing directory (a subPath mount of the session volume) that the
 // runner must empty but cannot remove.
 func TestDriveStateDirIsEmptiedNotRemoved(t *testing.T) {

@@ -51,7 +51,10 @@ use DDD\Domain\CloudDrive\Exceptions\DriveServiceNotFoundException;
 use DDD\Infrastructure\Exceptions\Exception;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveStagedUpload;
 use DDD\Domain\CloudDrive\Exceptions\DriveServiceBadRequestException;
+use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveStagingResult;
 use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersionState;
+use DDD\Infrastructure\ObjectStorage\ObjectStorageUploadedPart;
+use DDD\Infrastructure\ObjectStorage\ObjectStorageUploadedParts;
 use DDD\Domain\CloudDrive\Exceptions\DriveServiceConflictException;
 use DDD\Domain\CloudDrive\Entities\Uploads\DriveStagedBlobUpload;
 use DDD\Domain\CloudDrive\Entities\Versions\DriveFileVersion;
@@ -1595,12 +1598,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if ($revertedPaths !== []) {
             $driveWorkingCopiesService->discardChanges($driveWorkingCopy, $revertedPaths);
         }
+        $sandboxDriveStagingResult = $this->stageChangesInChunks($driveWorkingCopy, $driveStagedChanges);
         /** @var array<string, string> $failedLinesByPath what was not saved, by path (it stays dirty for the next save) */
-        $failedLinesByPath = [];
+        $failedLinesByPath = $sandboxDriveStagingResult->failedLinesByPath;
         $runnerUploads = [];
         /** @var DriveStagedBlobUpload[] $stagedBlobUploadsById the staged blobs to upload, by blob id (one per path) */
         $stagedBlobUploadsById = [];
-        foreach ($this->stageChangesInChunks($driveWorkingCopy, $driveStagedChanges, $failedLinesByPath) as $driveStagedUpload) {
+        foreach ($sandboxDriveStagingResult->stagedUploads->getElements() as $driveStagedUpload) {
             $driveStagedBlobUpload = $driveStagedUpload->stagedBlob;
             $sha256 = $sha256sByPath[$driveStagedUpload->path] ?? null;
             if ($driveStagedBlobUpload === null || $driveStagedBlobUpload->isContentKnown || $sha256 === null) {
@@ -1623,46 +1627,46 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /**
      * I8 in chunks of at most {@see DriveWorkingCopiesService::MAX_STAGED_CHANGES}; each chunk's answer carries its own
      * tokens. A 409 (the target folder is trashed or held by a transfer) fails its path only: a refused chunk is staged
-     * again path by path, and the refused paths go into `$failedLinesByPath`.
+     * again path by path, and the refused paths go into the result's failure lines.
      *
-     * @param array<string, string> $failedLinesByPath
-     * @return DriveStagedUpload[]
      * @throws Exception any other refusal of the service fails the save
      */
-    protected function stageChangesInChunks(DriveWorkingCopy $driveWorkingCopy, DriveStagedChanges $driveStagedChanges, array &$failedLinesByPath): array
+    protected function stageChangesInChunks(DriveWorkingCopy $driveWorkingCopy, DriveStagedChanges $driveStagedChanges): SandboxDriveStagingResult
     {
-        $driveStagedUploads = [];
+        $sandboxDriveStagingResult = new SandboxDriveStagingResult();
         foreach (array_chunk($driveStagedChanges->getElements(), DriveWorkingCopiesService::MAX_STAGED_CHANGES) as $driveStagedChangeChunk) {
-            array_push($driveStagedUploads, ...$this->stageChunk($driveWorkingCopy, $driveStagedChangeChunk, $failedLinesByPath));
+            $sandboxDriveStagingResult->addResult($this->stageChunk($driveWorkingCopy, $driveStagedChangeChunk));
         }
-        return $driveStagedUploads;
+        return $sandboxDriveStagingResult;
     }
 
     /**
      * @param DriveStagedChange[] $driveStagedChangeChunk
-     * @param array<string, string> $failedLinesByPath
-     * @return DriveStagedUpload[]
      * @throws Exception
      */
-    protected function stageChunk(DriveWorkingCopy $driveWorkingCopy, array $driveStagedChangeChunk, array &$failedLinesByPath): array
+    protected function stageChunk(DriveWorkingCopy $driveWorkingCopy, array $driveStagedChangeChunk): SandboxDriveStagingResult
     {
+        $sandboxDriveStagingResult = new SandboxDriveStagingResult();
         $chunkChanges = new DriveStagedChanges();
         foreach ($driveStagedChangeChunk as $driveStagedChange) {
             $chunkChanges->add($driveStagedChange);
         }
         try {
-            return $this->getDriveWorkingCopiesService()->stageChanges($driveWorkingCopy, $chunkChanges)->getElements();
+            foreach ($this->getDriveWorkingCopiesService()->stageChanges($driveWorkingCopy, $chunkChanges)->getElements() as $driveStagedUpload) {
+                $sandboxDriveStagingResult->addStagedUpload($driveStagedUpload);
+            }
+            return $sandboxDriveStagingResult;
         } catch (DriveServiceConflictException $driveServiceConflictException) {
             if (count($driveStagedChangeChunk) === 1) {
-                $failedLinesByPath[$driveStagedChangeChunk[0]->path] = $driveStagedChangeChunk[0]->path . ': ' . static::describeDriveRefusal($driveServiceConflictException);
-                return [];
+                $path = (string)$driveStagedChangeChunk[0]->path;
+                $sandboxDriveStagingResult->addFailedPath($path, $path . ': ' . static::describeDriveRefusal($driveServiceConflictException));
+                return $sandboxDriveStagingResult;
             }
         }
-        $driveStagedUploads = [];
         foreach ($driveStagedChangeChunk as $driveStagedChange) {
-            array_push($driveStagedUploads, ...$this->stageChunk($driveWorkingCopy, [$driveStagedChange], $failedLinesByPath));
+            $sandboxDriveStagingResult->addResult($this->stageChunk($driveWorkingCopy, [$driveStagedChange]));
         }
-        return $driveStagedUploads;
+        return $sandboxDriveStagingResult;
     }
 
     /**
@@ -1737,7 +1741,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $uploadOutcome = (array)($uploadOutcomes[$index] ?? []);
             if (!($uploadOutcome['ok'] ?? false)) {
                 $failedBlobIds[$driveBlobId] = true;
-                $failedLinesByPath[$path] ??= $path . ': ' . (string)($uploadOutcome['error'] ?? ($uploadOutcome === [] ? 'no answer of the runner' : 'HTTP ' . ($uploadOutcome['statusCode'] ?? '?')));
+                $failedLinesByPath[$path] ??= $path . ': ' . static::describeUploadFailure($uploadOutcome);
                 continue;
             }
             $driveStagedBlobUpload = $stagedBlobUploadsById[$driveBlobId] ?? null;
@@ -1764,6 +1768,31 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
+     * One failed runner upload for the save's failure line: the runner's error, the HTTP status and the drive service's
+     * reason code when the runner passes it on (e.g. `HTTP 409 [UPLOAD_COMPLETED]` for a single PUT on a blob that is
+     * no longer uploading)
+     *
+     * @param array<string, mixed> $uploadOutcome
+     */
+    public static function describeUploadFailure(array $uploadOutcome): string
+    {
+        if ($uploadOutcome === []) {
+            return 'no answer of the runner';
+        }
+        $parts = [];
+        if (($uploadOutcome['error'] ?? '') !== '') {
+            $parts[] = (string)$uploadOutcome['error'];
+        }
+        if ((int)($uploadOutcome['statusCode'] ?? 0) > 0) {
+            $parts[] = 'HTTP ' . (int)$uploadOutcome['statusCode'];
+        }
+        if (($uploadOutcome['reasonCode'] ?? '') !== '') {
+            $parts[] = '[' . (string)$uploadOutcome['reasonCode'] . ']';
+        }
+        return $parts === [] ? 'the upload failed' : implode(' ', $parts);
+    }
+
+    /**
      * One path's refusal for the save's failure line: the service's message and its reason code (`FOLDER_TRASHED`,
      * `BLOB_PURGED`, `NODE_LOCKED_BY_TRANSFER`, …), so the operator and the agent see why this path was not saved
      */
@@ -1778,19 +1807,21 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      * lists the parts itself, I18)
      *
      * @param array<int, string> $partEtagsByNumber
-     * @return array<int, array{partNumber: int, etag: string}>|null
      */
-    public static function buildPartEtagList(DriveStagedBlobUpload $driveStagedBlobUpload, array $partEtagsByNumber): ?array
+    public static function buildPartEtagList(DriveStagedBlobUpload $driveStagedBlobUpload, array $partEtagsByNumber): ?ObjectStorageUploadedParts
     {
         if (!$driveStagedBlobUpload->isMultipart || $driveStagedBlobUpload->partCount <= 1 || count($partEtagsByNumber) !== $driveStagedBlobUpload->partCount) {
             return null;
         }
         ksort($partEtagsByNumber);
-        $parts = [];
+        $uploadedParts = new ObjectStorageUploadedParts();
         foreach ($partEtagsByNumber as $partNumber => $etag) {
-            $parts[] = ['partNumber' => (int)$partNumber, 'etag' => $etag];
+            $uploadedPart = new ObjectStorageUploadedPart();
+            $uploadedPart->partNumber = (int)$partNumber;
+            $uploadedPart->etag = $etag;
+            $uploadedParts->add($uploadedPart);
         }
-        return $parts;
+        return $uploadedParts;
     }
 
     // ---------------------------------------------------------------------------------------------------------------

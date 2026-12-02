@@ -21,6 +21,7 @@ use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyEntry;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFiles;
 use DDD\Domain\CloudDrive\Services\DriveWorkingCopiesService;
 use DDD\Domain\CloudDrive\Exceptions\DriveServiceConflictException;
+use DDD\Infrastructure\ObjectStorage\ObjectStorageUploadedParts;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use RuntimeException;
 
@@ -64,7 +65,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
         $this->fakeDriveBlobsService = $fakeDriveBlobsService;
     }
 
-    /** @var array<int, array<int, array{partNumber: int, etag: string}>|null> the ETag lists of completeStagedBlob(), by blob id */
+    /** @var array<int, ObjectStorageUploadedParts|null> the parts of completeStagedBlob(), by blob id */
     public array $completedPartListsByBlobId = [];
 
     /** @var array<int, string> the bytes readRestoreBlob() answers, by blob id */
@@ -234,12 +235,12 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
         return $this->entriesByWorkingCopyId[(int)$driveWorkingCopy->id][$path] ?? null;
     }
 
-    public function completeStagedBlob(DriveStagedBlobUpload $driveStagedBlobUpload, ?array $parts = null): DriveBlob
+    public function completeStagedBlob(DriveStagedBlobUpload $driveStagedBlobUpload, ?ObjectStorageUploadedParts $uploadedParts = null): DriveBlob
     {
         if (in_array($driveStagedBlobUpload->driveBlobId, $this->failingCompletionBlobIds, true)) {
             throw DriveServiceConflictException::fromServiceAnswer(409, 'The staged blob ' . $driveStagedBlobUpload->driveBlobId . ' is not complete.', 'BLOB_INCOMPLETE');
         }
-        $this->completedPartListsByBlobId[$driveStagedBlobUpload->driveBlobId] = $parts;
+        $this->completedPartListsByBlobId[$driveStagedBlobUpload->driveBlobId] = $uploadedParts;
         return $this->fakeDriveBlobsService->completeBlobAsStaged($driveStagedBlobUpload->driveBlobId);
     }
 

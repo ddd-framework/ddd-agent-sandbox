@@ -140,6 +140,8 @@ type UploadOutcome struct {
 	OK         bool   `json:"ok"`
 	StatusCode int    `json:"statusCode,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// ReasonCode is the drive service's code of a refusal ({"reasonCode": …}, e.g. UPLOAD_COMPLETED on a 409)
+	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
 func (client *transferClient) upload(state *DriveState, item UploadItem) UploadOutcome {
@@ -202,8 +204,26 @@ func (client *transferClient) upload(state *DriveState, item UploadItem) UploadO
 	outcome.OK = response.StatusCode >= 200 && response.StatusCode < 300
 	if !outcome.OK {
 		outcome.Error = "UPSTREAM_REFUSED"
+		outcome.ReasonCode = reasonCodeOfAnswer(answer)
 	}
 	return outcome
+}
+
+// reasonCodeOfAnswer reads the refusal code of the drive service's JSON answer ({"reasonCode": "…"}); "" when there
+// is none. Only a plain code is kept (letters, digits, underscore; at most 64).
+func reasonCodeOfAnswer(answer []byte) string {
+	var body struct {
+		ReasonCode string `json:"reasonCode"`
+	}
+	if json.Unmarshal(answer, &body) != nil || len(body.ReasonCode) > 64 {
+		return ""
+	}
+	for _, character := range body.ReasonCode {
+		if !(character == '_' || (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')) {
+			return ""
+		}
+	}
+	return body.ReasonCode
 }
 
 // etagOfAnswer reads the part ETag of the drive service's JSON answer ({"etag": "…"}); "" when there is none.

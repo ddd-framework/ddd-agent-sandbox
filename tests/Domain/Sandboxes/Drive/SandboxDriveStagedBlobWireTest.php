@@ -45,10 +45,13 @@ class SandboxDriveStagedBlobWireTest extends TestCase
         $driveStagedBlobUpload = $this->buildStagedBlobUpload(25, 10);
 
         self::assertNull(SandboxDriveWorkspaceStoreService::buildPartEtagList($driveStagedBlobUpload, [1 => 'e1', 3 => 'e3']));
-        self::assertSame(
-            [['partNumber' => 1, 'etag' => 'e1'], ['partNumber' => 2, 'etag' => 'e2'], ['partNumber' => 3, 'etag' => 'e3']],
-            SandboxDriveWorkspaceStoreService::buildPartEtagList($driveStagedBlobUpload, [3 => 'e3', 1 => 'e1', 2 => 'e2'])
-        );
+        $uploadedParts = SandboxDriveWorkspaceStoreService::buildPartEtagList($driveStagedBlobUpload, [3 => 'e3', 1 => 'e1', 2 => 'e2']);
+        self::assertNotNull($uploadedParts);
+        $partsInOrder = [];
+        foreach ($uploadedParts->getElements() as $uploadedPart) {
+            $partsInOrder[] = [$uploadedPart->partNumber, $uploadedPart->etag];
+        }
+        self::assertSame([[1, 'e1'], [2, 'e2'], [3, 'e3']], $partsInOrder);
         self::assertNull(SandboxDriveWorkspaceStoreService::buildPartEtagList($this->buildStagedBlobUpload(5, 0), [1 => 'e1']));
     }
 
