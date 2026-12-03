@@ -1,9 +1,9 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, contract in /healthz, images base and -full), store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.10 (workspace = the agent space's drive working copy, operator call context, X-Drive-Token, mounted spaces, drive get / pin, pull mark, migrate-to-drive, library seed), file changes of a shell call (AI.fileChanges), session rules, image.yaml and build-image, seed, render-deploy, admin SandboxesControllerTrait, beside ddd-agents agent.sandbox.shell (right useSandbox), Agent.Sandbox skills, turn-end flush. Use when adding the sandbox, check-runner fails, choosing the runner image tag or rollout order, restores answer 403, a save names failed paths (FOLDER_TRASHED, UPLOAD_COMPLETED), migrate-to-drive fails, sessions are busy, a workspace change is lost, drive pin is refused, no file under drivespaces/, network or pools, building the image, or a drive change never reaches the sandbox."
+description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, contract in /healthz, images base and -full), store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.11 (workspace = the agent space's drive working copy, operator call context, X-Drive-Token, mounted spaces, drive get / pin, pull mark, migrate-to-drive, library seed), file changes of a shell call (AI.fileChanges), session rules, image.yaml and build-image, seed, render-deploy, admin SandboxesControllerTrait, beside ddd-agents agent.sandbox.shell (right useSandbox), Agent.Sandbox skills, turn-end flush. Use when adding the sandbox, check-runner fails, choosing the runner image tag or rollout order, restores answer 403, a save names failed paths (FOLDER_TRASHED, UPLOAD_COMPLETED), migrate-to-drive fails, sessions are busy, a workspace change is lost, drive pin is refused, no file under drivespaces/, network or pools, building the image, or a drive change never reaches the sandbox."
 metadata:
   author: mgamadeus
-  version: "0.6.0"
+  version: "0.6.1"
   framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 
@@ -20,7 +20,7 @@ metadata:
 | Workspaces | `SandboxWorkspacesService`: `runShellCommand()`, `readBackgroundJob()`, `readWorkspaceFileBytes()`, `writeWorkspaceFileBytes()`, `buildStateNoteOnce()`, `releaseSession()`, `offloadAllSessions()`, `sweepWorkspaces()`, `expireWorkspaces()`, `createWorkspaceFromFiles()`, `deleteWorkspace()`, `seedPreloadContent()` |
 | Store | port `SandboxWorkspaceStore` (tag `ai.sandbox_workspace_store`, chosen by `AI.Sandbox.workspaces.store`); built in: `SandboxManifestWorkspaceStoreService` (`manifest`) |
 | Live store | port `SandboxLiveWorkspaceStore` (extends the store port): claim, record, save, CLI pause, release commit, turn-end commit, pull, state note, reset of the keys it serves live (`isLiveWorkspace()`); call context `SandboxWorkspacesService::setCallContext()` (`SandboxCallContext`) |
-| Drive store | beside ddd-agents and ddd-clouddrive 0.10 (client of the drive service): `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService` (overridable `buildLibraryScopeKeys()`), `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
+| Drive store | beside ddd-agents 0.15 and ddd-clouddrive 0.11 (client of the drive service): `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService` (overridable `buildLibraryScopeKeys()`), `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
 | Drive calls | `runAsOperator()`: the operator's USER call context (host's `DriveCallContextProvider`), also from workers and consoles; own lookups (`agentSpace:<id>`, `evalScratch:<key>`, space by id) SYSTEM `sandbox`, seed SYSTEM `sandbox-library-seed`, migration SYSTEM `sandbox-migration` |
 | Drive save | `stageChanges()` in chunks of `DriveWorkingCopiesService::MAX_STAGED_CHANGES` → `SandboxDriveStagingResult` (staged uploads, failure line per refused path) → runner PUTs to the service's staged-blob routes with `X-Drive-Token` (whole or parts) → PHP `DriveWorkingCopiesService::completeStagedBlob()` (parts from `buildPartEtagList()`); a refusal fails only its path (`describeDriveRefusal()`, `describeUploadFailure()` with the runner's `reasonCode`) |
 | Drive restore | restore URLs carry the working-copy token in the fragment `#driveToken=<token>`; the runner (≥ 0.6.0) moves it into `X-Drive-Token`; stream mode reads through `readRestoreBlob()` |
@@ -81,7 +81,7 @@ metadata:
 | Symptom | Check |
 |---|---|
 | `no runner host is configured` | `AGENT_SANDBOX_RUNNER_HOST` / `AI.Sandbox.runner.host` |
-| `contract … does not serve this package` | deploy the runner image of the package version: while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
+| `contract … does not serve this package` | deploy the runner image of the package version: while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves, e.g. runner 0.6.0 beside package 0.6.1; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
 | `The object store "sandbox-workspaces" … is not configured` | `OBJECT_STORAGE_SANDBOX_WORKSPACES_*` |
 | tools answer "sandbox is not enabled" | `AGENT_SANDBOX_ENABLED=true` |
@@ -92,7 +92,7 @@ metadata:
 | restores or uploads `UPSTREAM_REFUSED` 401/403 with a 0.6.0 runner | the transfer proxy must forward to the drive service's `/drive-content/workingCopies/*` (no bucket host any more) and set the host's service credential (`Authorization: Bearer`) |
 | a save ends with an error naming some paths, e.g. `[FOLDER_TRASHED]`, `[NODE_LOCKED_BY_TRANSFER]`, `HTTP 409 [UPLOAD_COMPLETED]` | only those paths stay unsaved (the next flush retries them); the code is the drive service's refusal: restore or move the target folder, wait for the transfer |
 | `app:agent-sandbox:migrate-to-drive` exits 1 | some workspace reports `failed: <reason>`; the others were moved, rerun for that `--workspaceKey` (idempotent) |
-| a drive workspace stays in the manifest store after the move to ddd-clouddrive 0.10 | the drive service is unreachable or the own drive's space key `agentSpace:<id>` is missing (logged `no own drive`) |
+| a drive workspace stays in the manifest store after the move to ddd-clouddrive 0.11 | the drive service is unreachable or the own drive's space key `agentSpace:<id>` is missing (logged `no own drive`) |
 | a file the server stored is not in the session | the writer must call `DriveWorkingCopiesService::requestPull()`; the next call pulls |
 | tools not offered | the account lacks `useSandbox` (`AI.accountRights`) |
 | `drive pin drivespaces/<mount>/…` refused as not mounted | runner and package before 0.4.0: update both (the image tag is the package version) |

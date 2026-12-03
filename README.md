@@ -20,7 +20,7 @@ libraries, file tools — without network and without access to anything but its
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
   note, the eval participant and the workspace activity of the admin screen. Gated by the account right `useSandbox`
   (`SandboxAccountRights::USE_SANDBOX`).
-- **Drive store** (only beside ddd-agents and `mgamadeus/ddd-clouddrive` ^0.10; `AI.Sandbox.workspaces.store` =
+- **Drive store** (only beside ddd-agents and `mgamadeus/ddd-clouddrive` ^0.11; `AI.Sandbox.workspaces.store` =
   `drive`): the workspace of an agent space IS the working copy of its own drive (see "Drive store" below).
 - **Frontend** (`web/`, npm `@mgamadeus/ddd-agent-sandbox`): the RTK Query client of the admin routes and the admin
   screens (`./screen`) on the blocks of `@mgamadeus/ddd-admin-ui`.
@@ -81,14 +81,15 @@ libraries, file tools — without network and without access to anything but its
 
 ## Drive store
 
-Beside ddd-agents and ddd-clouddrive ^0.10 (the client of the drive service ddd-clouddrive-server; Composer
+Beside ddd-agents and ddd-clouddrive ^0.11 (the client of the drive service ddd-clouddrive-server; Composer
 `conflict` outside that range), `AI.Sandbox.workspaces.store` = `drive` selects `SandboxDriveWorkspaceStoreService`, a
 `SandboxLiveWorkspaceStore`: the workspace service hands every step of a key it serves to it, every other key stays in
 the manifest store.
 
 **Rollout order:** the runner image of the package version first (or together with the PHP), then the PHP. From 0.6.0
 the PHP hands the runner restore URLs whose working-copy token sits in the URL fragment; a runner below 0.6.0 sends
-them without the token and every restore answers 403 (`check-runner` reports such a runner as not serving).
+them without the token and every restore answers 403 (`check-runner` reports such a runner as not serving). A patch release that does not change the protocol (0.6.1)
+keeps runners of the same minor serving: no runner rollout is needed for it.
 
 - **Which keys:** `space-<agentSpaceId>` and a key a call of the space bound (an eval run's), when the agent space has
   an own drive (ddd-clouddrive's `DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()`); a key with an eval
