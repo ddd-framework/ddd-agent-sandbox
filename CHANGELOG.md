@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- **Runs beside ddd-agents 0.15 and ddd-clouddrive 0.11** (Composer: dev `^0.15.0` / `^0.11.0`, conflict outside
+  `>=0.15.0 <0.16.0` and `>=0.11.0 <0.12.0`). No change of the runner protocol: runners 0.6.0 keep serving
+  (`MINIMUM_CONTRACT_VERSION` stays 0.6.0; `CONTRACT_VERSION` is 0.6.1). A host moves the sandbox together with
+  ddd-agents 0.15 and ddd-clouddrive 0.11 (their own upgrade steps: the agents DDL, the drive service 0.2.0).
+
 ## 0.6.0
 
 - **Breaking: the drive store runs on ddd-clouddrive 0.10** (the client of the drive service

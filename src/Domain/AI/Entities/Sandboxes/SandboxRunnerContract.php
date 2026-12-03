@@ -16,7 +16,7 @@ namespace DDD\Domain\AI\Entities\Sandboxes;
 class SandboxRunnerContract
 {
     /** @var string The contract this package release speaks (= the package version without a prerelease suffix) */
-    public const string CONTRACT_VERSION = '0.6.0';
+    public const string CONTRACT_VERSION = '0.6.1';
 
     /** @var string The lowest runner contract this package works with (while 0.x: the same minor as CONTRACT_VERSION) */
     public const string MINIMUM_CONTRACT_VERSION = '0.6.0';
