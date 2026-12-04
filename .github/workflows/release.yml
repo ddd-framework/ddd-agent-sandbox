@@ -5,6 +5,9 @@ name: Release
 #  - the runner images ghcr.io/ddd-framework/ddd-agent-sandbox-runner:X.Y.Z (toolkit base) and :X.Y.Z-full, built from
 #    runner/ with CONTRACT_VERSION=X.Y.Z compiled in, so GET /healthz reports contractVersion = X.Y.Z. The image build
 #    runs the runner's go vet and go test. The package's visibility is set once in the organisation's package settings.
+#  - the broker image ghcr.io/ddd-framework/ddd-agent-sandbox-broker:X.Y.Z, built from broker/ with VERSION=X.Y.Z
+#    compiled in (`broker version` prints it). The image build runs the broker's go vet and go test. Hosts pin both
+#    images by digest.
 #  - the frontend package @mgamadeus/ddd-agent-sandbox in web/ on npm via trusted publishing (OIDC, no token) with
 #    provenance; a version already on npm is skipped. npm side (once): the first publish and
 #    `npm trust github @mgamadeus/ddd-agent-sandbox --repository ddd-framework/ddd-agent-sandbox --file release.yml --allow-publish`.
@@ -24,6 +27,7 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/ddd-framework/ddd-agent-sandbox-runner
+  BROKER_IMAGE: ghcr.io/ddd-framework/ddd-agent-sandbox-broker
 
 jobs:
   verify:
@@ -105,6 +109,36 @@ jobs:
           docker pull "$TAG"
           docker run --rm --entrypoint cat "$TAG" /etc/sandbox-contract-version | grep -qx "${{ needs.verify.outputs.version }}"
           docker run --rm --entrypoint cat "$TAG" /etc/sandbox-toolkit | grep -qx "${{ matrix.toolkit }}"
+
+  broker-image:
+    needs: [verify, php]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: broker
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            VERSION=${{ needs.verify.outputs.version }}
+          tags: ${{ env.BROKER_IMAGE }}:${{ needs.verify.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.description=ddd-agent-sandbox broker (api, edge, transfer)
+      - name: The image reports the release as its version
+        run: |
+          TAG="${{ env.BROKER_IMAGE }}:${{ needs.verify.outputs.version }}"
+          docker pull "$TAG"
+          docker run --rm "$TAG" version | grep -qx "${{ needs.verify.outputs.version }}"
 
   npm:
     needs: [verify, php]

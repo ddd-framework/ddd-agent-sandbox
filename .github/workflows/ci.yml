@@ -35,6 +35,26 @@ jobs:
           docker run --rm -v "$PWD/runner:/src" -w /src -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 golang:1.27.4-trixie \
             sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test -count=1 ./...'
 
+  broker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # standard library only; -race needs cgo, so CGO_ENABLED stays on here (the image build compiles without cgo)
+      - name: go vet and go test -race
+        run: |
+          docker run --rm --init -v "$PWD/broker:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27.4-trixie \
+            sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...'
+
+  testkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # the compose test kit (fake drive, sbxtool): its own Go module, standard library only
+      - name: go vet and go test -race
+        run: |
+          docker run --rm --init -v "$PWD/deploy/compose/testkit:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27.4-trixie \
+            sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...'
+
   web:
     runs-on: ubuntu-latest
     defaults:
