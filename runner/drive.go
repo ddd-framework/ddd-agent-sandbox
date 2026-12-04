@@ -188,6 +188,18 @@ func ValidMountName(name string) bool {
 	return true
 }
 
+// ensureDriveStateDir creates the drive state directory and closes it to mode 0700: at start, before any
+// session, so a session can never list the base map or the cache, also when the mount brought it as 0755.
+func ensureDriveStateDir(directory string) error {
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("drive state directory cannot be created: %w", err)
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return fmt.Errorf("drive state directory cannot be closed: %w", err)
+	}
+	return nil
+}
+
 // clearStateDir removes everything inside the state directory and keeps the directory itself: on the cluster it is
 // a mount point (a subPath of the session volume), which cannot be removed, and a RemoveAll of the root may stop at
 // that refusal before the children are gone. Answers how many entries were removed. A missing directory is empty.
@@ -198,6 +210,10 @@ func clearStateDir(directory string) (int, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	// whatever mode the mount brought (a tmpfs or subPath at 0755), the state stays closed to sessions
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return 0, fmt.Errorf("drive state not closed: %w", err)
 	}
 	var errs []error
 	for _, entry := range entries {

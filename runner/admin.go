@@ -313,7 +313,8 @@ func (api *API) observedSession(writer http.ResponseWriter, request *http.Reques
 	session := api.runner.session
 	busy := api.runner.state == StateBusy
 	api.runner.mutex.Unlock()
-	if session == nil || !busy || session.ID != request.PathValue("id") {
+	// the routes without a token never see a bound sandbox
+	if session == nil || !busy || session.ID != request.PathValue("id") || !api.service && session.service != nil {
 		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
 		return nil, nil, false
 	}
@@ -374,7 +375,7 @@ func podName() string {
 // mount (milliseconds), else from the exact walk.
 func (session *Session) summary() SessionSummary {
 	runner := session.runner
-	config := runner.config
+	config := session.config
 	summary := SessionSummary{
 		SessionID: session.ID, WorkspaceKey: session.WorkspaceKey, CreatedAt: session.created.UTC(),
 		LastActivityAt:   time.Unix(0, session.lastActivity.Load()).UTC(),
@@ -447,7 +448,8 @@ func (api *API) listSessions(writer http.ResponseWriter, _ *http.Request) {
 	state := api.runner.state
 	api.runner.mutex.Unlock()
 	sessions := []SessionSummary{}
-	if session != nil && state == StateBusy {
+	// the direct listing leaves a bound sandbox out (the internal port lists it)
+	if session != nil && state == StateBusy && (api.service || session.service == nil) {
 		session.inflight.Add(1)
 		sessions = append(sessions, session.summary())
 		session.inflight.Add(-1)
@@ -619,7 +621,7 @@ func (api *API) readDisk(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusInternalServerError, "USAGE_FAILED", "the workspace usage could not be measured")
 		return
 	}
-	config := api.runner.config
+	config := session.config
 	free := session.workspaceFree()
 	writeJSON(writer, http.StatusOK, map[string]any{"usedBytes": usage.TotalBytes, "quotaBytes": config.QuotaBytes,
 		"limitBytes": effectiveLimit(config.QuotaBytes, usage.TotalBytes, free, config.FreeReserve),
@@ -662,7 +664,7 @@ func (api *API) listFiles(writer http.ResponseWriter, request *http.Request) {
 		}
 		relativePath = clean
 	}
-	if relativePath != "." && LeadsIntoRunnerDir(api.runner.config.Workspace, relativePath) {
+	if relativePath != "." && LeadsIntoRunnerDir(session.config.Workspace, relativePath) {
 		// the runner's own folder is no part of the workspace view (its files carry unmasked command output)
 		writeError(writer, http.StatusBadRequest, "PATH_REFUSED", "the runner's own folder is not listed")
 		return
@@ -677,7 +679,7 @@ func (api *API) listFiles(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, listing)
 		return
 	}
-	output, exitCode, err := session.helper(nil, "list", api.runner.config.Workspace, relativePath,
+	output, exitCode, err := session.helper(nil, "list", session.config.Workspace, relativePath,
 		strconv.Itoa(ListingMaxEntries))
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "FILE_OPERATION_FAILED", "the directory could not be listed")

@@ -46,6 +46,15 @@ interface SandboxLiveWorkspaceStore extends SandboxWorkspaceStore
     public function finishLiveClaim(SandboxSession $sandboxSession, array $claimAnswer, SandboxLiveClaim $sandboxLiveClaim): void;
 
     /**
+     * Service transport: the claim attached to a sandbox of the key that lives already (another process or
+     * conversation of the workspace works in it; nothing was restored). The store keeps the state it holds for that
+     * session, or notes one without moving any cursor.
+     *
+     * @throws InternalErrorException
+     */
+    public function attachLiveSession(SandboxSession $sandboxSession, SandboxLiveClaim $sandboxLiveClaim): void;
+
+    /**
      * Before a call on a session: brings in what others changed when the call is the first of a turn or a pull was
      * requested. Never throws: a failure becomes a pending note.
      */

@@ -14,14 +14,39 @@ import (
 	"time"
 )
 
-// API serves the runner contract (README; the version is the package version, contractVersion).
+// API serves the runner contract (README; the version is the package version, contractVersion). service marks the
+// instance behind the token-checked routes of service mode: its lookups answer SANDBOX_NOT_FOUND.
 type API struct {
-	runner *Runner
+	runner  *Runner
+	service bool
 }
 
-// Handler answers the HTTP handler with every route.
+// Handler answers the HTTP handler of direct mode with every route (0.6.1, unchanged).
 func (api *API) Handler() http.Handler {
 	mux := http.NewServeMux()
+	api.directRoutes(mux)
+	return mux
+}
+
+// PublicHandler answers the handler of PORT for the runner's mode: direct the 0.6.1 routes; service the
+// token-checked sandbox routes only, every other path 404 ROUTE_NOT_FOUND; both the two side by side.
+func PublicHandler(runner *Runner) http.Handler {
+	if !runner.config.servesService() {
+		return (&API{runner: runner}).Handler()
+	}
+	mux := http.NewServeMux()
+	if runner.config.servesDirect() {
+		(&API{runner: runner}).directRoutes(mux)
+	}
+	(&API{runner: runner, service: true}).sandboxRoutes(mux)
+	mux.HandleFunc("/", func(writer http.ResponseWriter, _ *http.Request) {
+		writeError(writer, http.StatusNotFound, "ROUTE_NOT_FOUND", "no such route")
+	})
+	return mux
+}
+
+// directRoutes are the routes of direct mode (README "Contract", "Administration", "Drive mode").
+func (api *API) directRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /healthz", api.health)
 	mux.HandleFunc("POST /v1/sessions", api.createSession)
 	mux.HandleFunc("DELETE /v1/sessions/{id}", api.deleteSession)
@@ -39,13 +64,131 @@ func (api *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/disk", api.readDisk)
 	mux.HandleFunc("GET /v1/sessions/{id}/files", api.listFiles)
 	api.driveRoutes(mux)
-	return mux
 }
 
+// sandboxRoute is one data-plane route of service mode below /v1/sandboxes/{id} and the scopes it accepts.
+type sandboxRoute struct {
+	method, path string
+	scopes       []string
+	handler      http.HandlerFunc
+}
+
+// sandboxRoutes are the data-plane routes of service mode: every call needs a token of the bound sandbox with
+// one of the route's scopes. The handlers are those of direct mode; {id} is the sandbox id, which is the id of
+// its session. The exec routes come from execs.go (R2).
+func (api *API) sandboxRoutes(mux *http.ServeMux) {
+	files, filesOrRead := []string{ScopeFiles}, []string{ScopeFiles, ScopeRead}
+	drive := []string{ScopeDrive}
+	routes := []sandboxRoute{
+		{"POST", "/restore", files, api.restore},
+		{"GET", "/files/{path...}", filesOrRead, api.readFile},
+		{"PUT", "/files/{path...}", files, api.writeFile},
+		{"GET", "/files", filesOrRead, api.listFiles},
+		{"GET", "/manifest", filesOrRead, api.manifest},
+		{"GET", "/drive/status", drive, api.driveStatus},
+		{"POST", "/drive/stage", drive, api.driveStage},
+		{"POST", "/drive/pull", drive, api.drivePull},
+		{"POST", "/drive/materialize", drive, api.driveMaterialize},
+		{"POST", "/drive/commit", drive, api.driveCommit},
+		{"POST", "/drive/merge", drive, api.driveMerge},
+		{"POST", "/drive/resolve", drive, api.driveResolve},
+		{"POST", "/drive/pin", drive, api.drivePin},
+		{"POST", "/drive/upload", drive, api.driveUpload},
+		{"PUT", "/drive/blobs/{sha256}", drive, api.drivePutBlob},
+		{"GET", "/drive/blobs/{sha256}", drive, api.driveGetBlob},
+	}
+	for _, route := range api.execRoutes() {
+		scopes := []string{ScopeExec}
+		if route.Method == http.MethodGet {
+			scopes = []string{ScopeExec, ScopeRead}
+		}
+		routes = append(routes, sandboxRoute{route.Method, route.Path, scopes, api.withSession(route.Handler)})
+	}
+	for _, route := range routes {
+		mux.HandleFunc(route.method+" /v1/sandboxes/{id}"+route.path, api.guard(route.scopes, route.handler))
+	}
+}
+
+// guard checks the bearer token of a data-plane call and sets Sandbox-Draining while the runner drains.
+func (api *API) guard(scopes []string, next http.HandlerFunc) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if deadline := api.runner.drainingUntil(); !deadline.IsZero() {
+			writer.Header().Set("Sandbox-Draining", deadline.UTC().Format(time.RFC3339))
+		}
+		claims, refusal := api.runner.auth.verify(bearerToken(request), AudienceData, api.runner.config.AuthIssuer, time.Now())
+		if refusal == nil {
+			refusal = api.runner.authorizeSandbox(claims, request.PathValue("id"), scopes)
+		}
+		if refusal != nil {
+			api.runner.metrics.tokenRefused(refusal.Code)
+			writeAuthError(writer, refusal)
+			return
+		}
+		next(writer, request)
+	}
+}
+
+// withSession adapts a handler of execs.go: the session resolved and marked in flight, as every other route does.
+func (api *API) withSession(handler sessionHandler) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		session, end, ok := api.session(writer, request)
+		if !ok {
+			return
+		}
+		defer end()
+		handler(writer, request, session)
+	}
+}
+
+// jsonAnswerTimeout bounds the write of a JSON answer (the server clears the deadline after the answer);
+// jsonReadTimeout bounds the read of a JSON body, jsonLargeReadTimeout that of a body allowed above 16 MiB (restore).
+// Variables for tests.
+var (
+	jsonAnswerTimeout    = 30 * time.Second
+	jsonReadTimeout      = 60 * time.Second
+	jsonLargeReadTimeout = 180 * time.Second
+)
+
 func writeJSON(writer http.ResponseWriter, status int, value any) {
+	// a client that stops reading cannot hold the handler: the answer has a write deadline (streams set their own)
+	http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(jsonAnswerTimeout))
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	json.NewEncoder(writer).Encode(value)
+}
+
+// decodeJSON reads the JSON body of a call into target: at most limit bytes (413 BODY_TOO_LARGE above), within a read
+// deadline, unknown fields and anything after the first value refused (400 INVALID_BODY with message). ok false: it
+// answered. The deadline is cleared after the body, so a call that then waits (exec start, kill) keeps its context.
+func decodeJSON(writer http.ResponseWriter, request *http.Request, target any, limit int64, message string) bool {
+	controller := http.NewResponseController(writer)
+	timeout := jsonReadTimeout
+	if limit > 16<<20 {
+		timeout = jsonLargeReadTimeout
+	}
+	controller.SetReadDeadline(time.Now().Add(timeout))
+	defer controller.SetReadDeadline(time.Time{})
+	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, limit))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(target)
+	if err == nil {
+		var trailing json.RawMessage
+		if err = decoder.Decode(&trailing); err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("data after the JSON value")
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		writeError(writer, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "the body exceeds "+strconv.FormatInt(limit, 10)+" bytes")
+		return false
+	case err != nil:
+		writeError(writer, http.StatusBadRequest, "INVALID_BODY", message)
+		return false
+	}
+	return true
 }
 
 // writeError answers {"error": CODE, "message": …}. Messages never contain commands, output or file names.
@@ -54,13 +197,14 @@ func writeError(writer http.ResponseWriter, status int, code, message string) {
 }
 
 func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
-	state := api.runner.State()
+	api.runner.mutex.Lock()
+	state, config, transfer := api.runner.stateLocked(), api.runner.config, api.runner.transfer
+	api.runner.mutex.Unlock()
 	status := http.StatusOK
 	if state == StateBroken {
 		status = http.StatusServiceUnavailable
 	}
 	mount := api.runner.WorkspaceMount()
-	config := api.runner.config
 	writeJSON(writer, status, map[string]any{
 		"status": map[bool]string{true: "ok", false: "broken"}[status == http.StatusOK], "state": state,
 		// the package version this binary was built for; PHP compares it (SandboxRunnerContract)
@@ -68,8 +212,8 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 		"toolkit":         readImageFact(toolkitFile, "unknown"),
 		// the hash of the project's image.yaml the image was built from ("" for the module's own image)
 		"imageConfigHash": readImageFact(imageConfigHashFile, ""),
-		"capabilities": map[string]bool{"drive": true, "fuse": api.runner.fuseAvailable(),
-			"transferProxy": api.runner.transfer != nil},
+		"capabilities": map[string]bool{"drive": true, "fuse": api.runner.privileged && config.DriveFuse,
+			"transferProxy": transfer != nil},
 		"limits": map[string]any{"quotaBytes": config.QuotaBytes, "memoryBytes": config.MemoryLimitBytes,
 			"maxProcesses": config.MaxProcesses, "maxShells": config.MaxShells, "maxJobs": config.MaxJobs,
 			"defaultTimeoutSeconds": int(config.DefaultTimeout.Seconds()), "maxTimeoutSeconds": int(config.MaxTimeout.Seconds()),
@@ -81,8 +225,17 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 }
 
 // session resolves {id} and marks the call in flight; on failure it has answered already.
+// The routes without a token (API.service false) see only direct sessions: a bound sandbox does not exist for them.
 func (api *API) session(writer http.ResponseWriter, request *http.Request) (*Session, func(), bool) {
-	session, err := api.runner.Session(request.PathValue("id"))
+	lookup := api.runner.Session
+	if !api.service {
+		lookup = api.runner.directSession
+	}
+	session, err := lookup(request.PathValue("id"))
+	if err != nil && api.service {
+		writeError(writer, http.StatusGone, "SANDBOX_GONE", "the sandbox was released")
+		return nil, nil, false
+	}
 	if err != nil {
 		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
 		return nil, nil, false
@@ -101,10 +254,7 @@ type createSessionRequest struct {
 
 func (api *API) createSession(writer http.ResponseWriter, request *http.Request) {
 	var body createSessionRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, api.runner.config.MaxRestoreBytes))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil {
-		writeError(writer, http.StatusBadRequest, "INVALID_BODY", "body must be JSON {workspaceKey, env?, files?}")
+	if !decodeJSON(writer, request, &body, api.runner.config.MaxRestoreBytes, "body must be JSON {workspaceKey, env?, files?}") {
 		return
 	}
 	driveMode := body.Mode == "drive"
@@ -122,25 +272,10 @@ func (api *API) createSession(writer http.ResponseWriter, request *http.Request)
 			return
 		}
 	}
-	paths := make([]string, len(body.Files))
-	var restoreBytes int64
-	for _, file := range body.Files {
-		restoreBytes += int64(len(file.ContentBase64))
-	}
-	if restoreBytes > api.runner.config.QuotaBytes {
-		writeJSON(writer, http.StatusRequestEntityTooLarge, map[string]any{
-			"error": "QUOTA_EXCEEDED", "message": "the inline files exceed the workspace limit",
-			"totalBytes": restoreBytes, "limitBytes": api.runner.config.QuotaBytes,
-		})
+	// a direct claim checks against the pod's limits (never those of a sandbox bound before)
+	paths, ok := api.checkRestoreFiles(writer, body.Files, api.runner.config)
+	if !ok {
 		return
-	}
-	for index, file := range body.Files {
-		clean, err := CleanRelativePath(file.Path)
-		if err != nil {
-			writeError(writer, http.StatusBadRequest, "PATH_REFUSED", "files["+strconv.Itoa(index)+"].path is not a relative workspace path")
-			return
-		}
-		paths[index] = clean
 	}
 	started := time.Now()
 	session, err := api.runner.Claim(body.WorkspaceKey, body.Env)
@@ -148,12 +283,60 @@ func (api *API) createSession(writer http.ResponseWriter, request *http.Request)
 		code := "RUNNER_BUSY"
 		if errors.Is(err, ErrRunnerBroken) {
 			code = "RUNNER_BROKEN"
+		} else if errors.Is(err, ErrRunnerDraining) {
+			code = "RUNNER_DRAINING"
 		}
 		writer.Header().Set("Retry-After", "2")
 		writeError(writer, http.StatusServiceUnavailable, code, "this runner holds another session")
 		return
 	}
-	for index, file := range body.Files {
+	var drive *DriveClaim
+	if driveMode {
+		drive = body.Drive
+	}
+	answer, ok := api.restoreInto(writer, session, body.Files, paths, drive, http.StatusBadRequest)
+	if !ok {
+		return
+	}
+	answer["sessionId"], answer["uid"], answer["workspace"] = session.ID, session.UID, session.config.Workspace
+	session.history.event(EventSessionClaimed, claimDetail(session, answer))
+	api.runner.logger.Info("session claimed", "session", session.ID, "uid", session.UID,
+		"workspaceKey", session.WorkspaceKey, "restoredFiles", len(body.Files), "mode", answer["mode"],
+		"durationMs", time.Since(started).Milliseconds())
+	writeJSON(writer, http.StatusCreated, answer)
+}
+
+// checkRestoreFiles checks inline files before anything is written: their size against the quota, their paths.
+// Answers the clean paths; ok false: it answered.
+func (api *API) checkRestoreFiles(writer http.ResponseWriter, files []RestoreFile, config Config) ([]string, bool) {
+	paths := make([]string, len(files))
+	var restoreBytes int64
+	for _, file := range files {
+		restoreBytes += int64(len(file.ContentBase64))
+	}
+	if restoreBytes > config.QuotaBytes {
+		writeJSON(writer, http.StatusRequestEntityTooLarge, map[string]any{
+			"error": "QUOTA_EXCEEDED", "message": "the inline files exceed the workspace limit",
+			"totalBytes": restoreBytes, "limitBytes": config.QuotaBytes,
+		})
+		return nil, false
+	}
+	for index, file := range files {
+		clean, err := CleanRelativePath(file.Path)
+		if err != nil {
+			writeError(writer, http.StatusBadRequest, "PATH_REFUSED", "files["+strconv.Itoa(index)+"].path is not a relative workspace path")
+			return nil, false
+		}
+		paths[index] = clean
+	}
+	return paths, true
+}
+
+// restoreInto writes the inline files into a fresh session, or sets up drive mode (drive non-nil). Any failure
+// releases the session and answers; driveStatus is the status of a refused drive block. Answers
+// {restoredFiles, mode, drive?, transfer?}.
+func (api *API) restoreInto(writer http.ResponseWriter, session *Session, files []RestoreFile, paths []string, drive *DriveClaim, driveStatus int) (map[string]any, bool) {
+	for index, file := range files {
 		status, code, _ := api.writeSessionFile(session, paths[index], bytes.NewReader(file.ContentBase64), int64(len(file.ContentBase64)), file.Mode, file.Mtime)
 		if code == "QUOTA_EXCEEDED" {
 			report := session.CheckQuotaAfter(true)
@@ -161,21 +344,18 @@ func (api *API) createSession(writer http.ResponseWriter, request *http.Request)
 			writeJSON(writer, status, map[string]any{"error": code, "message": "the workspace is full; the session was released",
 				"reason": report.Reason, "totalBytes": report.TotalBytes, "limitBytes": report.LimitBytes,
 				"byDirectory": report.ByDirectory, "largest": report.Largest})
-			return
+			return nil, false
 		}
 		if status != http.StatusOK {
 			api.runner.Release(session.ID, "restore failed")
 			writeError(writer, status, code, "restoring files["+strconv.Itoa(index)+"] failed; the session was released")
-			return
+			return nil, false
 		}
 	}
-	answer := map[string]any{
-		"sessionId": session.ID, "uid": session.UID, "workspace": api.runner.config.Workspace,
-		"restoredFiles": len(body.Files), "mode": "legacy",
-	}
-	if driveMode {
-		session.env = append(session.env, "DRIVE_SOCKET="+api.runner.config.DriveSocket)
-		result, err := session.initDrive(*body.Drive)
+	answer := map[string]any{"restoredFiles": len(files), "mode": "legacy"}
+	if drive != nil {
+		session.env = append(session.env, "DRIVE_SOCKET="+session.config.DriveSocket)
+		result, err := session.initDrive(*drive)
 		if err == nil {
 			err = session.serveDriveSocket()
 		}
@@ -185,25 +365,76 @@ func (api *API) createSession(writer http.ResponseWriter, request *http.Request)
 			if strings.HasPrefix(err.Error(), "drive.") {
 				message = err.Error() + "; the session was released"
 			}
-			writeError(writer, http.StatusBadRequest, "DRIVE_SETUP_FAILED", message)
-			return
+			writeError(writer, driveStatus, "DRIVE_SETUP_FAILED", message)
+			return nil, false
 		}
 		answer["mode"], answer["drive"], answer["transfer"] = "drive", result, session.drive.Transfer
 	}
-	claimDetail := "mode " + answer["mode"].(string)
+	return answer, true
+}
+
+func claimDetail(session *Session, answer map[string]any) string {
+	detail := "mode " + answer["mode"].(string)
 	if session.drive != nil {
-		claimDetail += ", mounts " + strconv.Itoa(len(session.drive.Mounts)) + ", " + session.drive.MountFilesystem
+		detail += ", mounts " + strconv.Itoa(len(session.drive.Mounts)) + ", " + session.drive.MountFilesystem
 	}
-	session.history.event(EventSessionClaimed, claimDetail)
-	api.runner.logger.Info("session claimed", "session", session.ID, "uid", session.UID,
-		"workspaceKey", session.WorkspaceKey, "restoredFiles", len(body.Files), "mode", answer["mode"],
-		"durationMs", time.Since(started).Milliseconds())
-	writeJSON(writer, http.StatusCreated, answer)
+	return detail
+}
+
+type restoreRequest struct {
+	Files []RestoreFile `json:"files,omitempty"`
+	// Mode: "files" (default) or "drive" with its Drive block, as the claim of direct mode
+	Mode  string      `json:"mode,omitempty"`
+	Drive *DriveClaim `json:"drive,omitempty"`
+}
+
+// restore: POST /v1/sandboxes/{id}/restore: inline files or the drive block, once, before the first exec. A
+// refused body changes nothing; a failed restore releases the sandbox (410 afterwards).
+func (api *API) restore(writer http.ResponseWriter, request *http.Request) {
+	session, end, ok := api.session(writer, request)
+	if !ok {
+		return
+	}
+	defer end()
+	var body restoreRequest
+	if !decodeJSON(writer, request, &body, session.config.MaxRestoreBytes, "body must be JSON {files?, mode?, drive?}") {
+		return
+	}
+	driveMode := body.Mode == "drive"
+	if body.Mode != "" && body.Mode != "files" && !driveMode || driveMode && (body.Drive == nil || len(body.Files) > 0) ||
+		!driveMode && body.Drive != nil {
+		writeError(writer, http.StatusBadRequest, "INVALID_MODE", "mode is files or drive; drive needs the drive block and takes no inline files")
+		return
+	}
+	paths, ok := api.checkRestoreFiles(writer, body.Files, session.config)
+	if !ok {
+		return
+	}
+	// none → running here, running → done at the successful end; exec start and the drive routes wait for done
+	// (409 NOT_RESTORED), so no exec runs in a half-written workspace and a second restore never answers early
+	if !session.service.beginRestore() {
+		writeError(writer, http.StatusConflict, "ALREADY_RESTORED", "restore runs once ("+session.service.restoreState()+")")
+		return
+	}
+	started := time.Now()
+	answer, ok := api.restoreInto(writer, session, body.Files, paths, body.Drive, http.StatusInternalServerError)
+	if !ok {
+		return
+	}
+	session.service.finishRestore()
+	if answer["mode"] == "legacy" {
+		answer["mode"] = "files"
+	}
+	session.history.event(EventSessionClaimed, "restore: "+claimDetail(session, answer))
+	api.runner.logger.Info("sandbox restored", "sandbox", session.ID, "restoredFiles", len(body.Files),
+		"mode", answer["mode"], "durationMs", time.Since(started).Milliseconds())
+	writeJSON(writer, http.StatusOK, answer)
 }
 
 func (api *API) deleteSession(writer http.ResponseWriter, request *http.Request) {
 	started := time.Now()
-	err := api.runner.Release(request.PathValue("id"), "deleted")
+	// the direct route never releases a bound sandbox
+	err := api.runner.releaseWhen(request.PathValue("id"), "deleted", func(session *Session) bool { return session.service == nil })
 	switch {
 	case errors.Is(err, ErrSessionNotFound):
 		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
@@ -229,10 +460,7 @@ func (api *API) exec(writer http.ResponseWriter, request *http.Request) {
 	}
 	defer end()
 	var body execRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil {
-		writeError(writer, http.StatusBadRequest, "INVALID_BODY", "body must be JSON {command, cwd?, timeoutSeconds?, background?, shell?}")
+	if !decodeJSON(writer, request, &body, 1<<20, "body must be JSON {command, cwd?, timeoutSeconds?, background?, shell?}") {
 		return
 	}
 	if strings.TrimSpace(body.Command) == "" || strings.ContainsRune(body.Command, 0) {
@@ -246,7 +474,7 @@ func (api *API) exec(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusBadRequest, "INVALID_SHELL", "shell must match [A-Za-z0-9_-]{1,64}")
 		return
 	}
-	config := api.runner.config
+	config := session.config
 	defaultTimeout, maxTimeout := config.DefaultTimeout, config.MaxTimeout
 	if body.Background {
 		defaultTimeout, maxTimeout = config.DefaultJobTimeout, config.MaxJobTimeout
@@ -359,8 +587,8 @@ func (api *API) readFile(writer http.ResponseWriter, request *http.Request) {
 	}
 	// the runner's own files (spilled output, conflict markers) carry what the commands printed, secrets included:
 	// served with the claim's env masked, as the administration reads show them
-	masked := LeadsIntoRunnerDir(api.runner.config.Workspace, relativePath)
-	command := api.runner.helperCommand(session.UID, session.env, "read", api.runner.config.Workspace, relativePath)
+	masked := LeadsIntoRunnerDir(session.config.Workspace, relativePath)
+	command := api.runner.helperCommand(session.UID, session.env, "read", session.config.Workspace, relativePath)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "FILE_OPERATION_FAILED", "could not start the reader")
@@ -424,8 +652,8 @@ func (api *API) writeSessionFile(session *Session, relativePath string, body io.
 			return http.StatusBadRequest, "INVALID_MTIME", nil
 		}
 	}
-	output, exitCode, err := session.helper(body, "write", api.runner.config.Workspace, relativePath,
-		modeArgument, mtimeArgument, strconv.FormatUint(api.runner.config.MaxFileBytes, 10), strconv.FormatInt(size, 10))
+	output, exitCode, err := session.helper(body, "write", session.config.Workspace, relativePath,
+		modeArgument, mtimeArgument, strconv.FormatUint(session.config.MaxFileBytes, 10), strconv.FormatInt(size, 10))
 	if err != nil {
 		return http.StatusInternalServerError, "FILE_OPERATION_FAILED", nil
 	}
@@ -444,7 +672,7 @@ func (api *API) writeFile(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusBadRequest, "PATH_REFUSED", "the path must be relative, inside the workspace, without ..")
 		return
 	}
-	limit := int64(api.runner.config.MaxFileBytes)
+	limit := int64(session.config.MaxFileBytes)
 	if request.ContentLength < 0 {
 		writeError(writer, http.StatusLengthRequired, "LENGTH_REQUIRED", "PUT needs a Content-Length")
 		return
@@ -454,14 +682,14 @@ func (api *API) writeFile(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	// quota: the file counts in full, minus what the file it replaces uses now
-	usage, err := session.MeasureUsage(filepath.Join(api.runner.config.Workspace, relativePath))
+	usage, err := session.MeasureUsage(filepath.Join(session.config.Workspace, relativePath))
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "QUOTA_CHECK_FAILED", "the workspace usage could not be measured")
 		return
 	}
 	// two limits: the quota (the replaced file's bytes are credited) and the mount's free space (the new file is
 	// written next to the old one before the rename, so it needs its full size)
-	config := api.runner.config
+	config := session.config
 	free := session.workspaceFree()
 	reason := ""
 	switch {

@@ -40,6 +40,70 @@
             ]
         },
         {
+            "key": "AI.Sandbox.runner.deploy.service.brokerDigest is required as sha256:<64 hex>: every manifest pins its image by digest",
+            "text": "AI.Sandbox.runner.deploy.service.brokerDigest is required as sha256:<64 hex>: every manifest pins its image by digest",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the broker image needs its digest (sha256 followed by 64 hex characters) because every manifest pins its image exactly. Keep the setting name, sha256:<64 hex> and 'digest' untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.brokerReplicas: version 0.7 runs exactly one broker replica (strategy Recreate); more would bind one workspace key twice",
+            "text": "AI.Sandbox.runner.deploy.service.brokerReplicas: version 0.7 runs exactly one broker replica (strategy Recreate); more would bind one workspace key twice",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; this version runs exactly one broker copy (replica) with the Recreate update strategy, because two copies could bind the same workspace twice. Keep the setting name, 'Recreate' and the version number untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.driveUpstreams must name the drive services the transfer role may reach",
+            "text": "AI.Sandbox.runner.deploy.service.driveUpstreams must name the drive services the transfer role may reach",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the list of file drive services that the transfer part of the broker may reach is missing or empty. Keep the setting name and 'transfer role' as technical terms.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.publicKeysFile must be {\"keys\": [{\"kid\", \"x\" or \"publicKey\"}]}",
+            "text": "AI.Sandbox.runner.deploy.service.publicKeysFile must be {\"keys\": [{\"kid\", \"x\" or \"publicKey\"}]}",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the public keys file has the wrong format; the JSON shape in braces is literal code. Keep the setting name and the JSON fragment untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.publicKeysFile: every key needs a kid and no private part",
+            "text": "AI.Sandbox.runner.deploy.service.publicKeysFile: every key needs a kid and no private part",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; each entry of the public keys file needs a key id (kid) and must not contain a private key. Keep the setting name and 'kid' untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.tenantsFile holds a plaintext API key: only its sha256 belongs there",
+            "text": "AI.Sandbox.runner.deploy.service.tenantsFile holds a plaintext API key: only its sha256 belongs there",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the tenants file contains an API key in plain text, but only its sha256 hash may be stored there (security). Keep the setting name, 'API key' and 'sha256' untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.tenantsFile must name an issuer and at least one tenant",
+            "text": "AI.Sandbox.runner.deploy.service.tenantsFile must name an issuer and at least one tenant",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the tenants file needs the token issuer name and at least one tenant (a customer installation that may use the service); '§5' points to a section of the design document. Keep the setting name untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
+            "key": "AI.Sandbox.runner.deploy.service.transferClusterIP is required as an address in mode both or service: the runners have no DNS and reach the transfer only by it",
+            "text": "AI.Sandbox.runner.deploy.service.transferClusterIP is required as an address in mode both or service: the runners have no DNS and reach the transfer only by it",
+            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; in mode 'both' or 'service' the fixed cluster address of the transfer service is required, because the sandbox runners have no name resolution (DNS). Keep the setting name and the mode names untranslated.",
+            "origins": [
+                "SandboxDeployRenderService::renderServiceMode"
+            ]
+        },
+        {
             "key": "Background jobs are not allowed in this workspace; run the command in the foreground. Nothing was run.",
             "text": "Background jobs are not allowed in this workspace; run the command in the foreground. Nothing was run.",
             "hint": "Error of the AI assistant when its sandbox (an isolated computer where it runs commands and keeps files) refuses to start a command in the background; the command was not run. \"foreground\" means the command runs until it ends.",
@@ -174,6 +238,14 @@
             "hint": "Admin sandbox screen (operators only: the AI agent's sandbox workspaces, isolated computers where it runs commands and keeps files): error message from the server, shown in a toast or above the list when a job is to be stopped but the session ended while the operator looked at it. Neutral, short.",
             "origins": [
                 "SandboxAdministrationService::killJob"
+            ]
+        },
+        {
+            "key": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.",
+            "text": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.",
+            "hint": "Shown to the AI agent (and in its tool log) after its 'drive commit' command inside the sandbox: the files were saved in the file drive, but the sandbox did not confirm it in time (%s is the technical reason). Tells it to check with 'drive status' and 'drive diff <path>' before committing again. Keep the commands in backticks and %s untranslated; the emphasis on IS matters.",
+            "origins": [
+                "SandboxDriveWorkspaceStoreService"
             ]
         },
         {

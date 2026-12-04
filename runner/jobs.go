@@ -43,6 +43,9 @@ type Job struct {
 	misses callMisses
 	// history: the job's entry in the session history (admin.go)
 	history *historyEntry
+	// events: the job's event log (execs.go); cwd: where it started
+	events *eventLog
+	cwd    string
 }
 
 // JobView is the answer of GET /v1/sessions/{id}/jobs/{job}.
@@ -60,7 +63,7 @@ type JobView struct {
 
 // StartJob starts a background command.
 func (session *Session) StartJob(shellName, commandText, cwd string, timeout time.Duration) (*Job, error) {
-	config := session.runner.config
+	config := session.config
 	session.mutex.Lock()
 	running := 0
 	for _, job := range session.jobs {
@@ -83,6 +86,8 @@ func (session *Session) StartJob(shellName, commandText, cwd string, timeout tim
 	seq := session.jobSeq.Add(1)
 	id := fmt.Sprintf("j_%d_%s", seq, randomHex(4))
 	recorder := session.newRecorder(fmt.Sprintf("%s/job-%d.log", RunnerDir, seq))
+	events := newEventLog(EventRingBytes)
+	recorder.attachEvents(events)
 	command := session.processCommand(environment,
 		"job", config.Workspace, config.Home, cwd,
 		strconv.FormatUint(config.MaxProcesses, 10), strconv.FormatUint(config.MaxOpenFiles, 10),
@@ -108,6 +113,8 @@ func (session *Session) StartJob(shellName, commandText, cwd string, timeout tim
 		started:  time.Now(),
 		done:     make(chan struct{}),
 		state:    JobRunning,
+		events:   events,
+		cwd:      cwd,
 	}
 	session.mutex.Lock()
 	session.jobs[id] = job
@@ -154,6 +161,7 @@ func (session *Session) StartJob(shellName, commandText, cwd string, timeout tim
 		if state != JobKilled || !session.isClosed() {
 			session.history.recordOutcome("job "+id, state, exitCode, report, duration)
 		}
+		job.events.finish(job.Result())
 		close(job.done)
 		session.runner.logger.Info("job ended", "session", session.ID, "job", id, "state", state, "exitCode", code,
 			"durationMs", job.ended.Sub(job.started).Milliseconds(), "stdoutBytes", output.Stdout.Bytes,
@@ -196,6 +204,50 @@ func (job *Job) Kill(state string) {
 	job.mutex.Unlock()
 	syscall.Kill(-job.pid, syscall.SIGKILL)
 	syscall.Kill(job.pid, syscall.SIGKILL)
+}
+
+// Terminate ends the job's process group with SIGTERM and, after grace, SIGKILL; the job ends as killed.
+func (job *Job) Terminate(grace time.Duration) {
+	job.mutex.Lock()
+	if job.state != JobRunning {
+		job.mutex.Unlock()
+		return
+	}
+	job.state = JobKilled
+	job.mutex.Unlock()
+	syscall.Kill(-job.pid, syscall.SIGTERM)
+	syscall.Kill(job.pid, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-job.done:
+		case <-time.After(grace):
+			syscall.Kill(-job.pid, syscall.SIGKILL)
+			syscall.Kill(job.pid, syscall.SIGKILL)
+		}
+	}()
+}
+
+// jobStatuses maps a job state to the exec result status of the service mode.
+var jobStatuses = map[string]string{JobExited: ExecOK, JobTimedOut: ExecTimedOut, JobKilled: ExecKilled,
+	JobQuotaExceeded: ExecQuotaExceeded, JobMemoryExceeded: ExecMemoryExceeded}
+
+// Result answers the job as an exec result (service mode); nil while it runs.
+func (job *Job) Result() *ExecResult {
+	job.mutex.Lock()
+	defer job.mutex.Unlock()
+	if job.output == nil {
+		return nil
+	}
+	result := &ExecResult{Seq: job.seq, Status: jobStatuses[job.state], ExitCode: job.exitCode,
+		TimedOut: job.state == JobTimedOut, DurationMs: job.ended.Sub(job.started).Milliseconds(), Cwd: job.cwd,
+		NotLocalHint: job.hint, RecordedOutput: *job.output}
+	if job.state == JobQuotaExceeded {
+		result.Quota = job.quota
+	}
+	if job.state == JobMemoryExceeded {
+		result.Memory = job.memory
+	}
+	return result
 }
 
 // View answers the job's status with head and tail of its output so far.

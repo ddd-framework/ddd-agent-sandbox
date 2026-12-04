@@ -280,7 +280,9 @@ above applies unchanged (the default until the PHP side switches).
   Docker's default seccomp profile locally), the runner logs `placeholder FUSE not mounted; drive mounts fall back to
   Plan B` once and copies the local mount files into the tree as root-owned 0444 files; the rest is only in
   `.drive-index`. `drive status` and `GET …/drive/status` say which (`mountFilesystem`: `fuse`, `plain` or `plain:
-  <reason>`; per mount `streamed`; the CLI line ends with `streamed: every file listed, not-local ones answer ENODATA`
+  <reason>`; per mount `streamed`; the CLI line of a mount reads `mount drivespaces/<name> · tools: <mode> · shell:
+  read-only · …` (`<mode>` is the claim's mode, the effective mode of the drive tools; the shell sees every mount
+  read-only) and ends with `streamed: every file listed, not-local ones answer ENODATA`
   or `not mounted as a file system: …`).
 - **Inodes.** A tree file is always an independent copy of a cache blob (a reflink where the file system offers one,
   never a hardlink). Blobs cross between root and session uid as open descriptors handed to the helper.
@@ -438,7 +440,7 @@ Unit tests (Go; no local Go needed): the image build runs them as root. Dependen
 and `github.com/hanwen/go-fuse/v2` (placeholder FUSE), pinned in `go.sum`. By hand (add `CGO_ENABLED=1 go test -race` for the race detector, about 4 minutes):
 
 ```bash
-docker run --rm -v "$PWD/runner:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27.4-trixie go test -count=1 ./...
+docker run --rm --init -v "$PWD/runner:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27.4-trixie go test -count=1 ./...
 ```
 
 A runner outside a container must run as root to switch uids; `RUNNER_ALLOW_UNPRIVILEGED=1` runs every session under
@@ -448,4 +450,168 @@ the runner's own uid, for development only.
 
 The Kustomize base in `deploy/k8s/` of this repository (namespace, runner pool, headless Service, NetworkPolicy, Pod
 Security, RuntimeClass `gvisor`); `app:agent-sandbox:render-deploy` writes a project's overlay from its config (image
-tag, pool size, limits, the network switch).
+tag, pool size, limits, the network switch). Service mode adds `deploy/k8s/service-mode/` (the runner patch for
+`RUNNER_API_MODE`, the Service and NetworkPolicy towards the broker) and `deploy/k8s/broker/` (broker with one
+replica, transfer); the renderer writes both (README "Service mode").
+
+## Service mode
+
+`RUNNER_API_MODE` chooses the API: `direct` (default) is the contract above, unchanged; `service` serves only the
+token-checked sandbox routes on `PORT` and the internal routes on `RUNNER_INTERNAL_PORT` (8081), for the broker
+(`broker/`); `both` serves the two side by side (migration: direct callers keep working while the application moves
+to the service). `service` and `both` need `RUNNER_AUTH_PUBLIC_KEYS_FILE`.
+
+### Tokens
+
+The broker signs JWTs with Ed25519; the runner verifies them offline (Go standard library). Key file:
+`{"keys": [{"kid", "x" (base64url) or "publicKey" (base64, or a PEM "PUBLIC KEY" block), "kty"?, "crv"?, "alg"?}]}`;
+several key ids make a rotation seamless. Checked: header `alg` exactly `EdDSA`, `kid` known, signature, `aud`, `exp`,
+`iat` present and at most 60 s ahead, `jti` present, `iss` when `RUNNER_AUTH_ISSUER` is set. Every refusal costs the same work (both parts
+decoded, the claims parsed, one signature check, against a dummy key for an unknown `kid`).
+
+| Audience | Used for | Further checks |
+|---|---|---|
+| `sandbox-data` | the routes below `/v1/sandboxes/{id}` on `PORT` | `sub` = `{id}` = the bound sandbox, `tid` = its tenant, `gen` ≥ its generation, a scope of the route |
+| `sandbox-internal` | every route of the internal port except `/healthz` | none (`sub`, `tid`, `gen`, `scp` are ignored) |
+
+Refusals: `401 TOKEN_INVALID` (missing, malformed, wrong algorithm, unknown key, bad signature, wrong audience or
+issuer, older generation), `401 TOKEN_EXPIRED` (refresh and repeat), `404 SANDBOX_NOT_FOUND` (another sandbox, another
+tenant, a sandbox this runner never held), `410 SANDBOX_GONE` (one of the last 32 sandboxes released here),
+`403 FORBIDDEN` (scope missing).
+
+### Data plane (`PORT`, token `sandbox-data`)
+
+| Route | Scope |
+|---|---|
+| `POST /v1/sandboxes/{id}/restore` `{files?, mode?: files\|drive, drive?}` | `files` |
+| `GET /v1/sandboxes/{id}/files/{path}`, `GET …/files?path=`, `GET …/manifest` | `files` or `read` |
+| `PUT /v1/sandboxes/{id}/files/{path}` | `files` |
+| `GET …/drive/status`, `POST …/drive/{stage,pull,materialize,commit,merge,resolve,pin,upload}`, `PUT\|GET …/drive/blobs/{sha256}` | `drive` |
+| `POST …/execs`, `POST …/execs/{execId}/continue`, `POST …/execs/{execId}/kill` | `exec` |
+| `GET …/execs`, `GET …/execs/{execId}`, `GET …/execs/{execId}/events` | `exec` or `read` |
+
+The handlers are those of direct mode (the sandbox id is the session id); the exec routes are in `execs.go`. Every
+other path, `/healthz` and the direct routes included, answers `404 ROUTE_NOT_FOUND` in mode `service`. In mode `both`
+the direct routes (no token) see only direct sessions: for them a bound sandbox does not exist (`404`, left out of
+`GET /v1/sessions`, never released by `DELETE /v1/sessions/{id}`).
+
+**Restore state** (`restoreState`: `none` → `running` → `done`): `restore` runs once (`409 ALREADY_RESTORED` while it
+runs and after it, the message names the state): `200 {restoredFiles, mode, drive?, transfer?}`; the state is `done`
+only after its successful end. Until then exec start (foreground and background) and every drive route answer
+`409 NOT_RESTORED`; the file routes stay open (large files are uploaded after `restore`). The state is in bind's answer
+and in the internal status. A refused body changes nothing; a failure while writing or setting up the drive releases
+the sandbox (`410` after). While the runner drains, every answer carries `Sandbox-Draining: <RFC 3339 end of the grace>`.
+
+**JSON bodies** (every route that reads one, both modes): anything after the first JSON value is `400 INVALID_BODY`, a
+body above the route's limit `413 BODY_TOO_LARGE`; the body must arrive within 60 s (180 s for routes allowing more
+than 16 MiB: restore, direct claim); a JSON answer is written within 30 s. Streams (events, file and blob transfers)
+keep their own rules; a started exec never depends on these deadlines.
+
+### Internal port (`RUNNER_INTERNAL_PORT`, token `sandbox-internal`)
+
+| Route | Answer |
+|---|---|
+| `GET /healthz` (no token, for the probes) | as `/healthz` of direct mode |
+| `POST /internal/v1/bind` `{sandboxId, tenant, workspaceKey, env?, generation?, idleTimeoutSeconds?, expiresAt? \| maxLifetimeSeconds?, limits?{memoryBytes, workspaceBytes, maxExecSeconds}, transfer?{url, token}, network?{mode: none}, metadata?}` | `201 {sandboxId, created, state: ready, uid, workspace, createdAt, expiresAt, idleTimeoutSeconds, generation, restoreState, limits{…effective}, runner{apiVersion, contractVersion, apiMode, toolkit, imageConfigHash, capabilities{drive, fuse, transfer}}}`; the same bind again (same id, tenant, key, while bound) `200` with `created: false`; during its release `503 RUNNER_BUSY`; `503 RUNNER_BUSY \| RUNNER_DRAINING \| RUNNER_BROKEN` with `Retry-After: 2` |
+| `GET /internal/v1/status` | `{state: idle\|busy\|releasing\|draining\|broken, draining, drainingUntil?, pod, limits (pod), runner{…}, sandbox?{sandboxId, tenant, workspaceKey, createdAt, lastActivityAt, expiresAt, idleTimeoutSeconds, idleExpiresAt, generation, restoreState: none\|running\|done, runningExecs, runningJobs, memory{usedBytes, peakBytes, limitBytes}, disk?{…statfs}, metadata, limits}, directSession?}` |
+| `PATCH /internal/v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, expiresAt?, generation?, metadata?, transfer?{token, url?}}` | the `sandbox` object; a higher generation revokes every older token at once, a lower one changes nothing; with `transfer` and a lower `generation`: `409 GENERATION_STALE`, nothing changed; a PATCH that arrives after the sandbox was released (or released and bound again, also under the same id) answers `410` and changes nothing |
+| `POST /internal/v1/sandboxes/{id}/release` | `200 {released, durationMs}`; kill, wipe, idle again |
+| `GET /internal/v1/sessions`, `GET /internal/v1/sandboxes/{id}/{processes,execs,events,disk,files}`, `…/files/{path}` | the administration reads (section Administration) |
+| `GET /metrics` | Prometheus text: `sandbox_runner_state{state}`, `…_binds_total`, `…_bind_refusals_total{code}`, `…_releases_total{reason}`, `…_token_refusals_total{code}`, `…_execs_total`, `…_exec_seconds_total`, `…_release_seconds_total`, `…_quota_events_total`, `…_memory_events_total` |
+
+- **bind is atomic:** the state check and the binding happen under one lock; of two concurrent binds exactly one wins.
+- **Limits per sandbox**: `workspaceBytes` and `memoryBytes` never above the pod's
+  (`RUNNER_WORKSPACE_LIMIT_BYTES`, `RUNNER_SESSION_MEMORY_LIMIT_BYTES`); foreground and background execs up to
+  `maxExecSeconds`, at most `RUNNER_SERVICE_MAX_EXEC_SECONDS` (1800; direct mode keeps 180 s in the foreground). The
+  effective limits are answered by bind and status. They belong to the session (never to the runner): a direct claim
+  afterwards, its inline-file check included, runs with the pod's values.
+- **Lifetimes**: the runner enforces them itself, also without a broker: idle timeout (default
+  `RUNNER_SERVICE_IDLE_SECONDS` 900, ceiling `RUNNER_SERVICE_MAX_IDLE_SECONDS` 7200; a running exec, job or call counts
+  as activity) and a hard deadline (default `RUNNER_SERVICE_LIFETIME_SECONDS` 86400, ceiling
+  `RUNNER_SERVICE_MAX_LIFETIME_SECONDS` 604800 from the bind), which releases even while something runs. Checked every
+  5 s; the reaper checks the deadline (and the idle state) again under the lock that PATCH takes, so a deadline
+  extended a moment before is kept.
+- **Drain**: on `SIGTERM` a `service`/`both` runner takes no bind (`503 RUNNER_DRAINING`, also for a direct claim
+  in `both`), reports `draining`, and waits for the release of its sandbox or the end of `RUNNER_DRAIN_SECONDS` (120),
+  then releases it (reason `drain`) and stops. `terminationGracePeriodSeconds` must exceed the drain. Mode `direct`
+  releases at once, as before.
+- **Transfer per sandbox**: `transfer{url, token}` of the bind replaces the static proxy for that sandbox; the
+  token lives only in the runner's memory, never in a session's environment or argv, and is sent as
+  `X-Transfer-Token` as before. `PATCH` with `transfer.token` replaces it (longer lifetime), only for the very sandbox
+  it resolved. A sandbox bound without `transfer` has none (drive mode streams); it never inherits the static proxy of
+  the token file, which serves direct sessions only.
+- **Drive state directory**: created at start and closed to 0700, and closed again at every emptying, whatever
+  mode its mount brought.
+
+### Execs as resources
+
+In service mode every foreground exec and every background job is a resource with an `execId` and an event log
+(`execs.go`, `events.go`). A call starts it and may wait; the caller then follows the events with a cursor, reads the
+exec, answers drive requests, or kills it. A dropped connection never ends a command. Direct mode keeps the exec and
+job routes of 0.6.1.
+
+| Route (below `/v1/sandboxes/{id}`) | Scope | Answer |
+|---|---|---|
+| `POST /execs` `{command, cwd?, shell?, timeoutSeconds?, background?, waitSeconds?: 0–60, clientExecId?}`, ≤ 1 MiB | `exec` | `201` exec view; with `waitSeconds` it returns as soon as the exec is finished **or paused**, else after the wait; a repeat with a known `clientExecId` starts nothing: `200` with the view of the exec the first call started (same wait) |
+| `GET /execs?limit=` | `exec` or `read` | `{execs: [view + command]}`, newest first, the last 100; command masked, at most 2 KB |
+| `GET /execs/{execId}` | `exec` or `read` | the exec view |
+| `GET /execs/{execId}/events?after=<seq>&waitSeconds=<0–60>` (default 25) | `exec` or `read` | `200 application/x-ndjson`, one flushed line at a time, `X-Accel-Buffering: no`, `Cache-Control: no-store` |
+| `POST /execs/{execId}/continue` `{responses: [{requestId, ok, message?, pulls?, materialize?, commit?}]}`, ≤ 16 MiB | `exec` | `202 {execId, state}`; the outcome follows in the events; repeatable (ids answered before are skipped) |
+| `POST /execs/{execId}/kill` `{signal?: TERM\|KILL}` | `exec` | the exec view, after the end when it comes within the kill grace + 5 s |
+
+- **Exec view:** `{execId, state, background, shell, startedAt, lastSeq, requests?, result?}`. `state` is `running`,
+  `paused` (a drive request waits for `continue`; `requests` lists them) or `finished` (`result` set). `result` is the
+  exec result of direct mode; statuses `OK`, `TIMED_OUT`, `SHELL_EXITED`, `QUOTA_EXCEEDED`, `MEMORY_EXCEEDED`, plus
+  `KILLED` and `FAILED` (the shell could not run the command, formerly `500 EXEC_FAILED` without a result). A job's
+  `execId` is its job id.
+- **`clientExecId`** (`[A-Za-z0-9_-]{1,64}`): reserved atomically before the start; a concurrent or later repeat waits
+  for the first start and answers its exec (`200`). A start that was refused (`409 SHELL_BUSY`, …) frees the key. The
+  sandbox remembers the last 1000 keys, independently of the kept execs; a key whose exec is no longer kept answers
+  `404 EXEC_NOT_FOUND` (never a second start).
+- **Timeouts:** foreground default 60 s, background default 600 s, both at most the sandbox's ceiling: 1800 s
+  (`RUNNER_SERVICE_MAX_EXEC_SECONDS`, or `limits.maxExecSeconds` of the bind if lower). The direct mode keeps 180 s in
+  the foreground.
+- **Event lines** (one JSON object each):
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `stdout`, `stderr` | `seq`, `data` (UTF-8 text, ≤ 16 KiB) or `dataBase64` (not valid UTF-8, ≤ 12 KiB raw) | output in arrival order; characters are never split across lines |
+| `request` | `seq`, `kind: "drive"`, `requests: [{requestId, verb, payload}]`, `deadline` | the exec is paused (its timer stands still) until `continue`, at most `RUNNER_DRIVE_PAUSE_SECONDS` (300) |
+| `resumed` | `seq` | the answers arrived; comes before the output of the answered CLI calls |
+| `exit` | `seq`, `result` | final; the result stays readable until the release |
+| `gap` | `from`, `to`, `droppedBytes` | output between the cursor and the ring was dropped; the whole output is in `result.spillPath`, or, when `result.stdout`/`result.stderr` say `truncated: false` (no spill file), in their `head`. `droppedBytes` counts raw output bytes, an upper bound when the cursor lies inside a dropped range |
+| `heartbeat` | `t` | after 10 s without a line; no `seq` |
+| `end` | `reason: waitElapsed\|exit`, `next` | the last line of every call |
+
+- **Resume with the cursor:** ask again with `after=<next>` of `end` (or the largest `seq` seen; `to` of a `gap`) until
+  `end.reason` is `exit`. Any number of readers may follow one exec at the same time. A cursor beyond the newest
+  event answers `400 INVALID_BODY`.
+- **Ring:** output lines are kept per exec up to 2 MiB (encoded), for running execs and the 8 most recently finished
+  (by the order they ended, not started); older finished execs keep their result and their `request` (without the
+  payloads), `resumed` and `exit` lines, their output reads as `gap`. `request`, `resumed` and `exit` never leave the
+  ring: a reader with an old cursor gets `gap`, then still every drive request. At most 100 finished execs (by end) are
+  kept until the release.
+- **Drive pause:** a `drive commit`, `pull`, `get`, `pin` or `unpin` inside a foreground exec writes `request` and waits;
+  the request shows in the exec view only after its `request` line is written and the timer stands still. `continue`
+  applies the answers, writes `resumed`, and the exec goes on. It is repeatable: ids a continue took before are skipped
+  (all of them: `202` without effect, also after the exec ended); `400 UNKNOWN_REQUEST` only for an id that never waited
+  (or whose pause ran out unanswered), and then nothing is applied. One exec may make at most 256 drive requests with at
+  most 1 MiB of request lines; past that the CLI call fails at once (exit 1, run the rest in a new exec). Background
+  execs refuse these verbs at once, as in direct mode.
+- **kill:** a background exec ends with SIGTERM to its process group and SIGKILL after `RUNNER_KILL_GRACE_SECONDS`
+  (`signal: TERM`), or SIGKILL at once (`KILL`, the default). A foreground exec always ends like a timeout (the
+  processes it started are killed, the shell stays; a shell that does not answer within the grace is ended), with
+  status `KILLED`.
+- **Errors:** `404 EXEC_NOT_FOUND`, `409 NOT_RESTORED`, `409 SHELL_BUSY`, `409 TOO_MANY_EXECS` (8 running background
+  execs), `410 SANDBOX_GONE` (released during the call), `400 INVALID_BODY \| INVALID_COMMAND \| INVALID_SHELL \|
+  INVALID_TIMEOUT \| INVALID_CWD`, `413 BODY_TOO_LARGE`, `500 EXEC_FAILED` (the shell could not start).
+
+Tests (Go): `auth_test.go` (key file formats; bad signature, `alg: none`, `HS256`, unknown key id, wrong audience,
+issuer, expired, future `iat`, oversize), `internal_api_test.go` (token cases on the routes, scopes, generation,
+`404`/`410`, internal audience, bind under eight concurrent callers, limits and transfer, restore once, idle and
+deadline release, drain with early release and with the grace running out, the 0700 state directory, configuration),
+`review_fixes_test.go` (the corrections after the 0.7 review: direct routes and a bound sandbox, no inherited transfer,
+delayed PATCH, restore state, limits per session, reaper against an extended deadline, bind during release, retention
+by end, drive request budget and order, repeatable continue, `clientExecId`, JSON bodies, `iat`/`jti`).
+Run them with an init process (`docker run --init …`): without one, `go test` is PID 1, reaps nothing, and the
+zombie of a killed `sleep` fails `TestSessionLifecycle`.

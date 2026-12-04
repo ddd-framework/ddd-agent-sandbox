@@ -18,11 +18,12 @@ use Throwable;
 /**
  * Writes the project's Kustomize overlay of the runner pool (deploy/k8s/base of this package plus the project's
  * namespace, image, replicas, limits, callers and, with a host allow-list, the egress proxy) into a folder of the
- * project; Devops applies it with `kubectl apply -k <folder>`.
+ * project and prints the steps that apply it (service mode: the broker overlay first, then the runner overlay, then the
+ * drive side's ingress for the transfer pods).
  */
 #[AsCommand(
     name: 'app:agent-sandbox:render-deploy',
-    description: 'Writes the Kustomize overlay of the sandbox runner pool (namespace, image tag, replicas, limits, callers, egress proxy) from config/app/AI/Sandbox/runner.php into a project folder',
+    description: 'Writes the Kustomize overlay of the sandbox runner pool (namespace, image tag, replicas, limits, callers, egress proxy) and, in service mode, of the broker (broker/) from config/app/AI/Sandbox/runner.php into a project folder',
 )]
 class SandboxRenderDeploy extends Command
 {
@@ -60,9 +61,15 @@ class SandboxRenderDeploy extends Command
                 mkdir($overlayDirectory, 0755, true);
             }
             foreach ($overlayFiles as $fileName => $fileContent) {
+                // service mode adds the broker's overlay in the subfolder broker/
+                if (!is_dir(dirname($overlayDirectory . '/' . $fileName))) {
+                    mkdir(dirname($overlayDirectory . '/' . $fileName), 0755, true);
+                }
                 file_put_contents($overlayDirectory . '/' . $fileName, $fileContent);
             }
-            $symfonyStyle->success(sprintf('wrote %s (%s), image %s:%s; apply with kubectl apply -k %s', $overlayFolder, implode(', ', array_keys($overlayFiles)), $imageRepository, $imageTag, $overlayFolder));
+            $symfonyStyle->success(sprintf('wrote %s (%s), image %s:%s', $overlayFolder, implode(', ', array_keys($overlayFiles)), $imageRepository, $imageTag));
+            $symfonyStyle->section('Apply, in this order');
+            $symfonyStyle->listing($sandboxDeployRenderService->buildApplySteps($overlayFolder));
             return Command::SUCCESS;
         } catch (Throwable $throwable) {
             $symfonyStyle->error($throwable->getMessage());

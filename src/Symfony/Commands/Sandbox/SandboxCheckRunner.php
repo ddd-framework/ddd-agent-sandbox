@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace DDD\Symfony\Commands\Sandbox;
 
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerContract;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHealth;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxServiceContract;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerPodCheck;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerPool;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
@@ -13,6 +15,7 @@ use DDD\Domain\AI\Services\Sandboxes\SandboxManifestWorkspaceStoreService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxSessionRulesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
+use DDD\Domain\AI\Services\Sandboxes\Transports\SandboxServiceRunnerTransportService;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\DDDService;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -29,13 +32,18 @@ use Throwable;
  * hash of the project's image.yaml (none without one), and `drive` when a store other than the manifest store needs
  * it. Exit 1 on any problem.
  *
+ * Over the `service` transport the check asks the service instead of the pods: `GET /healthz` (ready, API version of
+ * {@see SandboxServiceContract}), `GET /v1/me` (the API key is accepted) and `GET /v1/pools` (per pool the runner's API
+ * version, image configuration hash and capabilities). The runner's package minor does not count there: the service
+ * API is versioned on its own.
+ *
  * `--isolation` claims a throwaway session and checks from inside it that the network is closed as configured: no DNS,
  * no public address, no cluster DNS, no API server (with an allow-list: only the egress proxy answers). Exit 1 when a
  * session reaches what it must not.
  */
 #[AsCommand(
     name: 'app:agent-sandbox:check-runner',
-    description: 'Checks the sandbox runner pods: /healthz ready, contract version (SandboxRunnerContract), image configuration hash of image.yaml, capabilities; --isolation probes the network from inside a session. Exit 1 on a problem',
+    description: 'Checks the sandbox runner pods (direct) or the sandbox service and its pools (service): /healthz ready, contract version (SandboxRunnerContract) or API version (SandboxServiceContract), image configuration hash of image.yaml, capabilities; --isolation probes the network from inside a session. Exit 1 on a problem',
 )]
 class SandboxCheckRunner extends Command
 {
@@ -65,7 +73,11 @@ class SandboxCheckRunner extends Command
         $expectedImageConfigHash = $this->findExpectedImageConfigHash($symfonyStyle);
         $requiresDrive = (string)(Config::get('AI.Sandbox.workspaces.store') ?? SandboxManifestWorkspaceStoreService::STORE_NAME) !== SandboxManifestWorkspaceStoreService::STORE_NAME;
         $podChecks = [];
-        foreach ($this->findPoolNames() as $poolName) {
+        $isServiceTransport = $sandboxRunnerClientService->isServiceTransport();
+        if ($isServiceTransport) {
+            $podChecks = $this->checkService($sandboxRunnerClientService->getServiceTransport(), $expectedImageConfigHash, $requiresDrive);
+        }
+        foreach ($isServiceTransport ? [] : $this->findPoolNames() as $poolName) {
             try {
                 $runnerAddresses = $sandboxRunnerClientService->resolveRunnerAddresses($poolName);
             } catch (SandboxRunnerException $sandboxRunnerException) {
@@ -88,6 +100,8 @@ class SandboxCheckRunner extends Command
         }
         if ($input->getOption('format') === 'json') {
             $output->writeln((string)json_encode([
+                'transport' => $sandboxRunnerClientService->getTransportName(),
+                'serviceApiVersion' => SandboxServiceContract::API_VERSION,
                 'packageContractVersion' => SandboxRunnerContract::CONTRACT_VERSION,
                 'minimumContractVersion' => SandboxRunnerContract::MINIMUM_CONTRACT_VERSION,
                 'expectedImageConfigHash' => $expectedImageConfigHash,
@@ -115,10 +129,12 @@ class SandboxCheckRunner extends Command
             $symfonyStyle->error('isolation: ' . $isolationProblem);
         }
         if (!$isHealthy) {
-            $symfonyStyle->error('The sandbox runner does not fit this package or project (contract ' . SandboxRunnerContract::CONTRACT_VERSION . ', at least ' . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ').');
+            $symfonyStyle->error($isServiceTransport
+                ? 'The sandbox service does not fit this package or project (API ' . SandboxServiceContract::API_VERSION . ').'
+                : 'The sandbox runner does not fit this package or project (contract ' . SandboxRunnerContract::CONTRACT_VERSION . ', at least ' . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ').');
             return Command::FAILURE;
         }
-        $symfonyStyle->success('Every runner pod answers with a matching contract' . ($input->getOption('isolation') ? ' and the sessions are isolated as configured.' : '.'));
+        $symfonyStyle->success(($isServiceTransport ? 'The sandbox service and every pool answer with API ' . SandboxServiceContract::API_VERSION : 'Every runner pod answers with a matching contract') . ($input->getOption('isolation') ? ' and the sessions are isolated as configured.' : '.'));
         return Command::SUCCESS;
     }
 
@@ -150,6 +166,104 @@ class SandboxCheckRunner extends Command
         }
     }
 
+    /**
+     * The check over the service: one row for the service itself, one per pool of `GET /v1/pools`.
+     *
+     * @param SandboxServiceRunnerTransportService $sandboxServiceRunnerTransportService
+     * @param string|null $expectedImageConfigHash
+     * @param bool $requiresDrive
+     * @return SandboxRunnerPodCheck[]
+     */
+    protected function checkService(SandboxServiceRunnerTransportService $sandboxServiceRunnerTransportService, ?string $expectedImageConfigHash, bool $requiresDrive): array
+    {
+        $sandboxServiceSettings = $sandboxServiceRunnerTransportService->getSettings();
+        $serviceCheck = new SandboxRunnerPodCheck();
+        $serviceCheck->poolName = 'service';
+        $serviceCheck->runnerAddress = $sandboxServiceSettings->url !== '' ? $sandboxServiceSettings->url : '—';
+        $missingSettings = $sandboxServiceSettings->findMissingSettings();
+        if ($missingSettings !== []) {
+            $serviceCheck->problems[] = 'not configured: ' . implode(', ', $missingSettings);
+            return [$serviceCheck];
+        }
+        try {
+            $healthAnswer = $sandboxServiceRunnerTransportService->readServiceHealth();
+            $serviceCheck->health = SandboxRunnerHealth::fromArray($healthAnswer + ['contractVersion' => $healthAnswer['apiVersion'] ?? null], $serviceCheck->runnerAddress, 200);
+            if (($healthAnswer['status'] ?? null) !== 'ok') {
+                $serviceCheck->problems[] = 'not ready (status ' . (is_string($healthAnswer['status'] ?? null) ? $healthAnswer['status'] : '?') . ')';
+            }
+            if (!SandboxServiceContract::isCompatibleApiVersion(is_string($healthAnswer['apiVersion'] ?? null) ? $healthAnswer['apiVersion'] : null)) {
+                $serviceCheck->problems[] = 'API ' . (is_string($healthAnswer['apiVersion'] ?? null) ? $healthAnswer['apiVersion'] : 'unknown') . ' does not serve this package (needs ' . SandboxServiceContract::API_VERSION . ')';
+            }
+        } catch (Throwable $throwable) {
+            $serviceCheck->problems[] = 'no answer on /healthz (' . $throwable->getMessage() . ')';
+            return [$serviceCheck];
+        }
+        try {
+            $sandboxServiceRunnerTransportService->readMe();
+            $pools = $sandboxServiceRunnerTransportService->listPools();
+        } catch (Throwable $throwable) {
+            $serviceCheck->problems[] = 'the API key is refused or the service fails (' . $throwable->getMessage() . ')';
+            return [$serviceCheck];
+        }
+        $podChecks = [$serviceCheck];
+        $poolNames = [];
+        foreach ($pools as $pool) {
+            $poolName = (string)($pool['name'] ?? '');
+            $poolNames[] = $poolName;
+            $runnerAnswer = is_array($pool['runner'] ?? null) ? $pool['runner'] : [];
+            $capabilities = is_array($runnerAnswer['capabilities'] ?? null) ? $runnerAnswer['capabilities'] : [];
+            if (!isset($capabilities[SandboxRunnerContract::CAPABILITY_TRANSFER_PROXY]) && isset($capabilities[SandboxServiceContract::CAPABILITY_TRANSFER])) {
+                $capabilities[SandboxRunnerContract::CAPABILITY_TRANSFER_PROXY] = $capabilities[SandboxServiceContract::CAPABILITY_TRANSFER];
+            }
+            $runnerAnswer['capabilities'] = $capabilities;
+            $poolCheck = new SandboxRunnerPodCheck();
+            $poolCheck->poolName = $poolName;
+            $poolCheck->runnerAddress = sprintf('%d idle of %d', (int)($pool['idle'] ?? 0), (int)($pool['total'] ?? 0));
+            $poolCheck->health = SandboxRunnerHealth::fromArray($runnerAnswer + ['status' => 'ok', 'state' => ((int)($pool['idle'] ?? 0)) > 0 ? 'idle' : 'full'], $poolCheck->runnerAddress, 200);
+            $runnerApiVersion = is_string($runnerAnswer['apiVersion'] ?? null) ? $runnerAnswer['apiVersion'] : null;
+            if (!SandboxServiceContract::isCompatibleApiVersion($runnerApiVersion)) {
+                $poolCheck->problems[] = 'runner API ' . ($runnerApiVersion ?? 'unknown') . ' does not serve this package (needs ' . SandboxServiceContract::API_VERSION . ')';
+            }
+            if ((int)($pool['total'] ?? 0) <= 0) {
+                $poolCheck->problems[] = 'the pool has no runner';
+            }
+            $this->addImageAndCapabilityProblems($poolCheck, $expectedImageConfigHash, $requiresDrive);
+            $podChecks[] = $poolCheck;
+        }
+        if ($pools === []) {
+            $serviceCheck->problems[] = 'the API key may use no pool';
+        }
+        if ($sandboxServiceSettings->pool !== null && !in_array($sandboxServiceSettings->pool, $poolNames, true)) {
+            $serviceCheck->problems[] = 'the configured pool ' . $sandboxServiceSettings->pool . ' is not among the pools of the API key';
+        }
+        return $podChecks;
+    }
+
+    /**
+     * @param SandboxRunnerPodCheck $podCheck with health
+     * @param string|null $expectedImageConfigHash
+     * @param bool $requiresDrive
+     * @return void
+     */
+    protected function addImageAndCapabilityProblems(SandboxRunnerPodCheck $podCheck, ?string $expectedImageConfigHash, bool $requiresDrive): void
+    {
+        $sandboxRunnerHealth = $podCheck->health;
+        if ($sandboxRunnerHealth === null) {
+            return;
+        }
+        if ($expectedImageConfigHash === null) {
+            $podCheck->problems[] = 'image.yaml is not valid, the image configuration cannot be compared';
+        } elseif ((string)$sandboxRunnerHealth->imageConfigHash !== $expectedImageConfigHash) {
+            $podCheck->problems[] = $expectedImageConfigHash === ''
+                ? 'the pod runs a project image (configuration ' . substr((string)$sandboxRunnerHealth->imageConfigHash, 0, 12) . ') but the project has no image.yaml'
+                : 'image configuration drift: the pod runs ' . (($sandboxRunnerHealth->imageConfigHash ?? '') !== '' ? substr((string)$sandboxRunnerHealth->imageConfigHash, 0, 12) : 'the module image')
+                    . ', image.yaml gives ' . substr($expectedImageConfigHash, 0, 12) . ' (build and deploy the image: app:agent-sandbox:build-image)';
+        }
+        if ($requiresDrive && !$sandboxRunnerHealth->supportsDrive) {
+            $podCheck->problems[] = 'the workspace store needs the capability drive, the pod has none';
+        }
+    }
+
     protected function checkPod(SandboxRunnerClientService $sandboxRunnerClientService, string $poolName, string $runnerAddress, ?string $expectedImageConfigHash, bool $requiresDrive): SandboxRunnerPodCheck
     {
         $podCheck = new SandboxRunnerPodCheck();
@@ -170,17 +284,7 @@ class SandboxCheckRunner extends Command
                 . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ' or newer, the major of ' . SandboxRunnerContract::CONTRACT_VERSION
                 . ', while 0.x its minor)';
         }
-        if ($expectedImageConfigHash === null) {
-            $podCheck->problems[] = 'image.yaml is not valid, the image configuration cannot be compared';
-        } elseif ((string)$sandboxRunnerHealth->imageConfigHash !== $expectedImageConfigHash) {
-            $podCheck->problems[] = $expectedImageConfigHash === ''
-                ? 'the pod runs a project image (configuration ' . substr((string)$sandboxRunnerHealth->imageConfigHash, 0, 12) . ') but the project has no image.yaml'
-                : 'image configuration drift: the pod runs ' . (($sandboxRunnerHealth->imageConfigHash ?? '') !== '' ? substr((string)$sandboxRunnerHealth->imageConfigHash, 0, 12) : 'the module image')
-                    . ', image.yaml gives ' . substr($expectedImageConfigHash, 0, 12) . ' (build and deploy the image: app:agent-sandbox:build-image)';
-        }
-        if ($requiresDrive && !$sandboxRunnerHealth->supportsDrive) {
-            $podCheck->problems[] = 'the workspace store needs the capability drive, the pod has none';
-        }
+        $this->addImageAndCapabilityProblems($podCheck, $expectedImageConfigHash, $requiresDrive);
         return $podCheck;
     }
 

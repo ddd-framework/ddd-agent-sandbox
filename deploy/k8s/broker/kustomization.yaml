@@ -1,0 +1,35 @@
+# The sandbox service's broker of one project and stage (Kustomize base): Deployment
+# `sandbox-broker` (roles api + edge: keys, tenants, tokens, the data-plane edge), Deployment `sandbox-transfer` (role
+# transfer: the runners' only way out, drive credential per tenant), their Services and NetworkPolicies. Both run the
+# same image, non-root, read-only root, without the Kubernetes API (no service account token).
+#
+# `app:agent-sandbox:render-deploy` writes the project's overlay of this base into `<output>/broker/` when
+# AI.Sandbox.runner.deploy.service.mode is `both` or `service`: namespace, image tag and digest, replicas, the tenant
+# file and the public keys (ConfigMaps), the callers allowed on the broker, the runner namespace and the drive
+# upstreams. Secrets are only referenced, never rendered: `sandbox-signing-key` (keys `signing-key.pem`,
+# `signing-key-id`) for the broker, `sandbox-drive-credentials` (one key per tenant id) for the transfer role.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandbox-broker
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ddd-agent-sandbox
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - service-account.yaml
+  - deployment-broker.yaml
+  - deployment-transfer.yaml
+  - service.yaml
+  - network-policy.yaml
+configMapGenerator:
+  # placeholders; the overlay replaces both with the project's files (behavior: replace)
+  - name: sandbox-broker-tenants
+    literals:
+      - 'tenants.yaml=apiVersion: v1'
+  - name: sandbox-auth-public-keys
+    literals:
+      - 'public-keys.json={"keys": []}'
+images:
+  - name: ghcr.io/ddd-framework/ddd-agent-sandbox-broker
+    newTag: 0.7.0

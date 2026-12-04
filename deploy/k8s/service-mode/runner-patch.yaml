@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-runner
+spec:
+  template:
+    spec:
+      # on SIGTERM a runner drains: no new bind (in mode `both` no direct claim either), waits for the release
+      # up to RUNNER_DRAIN_SECONDS (default 120); the grace period must be longer
+      terminationGracePeriodSeconds: 150
+      containers:
+        - name: runner
+          ports:
+            - name: internal
+              containerPort: 8081
+          env:
+            - name: RUNNER_API_MODE
+              value: service
+            - name: RUNNER_INTERNAL_PORT
+              value: "8081"
+            - name: RUNNER_AUTH_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/public-keys.json
+            - name: RUNNER_AUTH_ISSUER
+              value: sandbox
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: internal
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: internal
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - name: auth-public-keys
+              mountPath: /etc/sandbox-auth
+              readOnly: true
+      volumes:
+        - name: auth-public-keys
+          configMap:
+            name: sandbox-auth-public-keys

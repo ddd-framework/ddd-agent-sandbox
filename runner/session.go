@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,9 @@ const (
 	StateBusy      = "busy"
 	StateReleasing = "releasing"
 	StateBroken    = "broken"
+	// StateDraining: SIGTERM arrived in service mode; no bind is taken, the bound sandbox runs until its release or the
+	// end of the drain grace
+	StateDraining = "draining"
 )
 
 var (
@@ -36,10 +40,14 @@ var (
 	ErrRunnerBroken = errors.New("runner broken")
 	// ErrSessionNotFound: no such session on this runner (404).
 	ErrSessionNotFound = errors.New("session not found")
+	// ErrRunnerDraining: the runner is draining after SIGTERM and takes no bind (503).
+	ErrRunnerDraining = errors.New("runner draining")
 )
 
 // Runner owns at most one session at a time.
 type Runner struct {
+	// config is the pod's configuration; it is never replaced. A session carries its own effective configuration
+	// (Session.config: the pod's, or the pod's with the limits of a bound sandbox).
 	config     Config
 	executable string
 	privileged bool
@@ -52,7 +60,8 @@ type Runner struct {
 	nextUID int
 	// quotaMountsOwn: every quota directory is its own mount, so statfs can stand in for the walk
 	quotaMountsOwn bool
-	// transfer: the client of the transfer proxy (nil: not configured, drive mode streams through PHP)
+	// transfer: the static client of the transfer proxy of direct mode (token file; nil: not configured, drive mode
+	// streams through PHP). Only direct sessions use it; a bound sandbox has the transfer of its bind or none.
 	transfer *transferClient
 	// memory: the session cgroup that measures memory (memory.go); adoptFailures counts processes not placed in it
 	memory        memoryCgroups
@@ -62,13 +71,24 @@ type Runner struct {
 	fuse         *fuseService
 	fuseMutex    sync.Mutex
 	fuseFailures atomic.Int32
+	// service mode (README "Service mode"): auth verifies tokens; draining and drainDeadline after SIGTERM (both under
+	// mutex); gone remembers the last released sandbox ids (410 instead of 404)
+	auth          *keySet
+	draining      bool
+	drainDeadline time.Time
+	gone          []string
+	metrics       *runnerMetrics
 }
+
+// goneMemory: how many released sandbox ids the runner remembers.
+const goneMemory = 32
 
 // NewRunner creates the runner. privileged means: the runner can switch uid (root with SETUID and SETGID). Without
 // it every session runs under the runner's own uid (tests and local development only).
 func NewRunner(config Config, executable string, privileged bool, logger *slog.Logger) *Runner {
 	runner := &Runner{
 		config:         config,
+		metrics:        newRunnerMetrics(),
 		executable:     executable,
 		privileged:     privileged,
 		ownUID:         os.Getuid(),
@@ -100,10 +120,17 @@ func (runner *Runner) WorkspaceMount() MountState {
 	return InspectMount(runner.config.Workspace)
 }
 
-// State answers the runner state for /healthz.
+// State answers the runner state for /healthz; draining while SIGTERM's grace runs (service mode only).
 func (runner *Runner) State() string {
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
+	return runner.stateLocked()
+}
+
+func (runner *Runner) stateLocked() string {
+	if runner.draining && runner.state != StateBroken {
+		return StateDraining
+	}
 	return runner.state
 }
 
@@ -135,7 +162,7 @@ func (session *Session) processCommand(environment []string, arguments ...string
 	}
 	if session.fuse != nil {
 		command.Args = append(append([]string{"nsenter"}, session.fuse.namespaceArguments(session.UID)...), command.Args...)
-		command.Path = session.runner.config.NsenterPath
+		command.Path = session.config.NsenterPath
 		command.Err = nil
 		command.SysProcAttr.Credential = nil
 	}
@@ -263,57 +290,105 @@ type RestoreFile struct {
 	Mtime         string `json:"mtime,omitempty"`
 }
 
-// Claim binds the runner to a workspace key with a fresh uid.
+// Claim binds the runner to a workspace key with a fresh uid (direct mode: POST /v1/sessions).
 func (runner *Runner) Claim(workspaceKey string, environment map[string]string) (*Session, error) {
+	session, _, err := runner.claim(claimSpec{workspaceKey: workspaceKey, environment: environment})
+	return session, err
+}
+
+// claimSpec is what a claim binds: the workspace key and env, and in service mode the sandbox (id, tenant,
+// lifetimes, limits, transfer client of the bind).
+type claimSpec struct {
+	workspaceKey string
+	environment  map[string]string
+	service      *serviceBinding
+	limits       SandboxLimits
+	transfer     *transferClient
+}
+
+// claim is atomic: the state check and the binding happen under one lock, so of two concurrent binds exactly one wins.
+// A bind that repeats the sandbox bound now (same id, tenant and key, state busy) answers that session with created
+// false; during its release (state releasing) it is refused like any other bind.
+func (runner *Runner) claim(spec claimSpec) (*Session, bool, error) {
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
-	switch runner.state {
-	case StateBroken:
-		return nil, ErrRunnerBroken
-	case StateIdle:
-	default:
-		return nil, ErrRunnerBusy
+	existing := runner.session
+	switch {
+	case runner.state == StateBroken:
+		return nil, false, ErrRunnerBroken
+	case runner.draining:
+		return nil, false, ErrRunnerDraining
+	case spec.service != nil && existing != nil && existing.service != nil && runner.state == StateBusy &&
+		existing.ID == spec.service.SandboxID && existing.service.Tenant == spec.service.Tenant &&
+		existing.WorkspaceKey == spec.workspaceKey:
+		return existing, false, nil
+	case runner.state != StateIdle:
+		return nil, false, ErrRunnerBusy
 	}
-	TidyLostAndFound(runner.config.Workspace, runner.ownUID)
+	// the effective configuration and the transfer belong to the session: a direct session has the pod's
+	// values and the static transfer of the token file; a sandbox has its limits and the transfer of its bind or none
+	config, transfer := runner.config, runner.transfer
+	if spec.service != nil {
+		config, transfer = limitedConfig(runner.config, spec.limits), spec.transfer
+	}
+	TidyLostAndFound(config.Workspace, runner.ownUID)
 	uid := runner.config.UIDBase + runner.nextUID%runner.config.UIDSpan
 	runner.nextUID = (runner.nextUID + 1) % runner.config.UIDSpan
 	if !runner.privileged {
 		uid = runner.ownUID
 	}
+	id := "s_" + randomHex(12)
+	if spec.service != nil {
+		id = spec.service.SandboxID
+	}
 	session := &Session{
-		ID:           "s_" + randomHex(12),
+		ID:           id,
 		UID:          uid,
-		WorkspaceKey: workspaceKey,
+		service:      spec.service,
+		WorkspaceKey: spec.workspaceKey,
 		runner:       runner,
+		config:       config,
+		transfer:     transfer,
 		created:      time.Now(),
 		shells:       map[string]*Shell{},
 		jobs:         map[string]*Job{},
 		runs:         map[int64]*execRun{},
 		stopWatch:    make(chan struct{}),
 	}
-	session.env = session.buildEnvironment(environment)
-	session.history = newSessionHistory(environment)
+	session.env = session.buildEnvironment(spec.environment)
+	session.history = newSessionHistory(spec.environment)
 	session.touch()
 	// statfs baselines of the empty quota mounts (file system metadata, lost+found): the fast watcher counts above them
-	for _, directory := range runner.config.QuotaDirs {
+	for _, directory := range config.QuotaDirs {
 		_, _, used, _ := statfsBytes(directory)
 		session.statfsBaseline = append(session.statfsBaseline, used)
 	}
-	session.fastWatch.Store(runner.config.QuotaWatchMode == "statfs" && runner.quotaMountsOwn)
+	session.fastWatch.Store(config.QuotaWatchMode == "statfs" && runner.quotaMountsOwn)
 	session.statfsMeasure = session.statfsUsage
 	session.memoryMeasure = session.memoryUsage
 	runner.session = session
 	runner.state = StateBusy
 	go session.watchQuota()
 	go session.watchMemory()
-	return session, nil
+	return session, true, nil
 }
 
-// Session answers the bound session with this id.
+// Session answers the bound session with this id; direct false hides a direct session, direct true hides a bound
+// sandbox (the routes without a token never see a sandbox of the service).
 func (runner *Runner) Session(id string) (*Session, error) {
+	return runner.sessionOf(id, false)
+}
+
+// directSession answers the session with this id only when it is a direct session (no service binding).
+func (runner *Runner) directSession(id string) (*Session, error) {
+	return runner.sessionOf(id, true)
+}
+
+func (runner *Runner) sessionOf(id string, directOnly bool) (*Session, error) {
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
-	if runner.session == nil || runner.session.ID != id || runner.state != StateBusy {
+	if runner.session == nil || runner.session.ID != id || runner.state != StateBusy ||
+		directOnly && runner.session.service != nil {
 		return nil, ErrSessionNotFound
 	}
 	runner.session.touch()
@@ -322,9 +397,17 @@ func (runner *Runner) Session(id string) (*Session, error) {
 
 // Release ends the session: kills its jobs, shells and every process of its uid, wipes, frees the runner.
 func (runner *Runner) Release(id, reason string) error {
+	return runner.releaseWhen(id, reason, nil)
+}
+
+// releaseWhen releases the session with this id when condition (checked under the runner's lock, together with the
+// move to releasing; nil: always) holds. The lock makes it exclusive with PATCH (adjustSandbox) and new calls, so a
+// deadline extended a moment before is seen. Answers ErrSessionNotFound when the session is not there (or the
+// condition does not hold).
+func (runner *Runner) releaseWhen(id, reason string, condition func(session *Session) bool) error {
 	runner.mutex.Lock()
 	session := runner.session
-	if session == nil || session.ID != id || runner.state != StateBusy {
+	if session == nil || session.ID != id || runner.state != StateBusy || condition != nil && !condition(session) {
 		runner.mutex.Unlock()
 		return ErrSessionNotFound
 	}
@@ -333,6 +416,7 @@ func (runner *Runner) Release(id, reason string) error {
 
 	started := time.Now()
 	session.closeAll()
+	session.dropExecs()
 	driveErr := session.closeDrive()
 	if runner.memory.directory != "" {
 		killCgroup(runner.memory.directory)
@@ -345,6 +429,13 @@ func (runner *Runner) Release(id, reason string) error {
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
 	runner.session = nil
+	if session.service != nil {
+		runner.gone = append(runner.gone, session.ID)
+		if len(runner.gone) > goneMemory {
+			runner.gone = runner.gone[len(runner.gone)-goneMemory:]
+		}
+	}
+	runner.metrics.released(reason, time.Since(started), session)
 	if err := errors.Join(driveErr, killErr, wipeErr); err != nil {
 		runner.state = StateBroken
 		runner.logger.Error("session release failed", "session", session.ID, "uid", session.UID,
@@ -358,20 +449,44 @@ func (runner *Runner) Release(id, reason string) error {
 	return nil
 }
 
-// ReapIdle releases the session when it had no call for SessionIdle and nothing runs.
+// ReapIdle releases the session when it had no call for SessionIdle and nothing runs. A bound sandbox has its own
+// idle timeout, and its hard deadline releases it even while something runs.
 func (runner *Runner) ReapIdle() {
 	runner.mutex.Lock()
 	session := runner.session
 	busy := runner.state == StateBusy
 	runner.mutex.Unlock()
-	if session == nil || !busy || session.inflight.Load() > 0 || session.activeExecs.Load() > 0 || session.hasRunningJobs() {
+	if session == nil || !busy {
 		return
 	}
-	if time.Since(time.Unix(0, session.lastActivity.Load())) < runner.config.SessionIdle {
+	// every condition is checked again under the runner's lock at the release: a PATCH that extended the deadline, or
+	// a call that arrived, after the first look keeps the session
+	expired := func(candidate *Session) bool {
+		return candidate == session && !time.Now().Before(candidate.service.lifetime().deadline)
+	}
+	if session.service != nil && expired(session) {
+		reapBeforeRelease()
+		runner.releaseWhen(session.ID, "deadline", expired)
 		return
 	}
-	runner.Release(session.ID, "idle")
+	if session.hasRunningJobs() {
+		return
+	}
+	idleOver := func(candidate *Session) bool {
+		idle := candidate.config.SessionIdle
+		if candidate.service != nil {
+			idle = candidate.service.lifetime().idle
+		}
+		return candidate == session && candidate.inflight.Load() == 0 && candidate.activeExecs.Load() == 0 &&
+			time.Since(time.Unix(0, candidate.lastActivity.Load())) >= idle
+	}
+	if idleOver(session) {
+		runner.releaseWhen(session.ID, "idle", idleOver)
+	}
 }
+
+// reapBeforeRelease runs between the reaper's first look and its release (tests put a PATCH there).
+var reapBeforeRelease = func() {}
 
 // Session is the binding of the runner to one workspace key.
 type Session struct {
@@ -381,6 +496,11 @@ type Session struct {
 	runner       *Runner
 	env          []string
 	created      time.Time
+	// config: the effective configuration of this session (the pod's, or with the limits of its bind); never changed
+	config Config
+	// transfer: the transfer client of this session (direct: the static one; sandbox: its bind's, replaced by PATCH,
+	// or nil). Read and replaced under the runner's mutex (currentTransfer, adjustSandbox).
+	transfer *transferClient
 
 	mutex        sync.Mutex
 	shells       map[string]*Shell
@@ -427,6 +547,8 @@ type Session struct {
 	memoryPeak atomic.Int64
 	// history: the last commands and session events with the secret mask of the claim's env (admin.go)
 	history *sessionHistory
+	// service: the sandbox this session is in service mode (nil for a direct session); its id is the session id
+	service *serviceBinding
 }
 
 // QuotaReport is the answer part of a quota excess: usage below the quota directories, the limit, the largest files.
@@ -460,7 +582,7 @@ func (session *Session) MeasureUsage(target string) (Usage, error) {
 	if target == "" {
 		target = "-"
 	}
-	arguments := append([]string{"usage", target}, session.runner.config.QuotaDirs...)
+	arguments := append([]string{"usage", target}, session.config.QuotaDirs...)
 	output, code, err := session.helper(nil, arguments...)
 	if err != nil || code != 0 {
 		return Usage{}, fmt.Errorf("usage helper failed (exit %d)", code)
@@ -474,7 +596,7 @@ func (session *Session) MeasureUsage(target string) (Usage, error) {
 
 // workspaceFree answers the free space of the workspace mount (huge when statfs fails: then only the quota counts).
 func (session *Session) workspaceFree() int64 {
-	_, free, _, err := statfsBytes(session.runner.config.Workspace)
+	_, free, _, err := statfsBytes(session.config.Workspace)
 	if err != nil {
 		return 1 << 62
 	}
@@ -484,7 +606,7 @@ func (session *Session) workspaceFree() int64 {
 // statfsUsage is the fast measure: what the quota mounts hold above their state at claim.
 func (session *Session) statfsUsage() int64 {
 	var total int64
-	for index, directory := range session.runner.config.QuotaDirs {
+	for index, directory := range session.config.QuotaDirs {
 		if _, _, used, err := statfsBytes(directory); err == nil && index < len(session.statfsBaseline) {
 			total += max(used-session.statfsBaseline[index], 0)
 		}
@@ -496,7 +618,7 @@ func (session *Session) statfsUsage() int64 {
 // mounts once a walk takes longer than QuotaExactBudget) and the free space of the workspace mount. Past either limit
 // it ends every process of the session uid; the report then comes from one exact walk (the five largest files).
 func (session *Session) watchQuota() {
-	config := session.runner.config
+	config := session.config
 	ticker := time.NewTicker(config.QuotaInterval)
 	defer ticker.Stop()
 	statfsTicks := 0
@@ -619,7 +741,7 @@ const (
 )
 
 func (session *Session) newQuotaReport(reason string, usage Usage, free int64) *QuotaReport {
-	config := session.runner.config
+	config := session.config
 	return &QuotaReport{Reason: reason, TotalBytes: usage.TotalBytes,
 		LimitBytes: effectiveLimit(config.QuotaBytes, usage.TotalBytes, free, config.FreeReserve),
 		QuotaBytes: config.QuotaBytes, FreeBytes: free, ByDirectory: usage.ByDirectory, Largest: usage.Largest}
@@ -629,7 +751,7 @@ func (session *Session) newQuotaReport(reason string, usage Usage, free int64) *
 // ticks. Answers a report when the output reported ENOSPC, the usage is above the quota or the workspace mount is
 // (nearly) full; it kills nothing (the command has ended, the files stay for the agent to delete).
 func (session *Session) CheckQuotaAfter(noSpace bool) *QuotaReport {
-	config := session.runner.config
+	config := session.config
 	free := session.workspaceFree()
 	usage, err := session.MeasureUsage("")
 	if err != nil {
@@ -683,7 +805,7 @@ func (session *Session) Begin() func() {
 }
 
 func (session *Session) buildEnvironment(extra map[string]string) []string {
-	config := session.runner.config
+	config := session.config
 	values := map[string]string{}
 	for name, value := range config.DefaultEnv {
 		values[name] = value
@@ -724,7 +846,7 @@ func (session *Session) ResolveCwd(cwd string) (string, error) {
 	if filepath.IsAbs(cwd) {
 		return filepath.Clean(cwd), nil
 	}
-	return filepath.Join(session.runner.config.Workspace, cwd), nil
+	return filepath.Join(session.config.Workspace, cwd), nil
 }
 
 // shell answers the named shell, starting it (again) when needed.
@@ -740,11 +862,11 @@ func (session *Session) shell(name string) (*Shell, bool, error) {
 	if existing != nil && !existing.IsDead() {
 		return existing, false, nil
 	}
-	cwd := session.runner.config.Workspace
+	cwd := session.config.Workspace
 	restarted := existing != nil
 	if existing != nil {
 		cwd = existing.Cwd()
-	} else if len(session.shells) >= session.runner.config.MaxShells {
+	} else if len(session.shells) >= session.config.MaxShells {
 		return nil, false, fmt.Errorf("too many shells")
 	}
 	shell, err := StartShell(session, name, cwd)
@@ -776,8 +898,8 @@ type ExecResult struct {
 
 func (session *Session) spillOpener(relativePath string) SpillOpener {
 	return func() (io.WriteCloser, error) {
-		command := session.runner.helperCommand(session.UID, session.env, "spill", session.runner.config.Workspace,
-			relativePath, strconv.FormatUint(session.runner.config.MaxFileBytes, 10))
+		command := session.runner.helperCommand(session.UID, session.env, "spill", session.config.Workspace,
+			relativePath, strconv.FormatUint(session.config.MaxFileBytes, 10))
 		stdin, err := command.StdinPipe()
 		if err != nil {
 			return nil, err
@@ -803,7 +925,7 @@ func (writer *helperWriter) Close() error {
 }
 
 func (session *Session) newRecorder(relativeSpillPath string) *Recorder {
-	config := session.runner.config
+	config := session.config
 	return NewRecorder(config.HeadChars, config.TailChars, config.SpillMemBytes,
 		filepath.Join(config.Workspace, relativeSpillPath), session.spillOpener(relativeSpillPath))
 }
@@ -853,6 +975,8 @@ func (session *Session) runExec(run *execRun, restarted bool, commandText, cwd, 
 	memoryGen := session.memoryGen.Load()
 	seq := run.seq
 	recorder := session.newRecorder(fmt.Sprintf("%s/out-%d.log", RunnerDir, seq))
+	run.attachRecorder(recorder)
+	defer func() { session.runner.metrics.execEnded(time.Since(run.started)) }()
 	session.history.attach(run.history, recorder)
 	outcome, err := run.shell.executeLocked(commandText, cwd, run.timer, recorder.Stdout(), recorder.Stderr())
 	// a quota or memory kill that ended this command answers only once it is complete
@@ -917,7 +1041,7 @@ func (session *Session) shellEnvironment(shellName string) ([]string, string) {
 	shell := session.shells[shellName]
 	session.mutex.Unlock()
 	if shell == nil || shell.IsDead() {
-		cwd := session.runner.config.Workspace
+		cwd := session.config.Workspace
 		if shell != nil {
 			cwd = shell.Cwd()
 		}
@@ -935,7 +1059,7 @@ func (session *Session) shellEnvironment(shellName string) ([]string, string) {
 		}
 	}
 	// PATH and HOME stay the runner's
-	environment = append(environment, "PATH="+session.runner.config.Path, "HOME="+session.runner.config.Home)
+	environment = append(environment, "PATH="+session.config.Path, "HOME="+session.config.Home)
 	return environment, outcome.cwd
 }
 
@@ -982,7 +1106,7 @@ func (session *Session) closeAll() {
 
 // Manifest answers every file of the workspace (as JSON from the helper, relayed unchanged).
 func (session *Session) Manifest() (json.RawMessage, int, error) {
-	arguments := []string{"manifest", session.runner.config.Workspace}
+	arguments := []string{"manifest", session.config.Workspace}
 	if session.drive != nil {
 		arguments = append(arguments, "drive")
 	}
@@ -1000,7 +1124,7 @@ func (session *Session) Manifest() (json.RawMessage, int, error) {
 	}
 	// totalBytes: the sum of the listed files; usedBytes: the quota's measure (disk usage below the quota
 	// directories, /tmp included); limitBytes: the quota
-	config := session.runner.config
+	config := session.config
 	free := session.workspaceFree()
 	manifest["usedBytes"] = usage.TotalBytes
 	manifest["limitBytes"] = effectiveLimit(config.QuotaBytes, usage.TotalBytes, free, config.FreeReserve)
@@ -1008,4 +1132,249 @@ func (session *Session) Manifest() (json.RawMessage, int, error) {
 	manifest["freeBytes"] = free
 	encoded, err := json.Marshal(manifest)
 	return json.RawMessage(encoded), 0, err
+}
+
+// serviceBinding is what a bind wrote into the runner: the sandbox, its tenant, generation and lifetimes. The
+// lifetimes and the generation move through PATCH; the transfer token of the bind lives only in the runner's transfer
+// client (memory, never a session's env).
+type serviceBinding struct {
+	SandboxID string
+	Tenant    string
+	Limits    SandboxLimits
+	created   time.Time
+
+	mutex sync.Mutex
+	// restore: RestoreNone until restore begins, RestoreRunning while it writes, RestoreDone after its successful
+	// end; exec start and the drive routes need RestoreDone (409 NOT_RESTORED)
+	restore    string
+	generation int64
+	idle       time.Duration
+	deadline   time.Time
+	metadata   map[string]string
+}
+
+// Restore states of a bound sandbox (field restoreState of the internal status).
+const (
+	RestoreNone    = "none"
+	RestoreRunning = "running"
+	RestoreDone    = "done"
+)
+
+// restoreState answers none, running or done.
+func (binding *serviceBinding) restoreState() string {
+	binding.mutex.Lock()
+	defer binding.mutex.Unlock()
+	if binding.restore == "" {
+		return RestoreNone
+	}
+	return binding.restore
+}
+
+// beginRestore moves none → running; false when a restore runs or ran.
+func (binding *serviceBinding) beginRestore() bool {
+	binding.mutex.Lock()
+	defer binding.mutex.Unlock()
+	if binding.restore != "" && binding.restore != RestoreNone {
+		return false
+	}
+	binding.restore = RestoreRunning
+	return true
+}
+
+// finishRestore moves running → done (a failed restore releases the sandbox instead).
+func (binding *serviceBinding) finishRestore() {
+	binding.mutex.Lock()
+	defer binding.mutex.Unlock()
+	binding.restore = RestoreDone
+}
+
+// restoredOrRefuse answers true when restore is done; else it answers 409 NOT_RESTORED (a nil binding, a direct
+// session, has nothing to restore).
+func (binding *serviceBinding) restoredOrRefuse(writer http.ResponseWriter) bool {
+	if binding == nil {
+		return true
+	}
+	if state := binding.restoreState(); state != RestoreDone {
+		writeError(writer, http.StatusConflict, "NOT_RESTORED", "the sandbox is not restored yet (restoreState "+state+"); restore first")
+		return false
+	}
+	return true
+}
+
+// bindingLifetime is a consistent snapshot of the moving parts of a binding.
+type bindingLifetime struct {
+	generation int64
+	idle       time.Duration
+	deadline   time.Time
+	metadata   map[string]string
+}
+
+func (binding *serviceBinding) lifetime() bindingLifetime {
+	binding.mutex.Lock()
+	defer binding.mutex.Unlock()
+	return bindingLifetime{generation: binding.generation, idle: binding.idle, deadline: binding.deadline, metadata: binding.metadata}
+}
+
+// bindingChange is a PATCH: zero values change nothing.
+type bindingChange struct {
+	idle       time.Duration
+	extend     time.Duration
+	deadline   time.Time
+	generation *int64
+	metadata   map[string]string
+}
+
+// adjust applies a PATCH: a new idle timeout, a later deadline (extended, or set; never past created + ceiling), a
+// higher generation (a lower one changes nothing), new metadata.
+func (binding *serviceBinding) adjust(change bindingChange, ceiling time.Duration) bindingLifetime {
+	binding.mutex.Lock()
+	defer binding.mutex.Unlock()
+	if change.idle > 0 {
+		binding.idle = change.idle
+	}
+	if change.extend > 0 {
+		binding.deadline = binding.deadline.Add(change.extend)
+	}
+	if !change.deadline.IsZero() {
+		binding.deadline = change.deadline
+	}
+	if latest := binding.created.Add(ceiling); binding.deadline.After(latest) {
+		binding.deadline = latest
+	}
+	if change.generation != nil && *change.generation > binding.generation {
+		binding.generation = *change.generation
+	}
+	if change.metadata != nil {
+		binding.metadata = change.metadata
+	}
+	return bindingLifetime{generation: binding.generation, idle: binding.idle, deadline: binding.deadline, metadata: binding.metadata}
+}
+
+// boundSandbox answers the session of the bound sandbox id, or the refusal: 410 when the id was released lately,
+// 404 when the runner never held it (or holds another).
+func (runner *Runner) boundSandbox(id string) (*Session, *authError) {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	session := runner.session
+	if session != nil && session.service != nil && session.ID == id {
+		if runner.state == StateBusy {
+			return session, nil
+		}
+		return nil, errSandboxGone
+	}
+	for _, released := range runner.gone {
+		if released == id {
+			return nil, errSandboxGone
+		}
+	}
+	return nil, errSandboxNone
+}
+
+// authorizeSandbox checks a data-plane token against the bound sandbox: path id and `sub`, tenant, generation, scope.
+func (runner *Runner) authorizeSandbox(claims *TokenClaims, pathID string, scopes []string) *authError {
+	if claims.Subject != pathID {
+		return errSandboxNone
+	}
+	session, refusal := runner.boundSandbox(pathID)
+	if refusal != nil {
+		return refusal
+	}
+	if claims.Tenant != session.service.Tenant {
+		return errSandboxNone
+	}
+	if claims.Generation < session.service.lifetime().generation {
+		return errTokenRevoked
+	}
+	if !claims.hasScope(scopes) {
+		return errForbidden
+	}
+	return nil
+}
+
+// startDrain: SIGTERM in service mode. No bind from now on; answers carry Sandbox-Draining.
+func (runner *Runner) startDrain(deadline time.Time) {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	runner.draining, runner.drainDeadline = true, deadline
+}
+
+// drainingUntil answers the drain deadline (zero when not draining).
+func (runner *Runner) drainingUntil() time.Time {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	if !runner.draining {
+		return time.Time{}
+	}
+	return runner.drainDeadline
+}
+
+// boundSession answers the session the runner holds now (nil when idle).
+func (runner *Runner) boundSession() *Session {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	return runner.session
+}
+
+// Drain (after SIGTERM in service mode): refuse every bind, report draining, wait until the bound session is
+// released or grace is over, then release it.
+func (runner *Runner) Drain(grace time.Duration) {
+	deadline := time.Now().Add(grace)
+	runner.startDrain(deadline)
+	runner.logger.Info("draining", "graceSeconds", int(grace.Seconds()), "state", runner.State())
+	for runner.boundSession() != nil && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if session := runner.boundSession(); session != nil {
+		runner.Release(session.ID, "drain")
+	}
+	runner.logger.Info("drained", "state", runner.State())
+}
+
+var (
+	// errTransferRefused: a PATCH transfer without a token, or without an address when the sandbox has none (400)
+	errTransferRefused = errors.New("transfer refused")
+	// errStaleGeneration: a PATCH with a transfer and a generation below the sandbox's (409): it is older than a
+	// revocation and must not put its token in place
+	errStaleGeneration = errors.New("stale generation")
+)
+
+// adjustSandbox applies a PATCH to exactly this session: under the runner's lock it checks that the session is still
+// the bound one (not released, not replaced by a new bind, also of the same id), then changes lifetime, generation,
+// metadata and the transfer client together. The reaper's deadline release takes the same lock (releaseWhen), so a
+// deadline extended here is seen there. transfer nil keeps the client; an empty address keeps the sandbox's.
+func (runner *Runner) adjustSandbox(session *Session, change bindingChange, transfer *bindTransfer, ceiling time.Duration) (bindingLifetime, error) {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	if runner.session != session || runner.state != StateBusy || session.service == nil {
+		return bindingLifetime{}, ErrSessionNotFound
+	}
+	var client *transferClient
+	if transfer != nil {
+		if change.generation != nil && *change.generation < session.service.lifetime().generation {
+			return bindingLifetime{}, errStaleGeneration
+		}
+		address := transfer.address()
+		if address == "" && session.transfer != nil {
+			address = session.transfer.proxy.String()
+		}
+		var err error
+		client, err = newTransferClient(Config{TransferProxyURL: address, TransferProxyToken: transfer.Token})
+		if err != nil || client == nil || transfer.Token == "" {
+			return bindingLifetime{}, errTransferRefused
+		}
+	}
+	lifetime := session.service.adjust(change, ceiling)
+	if client != nil {
+		session.transfer = client
+	}
+	return lifetime, nil
+}
+
+// currentTransfer answers the session's transfer client under the runner's lock: PATCH replaces it while drive
+// transfers of the session may start. A transfer keeps the client it started with (a client is never changed after
+// it was made), so a new token takes effect from the next transfer on.
+func (session *Session) currentTransfer() *transferClient {
+	session.runner.mutex.Lock()
+	defer session.runner.mutex.Unlock()
+	return session.transfer
 }

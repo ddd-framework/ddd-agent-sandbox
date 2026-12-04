@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs, configures and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, contract in /healthz, images base and -full), store ports SandboxWorkspaceStore and SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.11 (workspace = the agent space's drive working copy, operator call context, X-Drive-Token, mounted spaces, drive get / pin, pull mark, migrate-to-drive, library seed), file changes of a shell call (AI.fileChanges), session rules, image.yaml and build-image, seed, render-deploy, admin SandboxesControllerTrait, beside ddd-agents agent.sandbox.shell (right useSandbox), Agent.Sandbox skills, turn-end flush. Use when adding the sandbox, check-runner fails, choosing the runner image tag or rollout order, restores answer 403, a save names failed paths (FOLDER_TRASHED, UPLOAD_COMPLETED), migrate-to-drive fails, sessions are busy, a workspace change is lost, drive pin is refused, no file under drivespaces/, network or pools, building the image, or a drive change never reaches the sandbox."
+description: "Installs, configures, extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, /healthz contract, images base and -full), the sandbox service (broker, RUNNER_API_MODE, transports direct / service, SandboxRunnerHandle, compose test), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.11 (working copy, X-Drive-Token, mounts, drive get / pin, pull mark, migrate-to-drive, seed), file changes (AI.fileChanges), session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell (right useSandbox), Agent.Sandbox skills. Use when adding the sandbox, deploying or testing the sandbox service or broker, moving code to SandboxRunnerHandle, check-runner fails, choosing the runner image tag or rollout order, restores answer 403 or NOT_RESTORED, a save names failed paths, migrate-to-drive fails, sessions are busy, a workspace change is lost, drive pin is refused, network, pools, image builds, or a drive change never reaches the sandbox."
 metadata:
   author: mgamadeus
   version: "0.6.1"
@@ -16,7 +16,10 @@ metadata:
 | Piece | Class / file |
 |---|---|
 | Runner contract | `runner/README.md`; `SandboxRunnerContract` (`CONTRACT_VERSION` = package version; same major, ≥ `MINIMUM_CONTRACT_VERSION`, while 0.x the same minor as `CONTRACT_VERSION`) |
-| HTTP client | `SandboxRunnerClientService` (`resolveRunnerAddresses($pool)`, `readHealth()`, sessions, exec, jobs, files, manifest, admin reads) |
+| HTTP client | `SandboxRunnerClientService` (`getTransportName()`, `getTransport()`, `useTransport()`; direct: `resolveRunnerAddresses($pool)`, `claimSession()`, `readHealth()`; service: `createSandbox()`; per session by `SandboxRunnerHandle`: exec, continue, jobs, files, manifest, drive, release, admin reads; breaking in 0.7: these took `(runnerAddress, sessionId)`, `continueExec()` takes the exec reference (`seq` direct, `execId` service), `SandboxSession` / `SandboxRunnerClaim` carry the handle (`getRunnerHandle()`, `setRunnerHandle()`), a session cached by 0.6 reads as a direct handle (`SandboxRunnerHandle::forDirectSession()`); callers of only `SandboxWorkspacesService` and the stores are unaffected) |
+| Transports | port `SandboxRunnerTransport`: `Transports\SandboxDirectRunnerTransportService` (pods, the direct runner API, unchanged since 0.6), `Transports\SandboxServiceRunnerTransportService` (service API v1: `X-API-Key` control plane, `url` + Bearer token data plane, `extraHeaders`, `waitSeconds`, exec start + events with cursor, `request` → `{status: DRIVE_REQUESTS, execId}`, token refresh, fresh-pod restore retries, a random `clientExecId` per start, start / `continue` / create repeated over the outage window (> 5 failures in a row AND ≥ 60 s); `created: false` or `ALREADY_RESTORED` → never released for an own failure (`SandboxRunnerClaim::$isSelfCreated` false), `restoreState` decides: `done` attach (`SandboxRunnerClaim::$isAttached`, `SandboxLiveWorkspaceStore::attachLiveSession()`), `running` wait 1 s / max 60 s, `none` restore here; an unclear restore reads `restoreState`, never releases); both extend `Transports\SandboxHttpTransportService` (the shared HTTP layer: time limits, error answers → `SandboxRunnerException`, no redirects, UNREACHABLE = never connected vs NO_ANSWER = may have run); `SandboxRunnerHandle` (transport, url, sandboxId, token, tokenExpiresAt, pool) kept with `SandboxSession`; `SandboxServiceSettings`, `SandboxServiceContract` (API `v1`) |
+| Sandbox service | runner `RUNNER_API_MODE` `direct` (default) / `service` (token-checked sandbox routes, internal routes on 8081) / `both` (`runner/README.md` "Service mode"); broker `broker/` (roles `api,edge` and `transfer`, image `ghcr.io/ddd-framework/ddd-agent-sandbox-broker:<version>`, pinned by digest; `broker/README.md`); Kustomize `deploy/k8s/broker/`, `deploy/k8s/service-mode/` |
+| Service test | `deploy/compose/up.sh` (broker, transfer, two runners `service` / `both`, fake drive, toolbox; throwaway keys), `runner/test/service-e2e.sh` (end-to-end and negative checks), `deploy/compose/down.sh`; test kit `deploy/compose/testkit` (`fakedrive`, `sbxtool`) |
 | Workspaces | `SandboxWorkspacesService`: `runShellCommand()`, `readBackgroundJob()`, `readWorkspaceFileBytes()`, `writeWorkspaceFileBytes()`, `buildStateNoteOnce()`, `releaseSession()`, `offloadAllSessions()`, `sweepWorkspaces()`, `expireWorkspaces()`, `createWorkspaceFromFiles()`, `deleteWorkspace()`, `seedPreloadContent()` |
 | Store | port `SandboxWorkspaceStore` (tag `ai.sandbox_workspace_store`, chosen by `AI.Sandbox.workspaces.store`); built in: `SandboxManifestWorkspaceStoreService` (`manifest`) |
 | Live store | port `SandboxLiveWorkspaceStore` (extends the store port): claim, record, save, CLI pause, release commit, turn-end commit, pull, state note, reset of the keys it serves live (`isLiveWorkspace()`); call context `SandboxWorkspacesService::setCallContext()` (`SandboxCallContext`) |
@@ -35,6 +38,17 @@ metadata:
 | Installation check | beside ddd-agents ≥ 0.5.0: `Services\Installation\SandboxFeatureTableConditionProviderService` — `SandboxActionLogEntries` is required by `app:agent:check-installation` only while the sandbox is on |
 
 ## Rules
+
+- Transport: `AI.Sandbox.runner.transport` (`AGENT_SANDBOX_RUNNER_TRANSPORT`) = `direct` (default) or `service`
+  (`service.url` / `AGENT_SANDBOX_SERVICE_URL`, `service.apiKey` / `…_API_KEY`, `pool`, `extraHeaders` (JSON in env),
+  `waitSeconds` (8 behind a 10-s gateway), `tokenTtlSeconds`). A session keeps the transport of its claim until it
+  ends; switching back is the rollback. `TOKEN_EXPIRED` and `TOKEN_INVALID` refresh the token once (a second refusal
+  is thrown); `429 RATE_LIMITED` is waited for (at most 60 s per call). "Not sent" is only the own connection that
+  never opened and the edge's `503 UNAVAILABLE`; `502 UPSTREAM_UNCLEAR` and a gateway's 502/503/504 may have run.
+  Redirects are never followed.
+- Service mode 0.7: exactly one broker replica (`Recreate`); `render-deploy` needs `brokerDigest` and
+  `transferClusterIP` and prints the order broker → runner overlay → drive ingress example (README "Service mode").
+  An upgrade rolls out runner → broker → PHP.
 
 - Workspace keys are plain (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`); `system.` is reserved (`system.preload`).
 - The cache group (`AI.Sandbox.runner.cacheGroup`) must be shared by every process (sessions, unsaved marks, locks):
@@ -73,7 +87,7 @@ metadata:
 | `app:agent-sandbox:sessions` | list; `--sweep` (every minute), `--expire [--dryRun]` (daily), `--offload` (before a rollout), `--release=<key>`, `--release-idle`, `--flush=<key>`, `--bench=N` |
 | `app:agent-sandbox:seed [--dryRun]` | preload folder → store, with the drive store also → library space (every deploy) |
 | `app:agent-sandbox:migrate-to-drive [--workspaceKey] [--dryRun]` | manifest-store workspaces of agent spaces → their own drives (idempotent; a failing workspace is reported as `failed: …` and the run goes on, exit 1) |
-| `app:agent-sandbox:render-deploy [--output] [--image] [--stdout]` | Kustomize overlay of the runner pool |
+| `app:agent-sandbox:render-deploy [--output] [--image] [--stdout]` | Kustomize overlay of the runner pool; with `deploy.service` (mode `both` / `service`) also the broker overlay and `drive-ingress-from-transfer.example.yaml`, and the apply order |
 | `app:agent-sandbox:build-image [--image] [--build] [--push] [--printTag]` | the project's runner image from image.yaml |
 
 ## Troubleshooting
@@ -81,7 +95,16 @@ metadata:
 | Symptom | Check |
 |---|---|
 | `no runner host is configured` | `AGENT_SANDBOX_RUNNER_HOST` / `AI.Sandbox.runner.host` |
-| `contract … does not serve this package` | deploy the runner image of the package version: while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves, e.g. runner 0.6.0 beside package 0.6.1; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
+| `the sandbox service is not configured` | transport `service` without `AGENT_SANDBOX_SERVICE_URL` / `AGENT_SANDBOX_SERVICE_API_KEY` |
+| `check-runner` (service): `API … does not serve this package` | the service or a pool's runner reports another major than `SandboxServiceContract::API_VERSION` |
+| a command answers `NO_ANSWER` "the sandbox ended while the command … ran" | the sandbox went away during the command (410 while following): not repeated; the next call creates and restores |
+| every call `UNAUTHENTICATED` / `TOKEN_INVALID` (service) | the API key is wrong, or `TOKEN_INVALID` stays after the one refresh (the sandbox's token generation was revoked): release the session |
+| `409 NOT_RESTORED` "the restore of the sandbox … did not end within 60 s" | another process restores the shared sandbox (`restoreState` `running`) and takes long, or it hangs: nothing is released; check the runner's restore (drive transfer) |
+| create answers `503 UNAVAILABLE` right after a broker start | the broker waits until it polled every runner once (at most 15 s); the client repeats with `Retry-After` |
+| a call ends `NO_ANSWER` after `502 UPSTREAM_UNCLEAR` | the call reached the runner and its outcome stayed open past the outage window: a start or `continue` is not repeated further (it may have run) |
+| restores or uploads refused by the drive after the move to the service | the drive's ingress NetworkPolicy must let the `sandbox-transfer` pods in (`drive-ingress-from-transfer.example.yaml`) |
+| `contract … does not serve this package` | deploy the runner image of the package version (0.7 refuses every 0.6.x runner and a 0.6.x package every 0.7 runner): while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves, e.g. runner 0.7.0 beside package 0.7.3, a dev runner `0.7.0-dev` beside 0.7.0; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
+| a host's own call of `SandboxRunnerClientService` fails with a TypeError after 0.7 | pass a `SandboxRunnerHandle` (from `SandboxSession::getRunnerHandle()`) instead of `(runnerAddress, sessionId)`; an own `SandboxLiveWorkspaceStore` adds `attachLiveSession()` |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
 | `The object store "sandbox-workspaces" … is not configured` | `OBJECT_STORAGE_SANDBOX_WORKSPACES_*` |
 | tools answer "sandbox is not enabled" | `AGENT_SANDBOX_ENABLED=true` |

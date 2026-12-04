@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace DDD\Domain\AI\Entities\Sandboxes;
 
 /**
- * A workspace bound to a runner pod: the session id, the pod's address (every call of the session goes there), the
- * pool it was claimed in, when it was claimed and last used, and per conversation its shell and cwd. Kept in the shared
- * cache by workspace key, so every worker and process that works on the workspace reuses it.
+ * A workspace bound to a runner: the session id, the runner's address (every call of the session goes there), the
+ * pool it was claimed in, the handle of the transport that serves it ({@see SandboxRunnerHandle}: `direct` pod address,
+ * or `service` sandbox URL and token), when it was claimed and last used, and per conversation its shell and cwd. Kept
+ * in the shared cache by workspace key, so every worker and process that works on the workspace reuses it.
  *
  * Shells: a runner session has at most 4. One (`files`) runs the file tools; the conversations of the workspace share
  * the other three, each conversation sticks to one and gets the next free one when its own is busy. The cwd of a
@@ -25,8 +26,10 @@ class SandboxSession
 
     public string $workspaceKey = '';
 
+    /** @var string direct: the runner's session id; service: the sandbox id */
     public string $sessionId = '';
 
+    /** @var string direct: `ip:port` of the pod; service: the sandbox's data-plane URL */
     public string $runnerAddress = '';
 
     /** @var string The runner pool the session was claimed in ({@see SandboxRunnerPool}) */
@@ -41,6 +44,9 @@ class SandboxSession
 
     /** @var string[] cwd after its last command, by conversation key */
     public array $cwdsByConversation = [];
+
+    /** @var SandboxRunnerHandle The transport handle; a cached value of 0.6 (without one) is a `direct` session */
+    protected SandboxRunnerHandle $runnerHandle;
 
     /**
      * @param array<string, mixed> $cachedValue the value kept in the cache
@@ -57,6 +63,12 @@ class SandboxSession
         $sandboxSession->lastUsedAt = (int)($cachedValue['lastUsedAt'] ?? 0);
         $sandboxSession->shellNamesByConversation = array_map('strval', (array)($cachedValue['shellNamesByConversation'] ?? []));
         $sandboxSession->cwdsByConversation = array_map('strval', (array)($cachedValue['cwdsByConversation'] ?? []));
+        if (is_array($cachedValue['runnerHandle'] ?? null)) {
+            $sandboxRunnerHandle = SandboxRunnerHandle::fromArray($cachedValue['runnerHandle']);
+            if ($sandboxRunnerHandle->sandboxId === $sandboxSession->sessionId) {
+                $sandboxSession->runnerHandle = $sandboxRunnerHandle;
+            }
+        }
         return $sandboxSession;
     }
 
@@ -74,7 +86,43 @@ class SandboxSession
             'lastUsedAt' => $this->lastUsedAt,
             'shellNamesByConversation' => $this->shellNamesByConversation,
             'cwdsByConversation' => $this->cwdsByConversation,
+            'runnerHandle' => $this->getRunnerHandle()->toArray(),
         ];
+    }
+
+    /**
+     * The handle every runner call of the session goes through. The same object for the life of this instance, so a
+     * token refreshed during a call is stored with the session's next store.
+     *
+     * @return SandboxRunnerHandle
+     */
+    public function getRunnerHandle(): SandboxRunnerHandle
+    {
+        if (!isset($this->runnerHandle) || $this->runnerHandle->sandboxId !== $this->sessionId) {
+            $this->runnerHandle = SandboxRunnerHandle::forDirectSession($this->runnerAddress, $this->sessionId, $this->poolName);
+        }
+        return $this->runnerHandle;
+    }
+
+    /**
+     * Binds the session to a claimed sandbox: handle, session id and address.
+     *
+     * @param SandboxRunnerHandle $sandboxRunnerHandle
+     * @return void
+     */
+    public function setRunnerHandle(SandboxRunnerHandle $sandboxRunnerHandle): void
+    {
+        $this->runnerHandle = $sandboxRunnerHandle;
+        $this->sessionId = $sandboxRunnerHandle->sandboxId;
+        $this->runnerAddress = $sandboxRunnerHandle->getAddress();
+    }
+
+    /**
+     * @return string direct or service
+     */
+    public function getTransportName(): string
+    {
+        return $this->getRunnerHandle()->transport;
     }
 
     /**

@@ -17,6 +17,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxKnownFileTexts;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxLiveClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxManifestFolderKnownCheck;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSweepResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceActivityRecord;
@@ -568,9 +569,9 @@ class SandboxWorkspacesService extends Service
     {
         $sandboxSession = $this->ensureSession($workspaceKey);
         try {
-            $jobAnswer = $this->getSandboxRunnerClientService()->readJob($sandboxSession->runnerAddress, $sandboxSession->sessionId, $jobId, $kill);
+            $jobAnswer = $this->getSandboxRunnerClientService()->readJob($sandboxSession->getRunnerHandle(), $jobId, $kill);
         } catch (SandboxRunnerException $sandboxRunnerException) {
-            if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::SESSION_NOT_FOUND) {
+            if ($sandboxRunnerException->hasSessionEnded()) {
                 // the job ended with its session; the next call claims a new one (an unreachable pod may still run it)
                 $this->forgetSession($workspaceKey);
             }
@@ -601,7 +602,7 @@ class SandboxWorkspacesService extends Service
         $execAnswer = $this->runOnSession($workspaceKey, $sandboxSession, function (SandboxSession $session) use ($sandboxRunnerClientService, $command, $timeoutSeconds): array {
             $runnerStartedAt = hrtime(true);
             try {
-                return $sandboxRunnerClientService->execute($session->runnerAddress, $session->sessionId, $command, SandboxSession::FILES_SHELL_NAME, '/workspace', $timeoutSeconds, false);
+                return $sandboxRunnerClientService->execute($session->getRunnerHandle(), $command, SandboxSession::FILES_SHELL_NAME, '/workspace', $timeoutSeconds, false);
             } finally {
                 $this->addCallTiming('runnerMs', $runnerStartedAt);
             }
@@ -635,7 +636,7 @@ class SandboxWorkspacesService extends Service
     {
         $startedAt = hrtime(true);
         try {
-            return $this->getSandboxRunnerClientService()->readFileBytes($sandboxSession->runnerAddress, $sandboxSession->sessionId, $relativePath);
+            return $this->getSandboxRunnerClientService()->readFileBytes($sandboxSession->getRunnerHandle(), $relativePath);
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::FILE_NOT_FOUND) {
                 return null;
@@ -666,7 +667,7 @@ class SandboxWorkspacesService extends Service
             $this->readTextBeforeWrite($session, $workspaceKey, $relativePath);
             $runnerStartedAt = hrtime(true);
             try {
-                return $sandboxRunnerClientService->writeFileBytes($session->runnerAddress, $session->sessionId, $relativePath, $bytes);
+                return $sandboxRunnerClientService->writeFileBytes($session->getRunnerHandle(), $relativePath, $bytes);
             } finally {
                 $this->addCallTiming('runnerMs', $runnerStartedAt);
             }
@@ -1042,7 +1043,7 @@ class SandboxWorkspacesService extends Service
                 $this->lastReleaseCommittedChangeCount = $this->runUnderSaveLock($workspaceKey, fn(): int => $sandboxLiveWorkspaceStore->commitBeforeRelease($sandboxSession));
             }
             $this->forgetUnsavedMarks($workspaceKey);
-            $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->runnerAddress, $sandboxSession->sessionId);
+            $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->getRunnerHandle());
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if (!$sandboxRunnerException->isSessionGone()) {
                 throw $sandboxRunnerException;
@@ -1239,7 +1240,7 @@ class SandboxWorkspacesService extends Service
             return;
         }
         try {
-            $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->runnerAddress, $sandboxSession->sessionId);
+            $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->getRunnerHandle());
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if (!$sandboxRunnerException->isSessionGone()) {
                 throw $sandboxRunnerException;
@@ -1357,7 +1358,7 @@ class SandboxWorkspacesService extends Service
             return $sandboxWorkspaceSyncResult;
         }
         $phaseStartedAt = hrtime(true);
-        $runnerManifest = $this->getSandboxRunnerClientService()->readManifest($sandboxSession->runnerAddress, $sandboxSession->sessionId);
+        $runnerManifest = $this->getSandboxRunnerClientService()->readManifest($sandboxSession->getRunnerHandle());
         $this->addCallTiming('manifestMs', $phaseStartedAt);
         $phaseStartedAt = hrtime(true);
         $seenManifest = $this->findCurrentManifest($workspaceKey);
@@ -1519,7 +1520,7 @@ class SandboxWorkspacesService extends Service
         try {
             $sandboxWorkspaceStore = $this->getWorkspaceStore();
             $phaseStartedAt = hrtime(true);
-            $runnerManifest = $this->getSandboxRunnerClientService()->readManifest($sandboxSession->runnerAddress, $sandboxSession->sessionId);
+            $runnerManifest = $this->getSandboxRunnerClientService()->readManifest($sandboxSession->getRunnerHandle());
             $this->addCallTiming('manifestMs', $phaseStartedAt);
             $phaseStartedAt = hrtime(true);
             $savedManifest = $this->findSavedManifest($workspaceKey);
@@ -1605,7 +1606,7 @@ class SandboxWorkspacesService extends Service
             }
             if ($storeFromSession !== null && !$baseManifest->holdsContent($sha256) && !isset($storedHashes[$sha256])) {
                 $phaseStartedAt = hrtime(true);
-                $bytes = $this->getSandboxRunnerClientService()->readFileBytes($storeFromSession->runnerAddress, $storeFromSession->sessionId, $path);
+                $bytes = $this->getSandboxRunnerClientService()->readFileBytes($storeFromSession->getRunnerHandle(), $path);
                 $this->addCallTiming('uploadReadMs', $phaseStartedAt);
                 $sha256 = hash('sha256', $bytes);
                 $size = strlen($bytes);
@@ -1748,8 +1749,7 @@ class SandboxWorkspacesService extends Service
                     $sandboxCallChangeBudget,
                     $sha256Before === null ? null : static fn(): string => $sandboxWorkspaceStore->readBlob($sandboxSession->workspaceKey, $sha256Before),
                     static fn(SandboxCallChangeBudget $budget): string => $sandboxRunnerClientService->readFileBytesWithin(
-                        $sandboxSession->runnerAddress,
-                        $sandboxSession->sessionId,
+                        $sandboxSession->getRunnerHandle(),
                         $sandboxDriveChange->path,
                         $budget->getRemainingSeconds()
                     ),
@@ -1847,7 +1847,7 @@ class SandboxWorkspacesService extends Service
         foreach ($sandboxSession->getShellNamesToTryFor($conversationKey) as $shellName) {
             $startedAt = hrtime(true);
             try {
-                $execAnswer = $sandboxRunnerClientService->execute($sandboxSession->runnerAddress, $sandboxSession->sessionId, $command, $shellName, $cwd, $timeoutSeconds, $background);
+                $execAnswer = $sandboxRunnerClientService->execute($sandboxSession->getRunnerHandle(), $command, $shellName, $cwd, $timeoutSeconds, $background);
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::SHELL_BUSY) {
                     continue;
@@ -1918,8 +1918,7 @@ class SandboxWorkspacesService extends Service
         $removedPaths = $sandboxFreedScratch->removedPaths;
         $sandboxSession = $this->ensureSession($workspaceKey);
         $this->runOnSession($workspaceKey, $sandboxSession, fn(SandboxSession $session): array => $this->getSandboxRunnerClientService()->execute(
-            $session->runnerAddress,
-            $session->sessionId,
+            $session->getRunnerHandle(),
             'rm -f -- ' . implode(' ', array_map('escapeshellarg', $removedPaths)),
             SandboxSession::FILES_SHELL_NAME,
             '/workspace',
@@ -2073,8 +2072,7 @@ class SandboxWorkspacesService extends Service
         $workDirectory = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);
         $startedAt = hrtime(true);
         $this->getSandboxRunnerClientService()->execute(
-            $sandboxSession->runnerAddress,
-            $sandboxSession->sessionId,
+            $sandboxSession->getRunnerHandle(),
             'mkdir -p ' . escapeshellarg($workDirectory),
             SandboxSession::FILES_SHELL_NAME,
             '/workspace',
@@ -2182,6 +2180,8 @@ class SandboxWorkspacesService extends Service
 
     /**
      * Whether the session's runner address is no longer among the pods of its pool (the pod was deleted or replaced).
+     * Over the service there is no pod list: the service answers SANDBOX_GONE itself, so an unreachable service is
+     * retried once like a pod that is still listed.
      *
      * @param SandboxSession $sandboxSession
      * @return bool
@@ -2189,6 +2189,9 @@ class SandboxWorkspacesService extends Service
      */
     protected function isRunnerPodGone(SandboxSession $sandboxSession): bool
     {
+        if ($sandboxSession->getRunnerHandle()->isService()) {
+            return false;
+        }
         return !in_array($sandboxSession->runnerAddress, $this->getSandboxRunnerClientService()->resolveRunnerAddresses($sandboxSession->poolName), true);
     }
 
@@ -2296,32 +2299,43 @@ class SandboxWorkspacesService extends Service
         }
         $sandboxSession = new SandboxSession();
         $sandboxSession->workspaceKey = $workspaceKey;
-        $sandboxSession->sessionId = $sandboxRunnerClaim->sessionId;
-        $sandboxSession->runnerAddress = $sandboxRunnerClaim->runnerAddress;
         $sandboxSession->poolName = $sandboxSessionRules->poolName;
+        $sandboxSession->setRunnerHandle($sandboxRunnerClaim->getRunnerHandle());
         $sandboxSession->claimedAt = time();
         $sandboxSession->lastUsedAt = time();
         $this->addCallTiming('claimRunnerMs', $phaseStartedAt);
-        $phaseStartedAt = hrtime(true);
-        foreach ($filesToPut as $manifestFile) {
-            $this->getSandboxRunnerClientService()->writeFileBytes(
-                $sandboxSession->runnerAddress,
-                $sandboxSession->sessionId,
-                $manifestFile->path,
-                $this->getWorkspaceStore()->readBlob($workspaceKey, $manifestFile->sha256),
-                $manifestFile->mode,
-                $manifestFile->mtime
-            );
+        if ($sandboxRunnerClaim->isAttached) {
+            // service: the workspace's sandbox lives already (another process or conversation works in it); it holds
+            // the workspace, nothing is restored, as when a process finds the session of the key in the cache
+            $this->storeSession($sandboxSession);
+            $this->addCallTiming('claimMs', $startedAt);
+            return $sandboxSession;
         }
-        foreach ($preloadFilesToPut as $manifestFile) {
-            $this->getSandboxRunnerClientService()->writeFileBytes(
-                $sandboxSession->runnerAddress,
-                $sandboxSession->sessionId,
-                static::PRELOAD_DIRECTORY . '/' . $manifestFile->path,
-                $this->getWorkspaceStore()->readBlob(static::PRELOAD_WORKSPACE_KEY, $manifestFile->sha256),
-                static::buildPreloadFileMode($manifestFile),
-                $manifestFile->mtime
-            );
+        $phaseStartedAt = hrtime(true);
+        try {
+            foreach ($filesToPut as $manifestFile) {
+                $this->getSandboxRunnerClientService()->writeFileBytes(
+                    $sandboxSession->getRunnerHandle(),
+                    $manifestFile->path,
+                    $this->getWorkspaceStore()->readBlob($workspaceKey, $manifestFile->sha256),
+                    $manifestFile->mode,
+                    $manifestFile->mtime
+                );
+            }
+            foreach ($preloadFilesToPut as $manifestFile) {
+                $this->getSandboxRunnerClientService()->writeFileBytes(
+                    $sandboxSession->getRunnerHandle(),
+                    static::PRELOAD_DIRECTORY . '/' . $manifestFile->path,
+                    $this->getWorkspaceStore()->readBlob(static::PRELOAD_WORKSPACE_KEY, $manifestFile->sha256),
+                    static::buildPreloadFileMode($manifestFile),
+                    $manifestFile->mtime
+                );
+            }
+        } catch (Throwable $throwable) {
+            // a session without its large files is never kept: one this claim created goes back (the next call
+            // restores it whole); one of another process (service, created: false) is never released for this
+            $this->releaseFailedClaim($sandboxRunnerClaim, $sandboxSession, $throwable);
+            throw $throwable;
         }
         $this->addCallTiming('claimRestorePutMs', $phaseStartedAt);
         $this->storeSession($sandboxSession);
@@ -2367,21 +2381,24 @@ class SandboxWorkspacesService extends Service
         $this->addCallTiming('claimRunnerMs', $phaseStartedAt);
         $sandboxSession = new SandboxSession();
         $sandboxSession->workspaceKey = $workspaceKey;
-        $sandboxSession->sessionId = $sandboxRunnerClaim->sessionId;
-        $sandboxSession->runnerAddress = $sandboxRunnerClaim->runnerAddress;
         $sandboxSession->poolName = $poolName;
+        $sandboxSession->setRunnerHandle($sandboxRunnerClaim->getRunnerHandle());
         $sandboxSession->claimedAt = time();
         $sandboxSession->lastUsedAt = time();
         $phaseStartedAt = hrtime(true);
+        if ($sandboxRunnerClaim->isAttached) {
+            // service: the workspace's sandbox lives already; it is never released here (another process works in it)
+            $sandboxLiveWorkspaceStore->attachLiveSession($sandboxSession, $sandboxLiveClaim);
+            $this->storeSession($sandboxSession);
+            $this->addCallTiming('claimMs', $startedAt);
+            return $sandboxSession;
+        }
         try {
             $sandboxLiveWorkspaceStore->finishLiveClaim($sandboxSession, $sandboxRunnerClaim->claimAnswer, $sandboxLiveClaim);
         } catch (Throwable $throwable) {
-            // a claim the store could not finish is not kept: the runner slot goes back, the next call claims anew
-            try {
-                $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->runnerAddress, $sandboxSession->sessionId);
-            } catch (Throwable) {
-                // the runner releases an unused session itself
-            }
+            // a claim the store could not finish is not kept: a runner slot this claim created goes back, the next call
+            // claims anew; a sandbox of another process (service, created: false) is never released for this
+            $this->releaseFailedClaim($sandboxRunnerClaim, $sandboxSession, $throwable);
             throw $throwable;
         }
         $this->addCallTiming('claimLiveFinishMs', $phaseStartedAt);
@@ -2404,6 +2421,30 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
+     * After a claim failed past the runner's restore (uploads of the large files, the live store's finish): releases
+     * the session when this claim created it ({@see SandboxRunnerClaim::$isSelfCreated}); a sandbox of `created: false`
+     * stays (another process may work in it). A failing release is logged; the claim's own failure is what the caller
+     * throws, and the runner or service releases an unused session at its idle timeout.
+     *
+     * @param SandboxRunnerClaim $sandboxRunnerClaim
+     * @param SandboxSession $sandboxSession
+     * @param Throwable $claimFailure
+     * @return void
+     */
+    protected function releaseFailedClaim(SandboxRunnerClaim $sandboxRunnerClaim, SandboxSession $sandboxSession, Throwable $claimFailure): void
+    {
+        if (!$sandboxRunnerClaim->isSelfCreated) {
+            $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.claim workspace=%s: the claim of the live sandbox %s failed (%s); it is not released (created by another process)', $sandboxSession->workspaceKey, $sandboxSession->sessionId, $claimFailure->getMessage()));
+            return;
+        }
+        try {
+            $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->getRunnerHandle());
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.claim workspace=%s: the release of the failed claim %s failed too (%s); the runner releases it when idle', $sandboxSession->workspaceKey, $sandboxSession->sessionId, $sandboxRunnerException->getMessage()));
+        }
+    }
+
+    /**
      * Runs the preloaded start script once at the start of a session (in the files shell, cwd /workspace). A failure is
      * logged and does not fail the claim.
      *
@@ -2415,8 +2456,7 @@ class SandboxWorkspacesService extends Service
         $startedAt = hrtime(true);
         try {
             $execAnswer = $this->getSandboxRunnerClientService()->execute(
-                $sandboxSession->runnerAddress,
-                $sandboxSession->sessionId,
+                $sandboxSession->getRunnerHandle(),
                 'sh ' . escapeshellarg('/workspace/' . static::PRELOAD_DIRECTORY . '/' . static::PRELOAD_START_SCRIPT),
                 SandboxSession::FILES_SHELL_NAME,
                 '/workspace',
@@ -2439,12 +2479,16 @@ class SandboxWorkspacesService extends Service
      * @param string[] $environment by variable name
      * @param array<int, array<string, string>> $inlineFiles the claim's `files` (path, contentBase64, mode, mtime)
      * @param SandboxLiveClaim|null $sandboxLiveClaim a live store's claim (its block instead of files)
-     * @return SandboxRunnerClaim|null null when every runner of the pool is busy
+     * @return SandboxRunnerClaim|null null when every runner of the pool is busy (service: no capacity, or the tenant's
+     *     quota is used up)
      * @throws SandboxRunnerException a runner refused the claim for another reason than being busy
      */
     protected function claimOnAnyRunner(string $workspaceKey, string $poolName, array $environment, array $inlineFiles, ?SandboxLiveClaim $sandboxLiveClaim = null): ?SandboxRunnerClaim
     {
         $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
+        if ($sandboxRunnerClientService->isServiceTransport()) {
+            return $this->claimOnService($workspaceKey, $poolName, $environment, $inlineFiles, $sandboxLiveClaim);
+        }
         $lastUnreachable = null;
         foreach ($sandboxRunnerClientService->resolveRunnerAddresses($poolName) as $runnerAddress) {
             $attemptStartedAt = hrtime(true);
@@ -2454,8 +2498,7 @@ class SandboxWorkspacesService extends Service
                     : $sandboxRunnerClientService->claimSession($runnerAddress, $workspaceKey, $environment, $inlineFiles);
                 $sandboxRunnerClaim = new SandboxRunnerClaim();
                 $sandboxRunnerClaim->claimAnswer = $claimAnswer;
-                $sandboxRunnerClaim->runnerAddress = $runnerAddress;
-                $sandboxRunnerClaim->sessionId = (string)($claimAnswer['sessionId'] ?? '');
+                $sandboxRunnerClaim->setRunnerHandle(SandboxRunnerHandle::forDirectSession($runnerAddress, (string)($claimAnswer['sessionId'] ?? ''), $poolName));
                 $sandboxRunnerClaim->restoredFiles = (int)($claimAnswer['restoredFiles'] ?? 0);
                 return $sandboxRunnerClaim;
             } catch (SandboxRunnerException $sandboxRunnerException) {
@@ -2476,6 +2519,29 @@ class SandboxWorkspacesService extends Service
             throw $lastUnreachable;
         }
         return null;
+    }
+
+    /**
+     * The claim over the sandbox service: one create, which also restores (inline files, or the live store's drive
+     * block). The service picks the pod; no room answers null like a pool whose pods are all busy.
+     *
+     * @param string $workspaceKey
+     * @param string $poolName
+     * @param string[] $environment by variable name
+     * @param array<int, array<string, string>> $inlineFiles
+     * @param SandboxLiveClaim|null $sandboxLiveClaim
+     * @return SandboxRunnerClaim|null null when the service has no room (capacity, the tenant's quota)
+     * @throws SandboxRunnerException
+     */
+    protected function claimOnService(string $workspaceKey, string $poolName, array $environment, array $inlineFiles, ?SandboxLiveClaim $sandboxLiveClaim): ?SandboxRunnerClaim
+    {
+        $attemptStartedAt = hrtime(true);
+        $sandboxRunnerClaim = $this->getSandboxRunnerClientService()->createSandbox($workspaceKey, $poolName, $environment, $inlineFiles, $sandboxLiveClaim?->claimBlock);
+        $this->addCallTiming('serviceCreateMs', $attemptStartedAt);
+        if ($sandboxRunnerClaim === null) {
+            $this->callTimings['busyAttempts'] = ($this->callTimings['busyAttempts'] ?? 0) + 1;
+        }
+        return $sandboxRunnerClaim;
     }
 
     /**

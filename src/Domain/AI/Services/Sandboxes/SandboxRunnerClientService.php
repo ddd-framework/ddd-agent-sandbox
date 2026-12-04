@@ -4,60 +4,153 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes;
 
-use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerAnswerReader;
-use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryListing;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDiskUsage;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerExecRecord;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerProcess;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerSessionEvent;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerSessionList;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHealth;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerPool;
+use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
+use DDD\Domain\AI\Services\Sandboxes\Transports\SandboxDirectRunnerTransportService;
+use DDD\Domain\AI\Services\Sandboxes\Transports\SandboxHttpTransportService;
+use DDD\Domain\AI\Services\Sandboxes\Transports\SandboxServiceRunnerTransportService;
 use DDD\Infrastructure\Libs\Config;
+use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use GuzzleHttp\Client;
-use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\Exception\RequestException;
-use GuzzleHttp\RequestOptions;
-use Psr\Http\Message\ResponseInterface;
 
 /**
- * The HTTP calls of the runner contract (runner/README.md of this package) against ONE runner address. The runner pods
- * sit behind a headless Service: {@see resolveRunnerAddresses()} answers one address per pod, a session is claimed on
- * one of them and every later call of that session goes to the same address (SandboxWorkspacesService keeps it).
+ * The one entry to the sandbox runners. Two transports ({@see SandboxRunnerTransport}), chosen by
+ * `AI.Sandbox.runner.transport` (env AGENT_SANDBOX_RUNNER_TRANSPORT) for new sessions and per session by its handle:
  *
- * Every method answers the decoded JSON of a 2xx answer or throws {@see SandboxRunnerException} with the runner's
- * status and error code (status 0: no answer). Nothing here retries; the caller decides (next pod, claim again).
+ * - `direct` (default, the transport of 0.6): the runner pods behind a headless Service. {@see resolveRunnerAddresses()}
+ *   answers one address per pod, a session is claimed on one of them (`claimSession()`), every later call goes there.
+ * - `service`: the sandbox service API v1. `createSandbox()` creates and restores a sandbox in one step and answers its
+ *   handle (data-plane URL and token); the service picks the pod.
+ *
+ * Every call of a session takes the session's {@see SandboxRunnerHandle} and goes to the transport the handle names, so
+ * a session claimed before the setting changed keeps working until it ends. Every method answers the decoded JSON of a
+ * 2xx answer or throws {@see SandboxRunnerException} with the status and error code (status 0: no answer). Retries of
+ * the direct transport: none ("the caller decides"); of the service transport: see that class.
  */
 class SandboxRunnerClientService extends Service
 {
-    /** @var float Seconds to open a connection to a runner pod. In-cluster a live pod connects in milliseconds; right
-     * after a rollout a new pod's SYNs can be dropped for a while, so the caller moves on to the next pod (claim) or
-     * retries once (a session's pod) after one second instead of waiting */
-    public const float CONNECT_TIMEOUT_SECONDS = 1.0;
+    /** @var float Seconds to open a connection to a runner pod */
+    public const float CONNECT_TIMEOUT_SECONDS = SandboxHttpTransportService::CONNECT_TIMEOUT_SECONDS;
 
     /** @var int Seconds a call may take beyond the command's own timeout (runner bookkeeping, the kill grace) */
-    public const int CALL_TIMEOUT_MARGIN_SECONDS = 20;
+    public const int CALL_TIMEOUT_MARGIN_SECONDS = SandboxHttpTransportService::CALL_TIMEOUT_MARGIN_SECONDS;
 
     /** @var int Seconds for calls without a command (claim, files, manifest, release) */
-    public const int DEFAULT_CALL_TIMEOUT_SECONDS = 60;
+    public const int DEFAULT_CALL_TIMEOUT_SECONDS = SandboxHttpTransportService::DEFAULT_CALL_TIMEOUT_SECONDS;
 
-    /** @var int Seconds for an administration read (the admin screen asks every pod; a busy pod must not hold the list) */
-    public const int ADMINISTRATION_CALL_TIMEOUT_SECONDS = 10;
+    /** @var int Seconds for an administration read */
+    public const int ADMINISTRATION_CALL_TIMEOUT_SECONDS = SandboxHttpTransportService::ADMINISTRATION_CALL_TIMEOUT_SECONDS;
 
     /** @var int The commands a runner keeps per session (its ring buffer) */
-    public const int MAX_RECENT_EXECS = 100;
+    public const int MAX_RECENT_EXECS = SandboxHttpTransportService::MAX_RECENT_EXECS;
 
     /** @var int The events a runner keeps per session (its ring buffer) */
-    public const int MAX_SESSION_EVENTS = 200;
+    public const int MAX_SESSION_EVENTS = SandboxHttpTransportService::MAX_SESSION_EVENTS;
 
-    /** @var Client[] by address */
-    protected array $clientsByAddress = [];
+    /** @var string[] The env variable of a setting when the configuration names none (a host's runner.php of 0.6
+     * replaces the module's file whole and lacks the keys of the service transport), by setting name */
+    public const array DEFAULT_ENV_NAMES = [
+        'transport' => 'AGENT_SANDBOX_RUNNER_TRANSPORT',
+        'service.url' => 'AGENT_SANDBOX_SERVICE_URL',
+        'service.apiKey' => 'AGENT_SANDBOX_SERVICE_API_KEY',
+        'service.pool' => 'AGENT_SANDBOX_SERVICE_POOL',
+        'service.extraHeaders' => 'AGENT_SANDBOX_SERVICE_EXTRA_HEADERS',
+        'service.waitSeconds' => 'AGENT_SANDBOX_SERVICE_WAIT_SECONDS',
+        'service.tokenTtlSeconds' => 'AGENT_SANDBOX_SERVICE_TOKEN_TTL_SECONDS',
+    ];
+
+    /** @var SandboxRunnerTransport[] transports set for this instance (tests, a host's own), by transport name */
+    protected array $transportsByName = [];
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Transport choice
+    // ---------------------------------------------------------------------------------------------------------------
 
     /**
-     * The address of every runner pod (A records of the headless Service), in random order so claims spread.
+     * The transport new sessions are claimed over: `AI.Sandbox.runner.transport`, replaced by its env variable.
+     *
+     * @return string direct or service
+     */
+    public function getTransportName(): string
+    {
+        $transportName = strtolower(trim((string)(static::readSettingWithEnvOverride('transport') ?? SandboxRunnerHandle::TRANSPORT_DIRECT)));
+        return in_array($transportName, SandboxRunnerHandle::TRANSPORTS, true) ? $transportName : SandboxRunnerHandle::TRANSPORT_DIRECT;
+    }
+
+    public function isServiceTransport(): bool
+    {
+        return $this->getTransportName() === SandboxRunnerHandle::TRANSPORT_SERVICE;
+    }
+
+    /**
+     * @param string|null $transportName null = the configured transport
+     * @return SandboxRunnerTransport
+     */
+    public function getTransport(?string $transportName = null): SandboxRunnerTransport
+    {
+        $transportName ??= $this->getTransportName();
+        if (isset($this->transportsByName[$transportName])) {
+            return $this->transportsByName[$transportName];
+        }
+        return $transportName === SandboxRunnerHandle::TRANSPORT_SERVICE ? $this->getServiceTransport() : $this->getDirectTransport();
+    }
+
+    /**
+     * Uses the given transport for its name (tests with a mock HTTP client; a host's own transport).
+     *
+     * @param SandboxRunnerTransport $sandboxRunnerTransport
+     * @return void
+     */
+    public function useTransport(SandboxRunnerTransport $sandboxRunnerTransport): void
+    {
+        $this->transportsByName[$sandboxRunnerTransport->getTransportName()] = $sandboxRunnerTransport;
+    }
+
+    /**
+     * @return SandboxDirectRunnerTransportService
+     */
+    public function getDirectTransport(): SandboxDirectRunnerTransportService
+    {
+        $sandboxRunnerTransport = $this->transportsByName[SandboxRunnerHandle::TRANSPORT_DIRECT] ?? null;
+        if ($sandboxRunnerTransport instanceof SandboxDirectRunnerTransportService) {
+            return $sandboxRunnerTransport;
+        }
+        /** @var SandboxDirectRunnerTransportService $sandboxDirectRunnerTransportService */
+        $sandboxDirectRunnerTransportService = DDDService::instance()->getService(SandboxDirectRunnerTransportService::class);
+        return $sandboxDirectRunnerTransportService;
+    }
+
+    /**
+     * @return SandboxServiceRunnerTransportService
+     */
+    public function getServiceTransport(): SandboxServiceRunnerTransportService
+    {
+        $sandboxRunnerTransport = $this->transportsByName[SandboxRunnerHandle::TRANSPORT_SERVICE] ?? null;
+        if ($sandboxRunnerTransport instanceof SandboxServiceRunnerTransportService) {
+            return $sandboxRunnerTransport;
+        }
+        /** @var SandboxServiceRunnerTransportService $sandboxServiceRunnerTransportService */
+        $sandboxServiceRunnerTransportService = DDDService::instance()->getService(SandboxServiceRunnerTransportService::class);
+        return $sandboxServiceRunnerTransportService;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Claim: direct (pod by pod) and service (one create)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Direct: the address of every runner pod (A records of the headless Service), in random order so claims spread.
      *
      * @param string|null $poolName a pool of `AI.Sandbox.runner.pools`; null = the default pool
      * @return string[] `ip:port`
@@ -83,7 +176,7 @@ class SandboxRunnerClientService extends Service
     }
 
     /**
-     * POST /v1/sessions: binds the runner to the workspace and a fresh uid.
+     * Direct: POST /v1/sessions on one pod: binds the runner to the workspace and a fresh uid.
      *
      * @param string $runnerAddress
      * @param string $workspaceKey
@@ -94,184 +187,151 @@ class SandboxRunnerClientService extends Service
      */
     public function claimSession(string $runnerAddress, string $workspaceKey, array $environment, array $inlineFiles): array
     {
-        $body = ['workspaceKey' => $workspaceKey];
-        if ($environment !== []) {
-            $body['env'] = $environment;
-        }
-        if ($inlineFiles !== []) {
-            $body['files'] = $inlineFiles;
-        }
-        return $this->requestJson($runnerAddress, 'POST', '/v1/sessions', [RequestOptions::JSON => $body], static::DEFAULT_CALL_TIMEOUT_SECONDS);
+        return $this->getDirectTransport()->claimSession($runnerAddress, $workspaceKey, $environment, $inlineFiles);
     }
 
     /**
-     * POST /v1/sessions in drive mode (runner/README.md › "Protocol (drive mode)"): /workspace becomes the working copy
-     * of a drive, further spaces are mounted below drivespaces/. The body carries no files.
+     * Direct: POST /v1/sessions in drive mode (runner/README.md › "Protocol (drive mode)").
      *
      * @param string $runnerAddress
      * @param string $workspaceKey
-     * @param array<string, string> $environment variables of every shell of the session
-     * @param array<string, mixed> $driveBlock the runner's `drive` block (spaceId, cursor, thresholdBytes, mirrorBudgetBytes, ignore, entries, mounts)
+     * @param array<string, string> $environment
+     * @param array<string, mixed> $driveBlock
      * @return array<string, mixed> the claim answer (sessionId, uid, workspace, mode, transfer, drive)
      * @throws SandboxRunnerException
      */
     public function claimDriveSession(string $runnerAddress, string $workspaceKey, array $environment, array $driveBlock): array
     {
-        $body = ['workspaceKey' => $workspaceKey, 'mode' => 'drive', 'drive' => $driveBlock];
-        if ($environment !== []) {
-            $body['env'] = $environment;
-        }
-        return $this->requestJson($runnerAddress, 'POST', '/v1/sessions', [RequestOptions::JSON => $body], static::DEFAULT_CALL_TIMEOUT_SECONDS);
+        return $this->getDirectTransport()->claimDriveSession($runnerAddress, $workspaceKey, $environment, $driveBlock);
     }
 
     /**
-     * One drive call of a session in drive mode: GET …/drive/status, POST …/drive/stage, upload, commit, pull,
-     * materialize, resolve.
+     * Service: creates a sandbox and restores it (inline files, or the drive block of a live store).
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param string $workspaceKey
+     * @param string|null $poolName
+     * @param array<string, string> $environment
+     * @param array<int, array<string, string>> $inlineFiles
+     * @param array<string, mixed>|null $driveBlock
+     * @return SandboxRunnerClaim|null null when the service has no room (capacity or the tenant's quota)
+     * @throws SandboxRunnerException
+     */
+    public function createSandbox(string $workspaceKey, ?string $poolName, array $environment, array $inlineFiles, ?array $driveBlock = null): ?SandboxRunnerClaim
+    {
+        return $this->getServiceTransport()->createSandbox($workspaceKey, $poolName, $environment, $inlineFiles, $driveBlock);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Calls of a session (by handle, over the handle's transport)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * One drive call of a session in drive mode: status, stage, upload, commit, pull, materialize, resolve.
+     *
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $method GET or POST
-     * @param string $driveCall status, stage, upload, commit, pull, materialize, resolve
+     * @param string $driveCall
      * @param array<string, mixed>|null $body
      * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function callDrive(string $runnerAddress, string $sessionId, string $method, string $driveCall, ?array $body = null): array
+    public function callDrive(SandboxRunnerHandle $runnerHandle, string $method, string $driveCall, ?array $body = null): array
     {
-        $options = $body !== null ? [RequestOptions::JSON => (object)$body] : [];
-        return $this->requestJson($runnerAddress, $method, '/v1/sessions/' . rawurlencode($sessionId) . '/drive/' . rawurlencode($driveCall), $options, static::DEFAULT_CALL_TIMEOUT_SECONDS * 3);
+        return $this->getTransport($runnerHandle->transport)->callDrive($runnerHandle, $method, $driveCall, $body);
     }
 
     /**
-     * POST /v1/sessions/{id}/execs/{seq}/continue: the answers to the drive requests of a paused exec (the in-session
-     * `drive` CLI); answers the exec result (final, or DRIVE_REQUESTS again).
+     * The answers to the drive requests of a paused exec (the in-session `drive` CLI); answers the exec result (final,
+     * or DRIVE_REQUESTS again).
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @param int $seq
+     * @param SandboxRunnerHandle $runnerHandle
+     * @param int|string $execReference `seq` (direct) or `execId` (service) of the paused answer
      * @param array<int, array<string, mixed>> $responses
-     * @param int $timeoutSeconds the command's timeout (the rest of it runs inside this call)
+     * @param int $timeoutSeconds the command's timeout
+     * @param callable(string, string): void|null $outputListener live output (service only)
      * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function continueExec(string $runnerAddress, string $sessionId, int $seq, array $responses, int $timeoutSeconds): array
+    public function continueExec(SandboxRunnerHandle $runnerHandle, int|string $execReference, array $responses, int $timeoutSeconds, ?callable $outputListener = null): array
     {
-        return $this->requestJson(
-            $runnerAddress,
-            'POST',
-            '/v1/sessions/' . rawurlencode($sessionId) . '/execs/' . $seq . '/continue',
-            [RequestOptions::JSON => ['responses' => $responses]],
-            $timeoutSeconds + static::CALL_TIMEOUT_MARGIN_SECONDS
-        );
+        return $this->getTransport($runnerHandle->transport)->continueExec($runnerHandle, $execReference, $responses, $timeoutSeconds, $outputListener);
     }
 
     /**
-     * POST /v1/sessions/{id}/exec.
+     * Runs a command: the exec result (foreground) or `{jobId, state}` (background).
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $command
      * @param string $shellName
      * @param string|null $cwd relative to /workspace or absolute
      * @param int $timeoutSeconds
      * @param bool $background
-     * @return array<string, mixed> the exec result (foreground) or `{jobId, state}` (background)
+     * @param callable(string, string): void|null $outputListener live output (service only)
+     * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function execute(string $runnerAddress, string $sessionId, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background): array
+    public function execute(SandboxRunnerHandle $runnerHandle, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background, ?callable $outputListener = null): array
     {
-        $body = ['command' => $command, 'shell' => $shellName, 'timeoutSeconds' => $timeoutSeconds];
-        if ($cwd !== null && $cwd !== '') {
-            $body['cwd'] = $cwd;
-        }
-        if ($background) {
-            $body['background'] = true;
-        }
-        $callTimeoutSeconds = $background ? static::DEFAULT_CALL_TIMEOUT_SECONDS : $timeoutSeconds + static::CALL_TIMEOUT_MARGIN_SECONDS;
-        return $this->requestJson($runnerAddress, 'POST', '/v1/sessions/' . rawurlencode($sessionId) . '/exec', [RequestOptions::JSON => $body], $callTimeoutSeconds);
+        return $this->getTransport($runnerHandle->transport)->execute($runnerHandle, $command, $shellName, $cwd, $timeoutSeconds, $background, $outputListener);
     }
 
     /**
-     * GET (or DELETE = kill) /v1/sessions/{id}/jobs/{job}.
+     * The view of a background job (or kills it first).
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $jobId
      * @param bool $kill
-     * @return array<string, mixed> the job view
+     * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function readJob(string $runnerAddress, string $sessionId, string $jobId, bool $kill): array
+    public function readJob(SandboxRunnerHandle $runnerHandle, string $jobId, bool $kill): array
     {
-        return $this->requestJson(
-            $runnerAddress,
-            $kill ? 'DELETE' : 'GET',
-            '/v1/sessions/' . rawurlencode($sessionId) . '/jobs/' . rawurlencode($jobId),
-            [],
-            static::DEFAULT_CALL_TIMEOUT_SECONDS
-        );
+        return $this->getTransport($runnerHandle->transport)->readJob($runnerHandle, $jobId, $kill);
     }
 
     /**
-     * GET /v1/sessions/{id}/files/{path}.
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $relativePath
      * @return string the bytes
      * @throws SandboxRunnerException
      */
-    public function readFileBytes(string $runnerAddress, string $sessionId, string $relativePath): string
+    public function readFileBytes(SandboxRunnerHandle $runnerHandle, string $relativePath): string
     {
-        $response = $this->request($runnerAddress, 'GET', $this->buildFilePath($sessionId, $relativePath), [], static::DEFAULT_CALL_TIMEOUT_SECONDS);
-        return (string)$response->getBody();
+        return $this->getTransport($runnerHandle->transport)->readFileBytes($runnerHandle, $relativePath, static::DEFAULT_CALL_TIMEOUT_SECONDS);
     }
 
     /**
-     * GET /v1/sessions/{id}/files/{path} with a time limit of the caller: the bytes of one file, for a read that must
-     * not hold a call up (the texts of a changed file).
+     * The bytes of one file with a time limit of the caller (the texts of a changed file).
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $relativePath
      * @param int $timeoutSeconds
      * @return string
      * @throws SandboxRunnerException FILE_NOT_FOUND without such a file
      */
-    public function readFileBytesWithin(string $runnerAddress, string $sessionId, string $relativePath, int $timeoutSeconds): string
+    public function readFileBytesWithin(SandboxRunnerHandle $runnerHandle, string $relativePath, int $timeoutSeconds): string
     {
-        $response = $this->request($runnerAddress, 'GET', $this->buildFilePath($sessionId, $relativePath), [], max(1, $timeoutSeconds));
-        return (string)$response->getBody();
+        return $this->getTransport($runnerHandle->transport)->readFileBytes($runnerHandle, $relativePath, max(1, $timeoutSeconds));
     }
 
     /**
-     * GET /v1/sessions/{id}/drive/blobs/{sha256}: the bytes of a blob the runner's drive cache holds: the base of a
-     * file (until a commit moves it) or its last staged snapshot (until the next stage).
+     * The bytes of a blob the runner's drive cache holds.
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $sha256
      * @param int $timeoutSeconds
      * @return string
-     * @throws SandboxRunnerException BLOB_NOT_FOUND when the cache does not hold the blob (any more)
+     * @throws SandboxRunnerException BLOB_NOT_FOUND
      */
-    public function readDriveBlobBytes(string $runnerAddress, string $sessionId, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
+    public function readDriveBlobBytes(SandboxRunnerHandle $runnerHandle, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
     {
-        $response = $this->request(
-            $runnerAddress,
-            'GET',
-            '/v1/sessions/' . rawurlencode($sessionId) . '/drive/blobs/' . rawurlencode($sha256),
-            [],
-            max(1, $timeoutSeconds)
-        );
-        return (string)$response->getBody();
+        return $this->getTransport($runnerHandle->transport)->readDriveBlobBytes($runnerHandle, $sha256, max(1, $timeoutSeconds));
     }
 
     /**
-     * PUT /v1/sessions/{id}/files/{path}: writes the file, creating its parents.
+     * Writes the file, creating its parents.
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
+     * @param SandboxRunnerHandle $runnerHandle
      * @param string $relativePath
      * @param string $bytes
      * @param string|null $mode octal, e.g. 0644
@@ -279,53 +339,96 @@ class SandboxRunnerClientService extends Service
      * @return array{path: string, size: int, sha256: string}
      * @throws SandboxRunnerException
      */
-    public function writeFileBytes(string $runnerAddress, string $sessionId, string $relativePath, string $bytes, ?string $mode = null, ?string $mtime = null): array
+    public function writeFileBytes(SandboxRunnerHandle $runnerHandle, string $relativePath, string $bytes, ?string $mode = null, ?string $mtime = null): array
     {
-        $query = [];
-        if ($mode !== null && $mode !== '') {
-            $query['mode'] = $mode;
-        }
-        if ($mtime !== null && $mtime !== '') {
-            $query['mtime'] = $mtime;
-        }
-        return $this->requestJson(
-            $runnerAddress,
-            'PUT',
-            $this->buildFilePath($sessionId, $relativePath),
-            [RequestOptions::BODY => $bytes, RequestOptions::QUERY => $query, RequestOptions::HEADERS => ['Content-Length' => (string)strlen($bytes), 'Content-Type' => 'application/octet-stream']],
-            static::DEFAULT_CALL_TIMEOUT_SECONDS
-        );
+        return $this->getTransport($runnerHandle->transport)->writeFileBytes($runnerHandle, $relativePath, $bytes, $mode, $mtime);
     }
 
     /**
-     * GET /v1/sessions/{id}/manifest: every regular file of the workspace with its sha256.
+     * Every regular file of the workspace with its sha256.
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @return array{files: array<int, array{path: string, size: int, sha256: string, mtime: string, mode: string}>, count: int, totalBytes: int}
+     * @param SandboxRunnerHandle $runnerHandle
+     * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function readManifest(string $runnerAddress, string $sessionId): array
+    public function readManifest(SandboxRunnerHandle $runnerHandle): array
     {
-        return $this->requestJson($runnerAddress, 'GET', '/v1/sessions/' . rawurlencode($sessionId) . '/manifest', [], static::DEFAULT_CALL_TIMEOUT_SECONDS);
+        return $this->getTransport($runnerHandle->transport)->readManifest($runnerHandle);
     }
 
     /**
-     * DELETE /v1/sessions/{id}: kills every process of the session, wipes it, frees the runner.
+     * Kills every process of the session, wipes it, frees the runner.
      *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @return array{released: bool, durationMs: int}
+     * @param SandboxRunnerHandle $runnerHandle
+     * @return array<string, mixed>
      * @throws SandboxRunnerException
      */
-    public function releaseSession(string $runnerAddress, string $sessionId): array
+    public function releaseSession(SandboxRunnerHandle $runnerHandle): array
     {
-        return $this->requestJson($runnerAddress, 'DELETE', '/v1/sessions/' . rawurlencode($sessionId), [], static::DEFAULT_CALL_TIMEOUT_SECONDS);
+        return $this->getTransport($runnerHandle->transport)->releaseSession($runnerHandle);
     }
 
     /**
-     * GET /v1/sessions: the session of one runner pod (none or one) with memory, disk and mount mode
-     * (runner/README.md, "Administration"). Admin reads never count as activity of the session.
+     * @param SandboxRunnerHandle $runnerHandle
+     * @return SandboxRunnerProcess[]
+     * @throws SandboxRunnerException
+     */
+    public function findProcesses(SandboxRunnerHandle $runnerHandle): array
+    {
+        return $this->getTransport($runnerHandle->transport)->findProcesses($runnerHandle);
+    }
+
+    /**
+     * @param SandboxRunnerHandle $runnerHandle
+     * @param int $limit 1 … 100
+     * @return SandboxRunnerExecRecord[]
+     * @throws SandboxRunnerException
+     */
+    public function findRecentExecs(SandboxRunnerHandle $runnerHandle, int $limit = self::MAX_RECENT_EXECS): array
+    {
+        return $this->getTransport($runnerHandle->transport)->findRecentExecs($runnerHandle, $limit);
+    }
+
+    /**
+     * @param SandboxRunnerHandle $runnerHandle
+     * @param int $limit 1 … 200
+     * @return SandboxRunnerSessionEvent[]
+     * @throws SandboxRunnerException
+     */
+    public function findSessionEvents(SandboxRunnerHandle $runnerHandle, int $limit = self::MAX_SESSION_EVENTS): array
+    {
+        return $this->getTransport($runnerHandle->transport)->findSessionEvents($runnerHandle, $limit);
+    }
+
+    /**
+     * @param SandboxRunnerHandle $runnerHandle
+     * @return SandboxRunnerDiskUsage
+     * @throws SandboxRunnerException
+     */
+    public function readDiskUsage(SandboxRunnerHandle $runnerHandle): SandboxRunnerDiskUsage
+    {
+        return $this->getTransport($runnerHandle->transport)->readDiskUsage($runnerHandle);
+    }
+
+    /**
+     * One directory of the workspace (empty path: the root).
+     *
+     * @param SandboxRunnerHandle $runnerHandle
+     * @param string $relativePath
+     * @return SandboxRunnerDirectoryListing
+     * @throws SandboxRunnerException
+     */
+    public function listDirectory(SandboxRunnerHandle $runnerHandle, string $relativePath): SandboxRunnerDirectoryListing
+    {
+        return $this->getTransport($runnerHandle->transport)->listDirectory($runnerHandle, $relativePath);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Direct: per-pod reads
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Direct: GET /v1/sessions of one runner pod. Admin reads never count as activity of the session.
      *
      * @param string $runnerAddress
      * @return SandboxRunnerSessionList
@@ -333,138 +436,40 @@ class SandboxRunnerClientService extends Service
      */
     public function listRunnerSessions(string $runnerAddress): SandboxRunnerSessionList
     {
-        return SandboxRunnerSessionList::fromArray(
-            $this->requestJson($runnerAddress, 'GET', '/v1/sessions', [], static::ADMINISTRATION_CALL_TIMEOUT_SECONDS),
-            $runnerAddress
-        );
+        return $this->getDirectTransport()->listRunnerSessions($runnerAddress);
     }
 
     /**
-     * GET /v1/sessions/{id}/processes: every process of the session (argv masked and cut, never the environment).
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @return SandboxRunnerProcess[]
-     * @throws SandboxRunnerException
-     */
-    public function findProcesses(string $runnerAddress, string $sessionId): array
-    {
-        $answer = $this->requestJson($runnerAddress, 'GET', $this->buildSessionPath($sessionId, 'processes'), [], static::ADMINISTRATION_CALL_TIMEOUT_SECONDS);
-        $processes = [];
-        foreach (SandboxRunnerAnswerReader::of($answer, 'processes answer')->requireObjectList('processes') as $processReader) {
-            $processes[] = SandboxRunnerProcess::fromReader($processReader);
-        }
-        return $processes;
-    }
-
-    /**
-     * GET /v1/sessions/{id}/execs?limit=: the last commands of the session, the newest first.
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @param int $limit 1 … 100
-     * @return SandboxRunnerExecRecord[]
-     * @throws SandboxRunnerException
-     */
-    public function findRecentExecs(string $runnerAddress, string $sessionId, int $limit = self::MAX_RECENT_EXECS): array
-    {
-        $answer = $this->requestJson(
-            $runnerAddress,
-            'GET',
-            $this->buildSessionPath($sessionId, 'execs'),
-            [RequestOptions::QUERY => ['limit' => max(1, min($limit, static::MAX_RECENT_EXECS))]],
-            static::ADMINISTRATION_CALL_TIMEOUT_SECONDS
-        );
-        $execRecords = [];
-        foreach (SandboxRunnerAnswerReader::of($answer, 'execs answer')->requireObjectList('execs') as $execReader) {
-            $execRecords[] = SandboxRunnerExecRecord::fromReader($execReader);
-        }
-        return $execRecords;
-    }
-
-    /**
-     * GET /v1/sessions/{id}/events?limit=: the session's event log, the newest first.
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @param int $limit 1 … 200
-     * @return SandboxRunnerSessionEvent[]
-     * @throws SandboxRunnerException
-     */
-    public function findSessionEvents(string $runnerAddress, string $sessionId, int $limit = self::MAX_SESSION_EVENTS): array
-    {
-        $answer = $this->requestJson(
-            $runnerAddress,
-            'GET',
-            $this->buildSessionPath($sessionId, 'events'),
-            [RequestOptions::QUERY => ['limit' => max(1, min($limit, static::MAX_SESSION_EVENTS))]],
-            static::ADMINISTRATION_CALL_TIMEOUT_SECONDS
-        );
-        $sessionEvents = [];
-        foreach (SandboxRunnerAnswerReader::of($answer, 'events answer')->requireObjectList('events') as $eventReader) {
-            $sessionEvents[] = SandboxRunnerSessionEvent::fromReader($eventReader);
-        }
-        return $sessionEvents;
-    }
-
-    /**
-     * GET /v1/sessions/{id}/disk: the exact disk usage of the session.
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @return SandboxRunnerDiskUsage
-     * @throws SandboxRunnerException
-     */
-    public function readDiskUsage(string $runnerAddress, string $sessionId): SandboxRunnerDiskUsage
-    {
-        return SandboxRunnerDiskUsage::fromArray(
-            $this->requestJson($runnerAddress, 'GET', $this->buildSessionPath($sessionId, 'disk'), [], static::DEFAULT_CALL_TIMEOUT_SECONDS)
-        );
-    }
-
-    /**
-     * GET /v1/sessions/{id}/files?path=: one directory of the workspace (empty path: the root). The runner refuses
-     * `..`, absolute paths and symlinks that lead out (400 PATH_REFUSED), a file (409 NOT_A_DIRECTORY), a missing
-     * folder (404 FILE_NOT_FOUND).
-     *
-     * @param string $runnerAddress
-     * @param string $sessionId
-     * @param string $relativePath workspace-relative
-     * @return SandboxRunnerDirectoryListing
-     * @throws SandboxRunnerException
-     */
-    public function listDirectory(string $runnerAddress, string $sessionId, string $relativePath): SandboxRunnerDirectoryListing
-    {
-        $options = $relativePath !== '' ? [RequestOptions::QUERY => ['path' => $relativePath]] : [];
-        return SandboxRunnerDirectoryListing::fromArray(
-            $this->requestJson($runnerAddress, 'GET', $this->buildSessionPath($sessionId, 'files'), $options, static::DEFAULT_CALL_TIMEOUT_SECONDS)
-        );
-    }
-
-    /**
-     * GET /healthz of one runner pod: contract version, toolkit, image configuration hash, capabilities, limits.
+     * Direct: GET /healthz of one runner pod.
      *
      * @param string $runnerAddress
      * @return SandboxRunnerHealth
-     * @throws SandboxRunnerException when the pod does not answer (a broken pod answers 503 with its health)
+     * @throws SandboxRunnerException|GuzzleException
      */
     public function readHealth(string $runnerAddress): SandboxRunnerHealth
     {
-        $response = $this->getClient($runnerAddress)->request('GET', '/healthz', [
-            RequestOptions::TIMEOUT => static::ADMINISTRATION_CALL_TIMEOUT_SECONDS,
-            RequestOptions::CONNECT_TIMEOUT => static::CONNECT_TIMEOUT_SECONDS * 3,
-            RequestOptions::HTTP_ERRORS => false,
-        ]);
-        $decoded = json_decode((string)$response->getBody(), true);
-        if (!is_array($decoded)) {
-            throw SandboxRunnerException::fromRunner($response->getStatusCode(), 'INVALID_ANSWER', 'the runner answered no JSON object on /healthz');
-        }
-        return SandboxRunnerHealth::fromArray($decoded, $runnerAddress, $response->getStatusCode());
+        return $this->getDirectTransport()->readHealth($runnerAddress);
     }
 
     /**
-     * The runner pool of a name: `AI.Sandbox.runner.pools.<name>` ({host, port}); null or an unknown name = the default
-     * pool (`AI.Sandbox.runner.host` / `.port`).
+     * Direct: uses the given HTTP client for one address (tests); null goes back to the default client.
+     *
+     * @param string $runnerAddress
+     * @param Client|null $client
+     * @return void
+     */
+    public function setClientForAddress(string $runnerAddress, ?Client $client): void
+    {
+        $this->getDirectTransport()->setClientForAddress($runnerAddress, $client);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Settings
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Direct: the runner pool of a name: `AI.Sandbox.runner.pools.<name>` ({host, port}); null or an unknown name = the
+     * default pool (`AI.Sandbox.runner.host` / `.port`).
      *
      * @param string|null $poolName
      * @return SandboxRunnerPool
@@ -503,12 +508,12 @@ class SandboxRunnerClientService extends Service
     /**
      * A setting of `AI.Sandbox.runner`, replaced by the env variable `<name>Env` names when that variable is set.
      *
-     * @param string $settingName enabled, host or port
+     * @param string $settingName enabled, host, port, transport, or a dotted name below it (`service.url`)
      * @return bool|int|float|string|null
      */
     public static function readSettingWithEnvOverride(string $settingName): bool|int|float|string|null
     {
-        $envVariableName = Config::get('AI.Sandbox.runner.' . $settingName . 'Env');
+        $envVariableName = static::findEnvNameOfSetting($settingName);
         if (is_string($envVariableName) && $envVariableName !== '') {
             $envValue = Config::getEnv($envVariableName);
             if ($envValue !== null && $envValue !== '') {
@@ -520,118 +525,28 @@ class SandboxRunnerClientService extends Service
     }
 
     /**
-     * Uses the given HTTP client for one address (tests); null goes back to the default client.
+     * The env variable that replaces a setting: `<name>Env` of the configuration, else {@see DEFAULT_ENV_NAMES}.
      *
-     * @param string $runnerAddress
-     * @param Client|null $client
-     * @return void
+     * @param string $settingName
+     * @return string|null
      */
-    public function setClientForAddress(string $runnerAddress, ?Client $client): void
+    public static function findEnvNameOfSetting(string $settingName): ?string
     {
-        if ($client === null) {
-            unset($this->clientsByAddress[$runnerAddress]);
-            return;
+        $envVariableName = Config::get('AI.Sandbox.runner.' . $settingName . 'Env');
+        if (is_string($envVariableName) && $envVariableName !== '') {
+            return $envVariableName;
         }
-        $this->clientsByAddress[$runnerAddress] = $client;
+        return static::DEFAULT_ENV_NAMES[$settingName] ?? null;
     }
 
     /**
-     * @param string $sessionId
-     * @param string $call processes, execs, events, disk, files
-     * @return string
-     */
-    protected function buildSessionPath(string $sessionId, string $call): string
-    {
-        return '/v1/sessions/' . rawurlencode($sessionId) . '/' . $call;
-    }
-
-    /**
-     * @param string $sessionId
-     * @param string $relativePath
-     * @return string
-     */
-    protected function buildFilePath(string $sessionId, string $relativePath): string
-    {
-        $encodedSegments = array_map('rawurlencode', explode('/', $relativePath));
-        return '/v1/sessions/' . rawurlencode($sessionId) . '/files/' . implode('/', $encodedSegments);
-    }
-
-    /**
-     * @param string $runnerAddress
-     * @param string $method
-     * @param string $path
-     * @param array<string, mixed> $options
-     * @param int $timeoutSeconds
-     * @return array<string, mixed>
-     * @throws SandboxRunnerException
-     */
-    protected function requestJson(string $runnerAddress, string $method, string $path, array $options, int $timeoutSeconds): array
-    {
-        $response = $this->request($runnerAddress, $method, $path, $options, $timeoutSeconds);
-        $decoded = json_decode((string)$response->getBody(), true);
-        if (!is_array($decoded)) {
-            throw SandboxRunnerException::fromRunner($response->getStatusCode(), 'INVALID_ANSWER', 'the runner answered no JSON object');
-        }
-        return $decoded;
-    }
-
-    /**
-     * @param string $runnerAddress
-     * @param string $method
-     * @param string $path
-     * @param array<string, mixed> $options
-     * @param int $timeoutSeconds
-     * @return ResponseInterface a 2xx answer
-     * @throws SandboxRunnerException
-     */
-    protected function request(string $runnerAddress, string $method, string $path, array $options, int $timeoutSeconds): ResponseInterface
-    {
-        $options[RequestOptions::TIMEOUT] = $timeoutSeconds;
-        $options[RequestOptions::CONNECT_TIMEOUT] = static::CONNECT_TIMEOUT_SECONDS;
-        $options[RequestOptions::HTTP_ERRORS] = false;
-        try {
-            $response = $this->getClient($runnerAddress)->request($method, $path, $options);
-        } catch (GuzzleException $guzzleException) {
-            throw SandboxRunnerException::fromRunner(
-                0,
-                static::wasConnected($guzzleException) ? SandboxRunnerException::NO_ANSWER : SandboxRunnerException::UNREACHABLE,
-                'no answer from ' . $runnerAddress . ' (' . get_class($guzzleException) . ')'
-            );
-        }
-        $statusCode = $response->getStatusCode();
-        if ($statusCode >= 200 && $statusCode < 300) {
-            return $response;
-        }
-        $decoded = json_decode((string)$response->getBody(), true);
-        throw SandboxRunnerException::fromRunner(
-            $statusCode,
-            is_array($decoded) && is_string($decoded['error'] ?? null) ? $decoded['error'] : 'HTTP_' . $statusCode,
-            is_array($decoded) && is_string($decoded['message'] ?? null) ? $decoded['message'] : 'no message',
-            is_array($decoded) ? $decoded : []
-        );
-    }
-
-    /**
-     * Whether the request reached the runner before it failed (curl opened the connection). Then the runner may have
-     * acted on it (a command ran), and the call is not repeated: NO_ANSWER instead of UNREACHABLE.
+     * Whether the request reached the runner before it failed. Kept for callers of 0.6.
      *
      * @param GuzzleException $guzzleException
      * @return bool
      */
     public static function wasConnected(GuzzleException $guzzleException): bool
     {
-        if (!$guzzleException instanceof RequestException && !$guzzleException instanceof ConnectException) {
-            return false;
-        }
-        return (float)($guzzleException->getHandlerContext()['connect_time'] ?? 0.0) > 0.0;
-    }
-
-    /**
-     * @param string $runnerAddress
-     * @return Client
-     */
-    protected function getClient(string $runnerAddress): Client
-    {
-        return $this->clientsByAddress[$runnerAddress] ??= new Client(['base_uri' => 'http://' . $runnerAddress]);
+        return SandboxHttpTransportService::wasConnected($guzzleException);
     }
 }

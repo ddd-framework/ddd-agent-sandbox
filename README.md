@@ -9,7 +9,9 @@ libraries, file tools — without network and without access to anything but its
   `ghcr.io/ddd-framework/ddd-agent-sandbox-runner:<version>` (toolkit base) and `:<version>-full` (LibreOffice,
   Chromium headless shell, Node, Typst, fonts), released with the same tag as the Composer package. `GET /healthz`
   reports `contractVersion` (= the package version), `toolkit`, `imageConfigHash`, `capabilities` and `limits`.
-- **PHP core** (`DDD\Domain\AI\…\Sandboxes`): `SandboxRunnerClientService` (the HTTP contract), `SandboxWorkspacesService`
+- **PHP core** (`DDD\Domain\AI\…\Sandboxes`): `SandboxRunnerClientService` (the one entry to the runners, two
+  transports behind the port `SandboxRunnerTransport`: `direct` = the runner pods, `service` = the sandbox service API
+  v1), `SandboxWorkspacesService`
   (workspaces by explicit key: claim and restore, write-behind save, idle release, capacity, expiry, preload),
   the port `SandboxWorkspaceStore` with the built-in manifest store (manifest and contents by sha256 in an object
   store), `SandboxSessionRulesService` (pool, timeouts, background jobs, network per workspace), the image and deploy
@@ -35,7 +37,11 @@ libraries, file tools — without network and without access to anything but its
 3. Configuration (each file replaces the module's file as a whole, keep every key):
    - `config/app/AI/Sandbox/runner.php`: `enabled` / `AGENT_SANDBOX_ENABLED`, `host` / `AGENT_SANDBOX_RUNNER_HOST`
      (the headless Service, e.g. `sandbox-runner.sandbox.svc.cluster.local`), `port` / `AGENT_SANDBOX_RUNNER_PORT`,
-     `pools`, `cacheGroup` (shared across hosts, Redis), `timezone`, timeout caps, `network`, `toolkitNote`, `deploy`.
+     `pools`, `cacheGroup` (shared across hosts, Redis), `timezone`, timeout caps, `network`, `toolkitNote`, `deploy`;
+     `transport` / `AGENT_SANDBOX_RUNNER_TRANSPORT` (`direct` or `service`) and `service.{url, apiKey, pool,
+     extraHeaders, waitSeconds, tokenTtlSeconds}` (env `AGENT_SANDBOX_SERVICE_URL`, `…_API_KEY`, `…_POOL`,
+     `…_EXTRA_HEADERS` as a JSON object, `…_WAIT_SECONDS`, `…_TOKEN_TTL_SECONDS`; the env names apply also when a host's
+     file lacks the keys). See "Transports" below.
    - `config/app/AI/Sandbox/workspaces.php`: `store` (`manifest` or `drive`), `objectStore` (`sandbox-workspaces`), `keyPrefix`,
      `idleReleaseSeconds`, `maxSyncedFileBytes`, `uploadInBackground`, `storedWorkspaceQuotaBytes`, the state note,
      the content cache, `preloadDirectory`.
@@ -89,7 +95,9 @@ the manifest store.
 **Rollout order:** the runner image of the package version first (or together with the PHP), then the PHP. From 0.6.0
 the PHP hands the runner restore URLs whose working-copy token sits in the URL fragment; a runner below 0.6.0 sends
 them without the token and every restore answers 403 (`check-runner` reports such a runner as not serving). A patch release that does not change the protocol (0.6.1)
-keeps runners of the same minor serving: no runner rollout is needed for it.
+keeps runners of the same minor serving: no runner rollout is needed for it. 0.7.0 raises the minimum again (contract
+0.7, the service mode): deploy the runner image 0.7 first, then the PHP; with the service, runner → broker → PHP
+("Service mode").
 
 - **Which keys:** `space-<agentSpaceId>` and a key a call of the space bound (an eval run's), when the agent space has
   an own drive (ddd-clouddrive's `DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()`); a key with an eval
@@ -132,21 +140,107 @@ keeps runners of the same minor serving: no runner rollout is needed for it.
   MIGRATED; idempotent; the manifest store is left as it is, so switching back to `manifest` finds it unchanged). A
   failing workspace is reported as `failed: <reason>`, the run goes on and the command exits with failure.
 
+## Transports
+
+| | `direct` (default) | `service` |
+|---|---|---|
+| Reaches | the runner pods of `host` / `pools` (headless Service), the pod address pinned per session | the sandbox service: control plane `service.url` with `X-API-Key`, data plane per sandbox (`url` + `Authorization: Bearer <token>` from the create answer) |
+| Claim | `POST /v1/sessions` pod by pod; all busy → own idle sessions released once → refused | one `POST /v1/sandboxes`, then `POST {url}/restore` (inline files or the drive block); a live sandbox of the key (`created: false`, another conversation or process of the agent space works in it) or a restore answered `ALREADY_RESTORED` is never released for an own failure; its `restoreState` decides: `done` → attached, `running` → waited for (every 1 s, at most 60 s), `none` → restored here; `CAPACITY_EXHAUSTED` / `TENANT_QUOTA_EXCEEDED` → own idle sessions released once → refused |
+| Command | one blocking call | `POST {url}/execs` with `waitSeconds` and a random `clientExecId`, then the events with a cursor until `exit`; a `request` event (the `drive` CLI) is answered by the drive store, `continue` resumes; cut connections, heartbeats and `gap` are followed through |
+| Retries | the caller's (`runOnSession`: session gone → claim again; unreachable → once) | the same, plus: token refreshed before it expires and once on `TOKEN_EXPIRED` or `TOKEN_INVALID` (a second refusal is thrown); `429 RATE_LIMITED` waited for (at most 60 s per call); `SANDBOX_GONE` / `SANDBOX_NOT_FOUND` = session gone; a control call that never connected once more; the restore of a fresh pod with growing pauses; create, exec start (same `clientExecId`) and `continue` over the outage window (see "Service mode") |
+| Check | `check-runner`: each pod's `/healthz`, contract minor | `check-runner`: the service's `/healthz` (`apiVersion` v1), `/v1/me`, each pool of `/v1/pools` (`runner.apiVersion`, image configuration, capabilities) |
+
+Both transports extend `SandboxHttpTransportService`, the shared HTTP layer: time limits per call, an error answer of
+the runner or the service turned into `SandboxRunnerException`, no redirects, and UNREACHABLE (never connected, safe to
+repeat) kept apart from NO_ANSWER (connected, then no answer: the other side may have acted).
+
+The session handle (`SandboxRunnerHandle`: transport, url, sandbox id, token and its expiry, pool) is kept with the
+session in the shared cache. A session keeps the transport it was claimed over until it ends: switching the setting
+(also back to `direct`) never breaks a live session. `waitSeconds` bounds every call that waits on the service (8
+behind a gateway that cuts after 10 s); `extraHeaders` are sent with every call (e.g. `X-Gateway-Token`). The agent's
+tools are the same on both transports (foreground default 180 s).
+
+**PHP API of the client (breaking in 0.7):** every per-session method of `SandboxRunnerClientService` (`execute()`,
+`continueExec()`, `readJob()`, the file, manifest, drive, release and admin reads) takes a `SandboxRunnerHandle` instead
+of `(runnerAddress, sessionId)`; `continueExec()` takes the exec reference (`seq` on `direct`, `execId` on `service`).
+`SandboxSession` and `SandboxRunnerClaim` carry the handle (`getRunnerHandle()`, `setRunnerHandle()`); a session cached
+by 0.6 reads as a `direct` handle (`SandboxRunnerHandle::forDirectSession()`). Hosts that call only
+`SandboxWorkspacesService` and the stores change nothing; an own implementation of `SandboxLiveWorkspaceStore` adds
+`attachLiveSession()` (the claim attached to a live sandbox of the key, nothing restored).
+
+## Service mode
+
+The service is the broker (`broker/`, roles `api,edge` and `transfer`) in front of a runner pool in `RUNNER_API_MODE`
+`service` or `both` (`runner/README.md` "Service mode"). Contract of the API: `broker/README.md`.
+
+**Prerequisite of 0.7: exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`;
+the renderer refuses `brokerReplicas` other than 1). Two replicas could bind one workspace key twice; the list of known
+limits is in `broker/README.md` "Not in version 1". `transfer` holds no state and may run with more replicas.
+
+**Images:** the broker is released with the runner, same tag as the Composer package:
+`ghcr.io/ddd-framework/ddd-agent-sandbox-broker:<version>` (one binary, roles by `BROKER_ROLES`; `broker version`
+prints the release). Hosts pin it by digest (`brokerDigest`).
+
+**Rendering** (`app:agent-sandbox:render-deploy`, `AI.Sandbox.runner.deploy.service`, mode `both` or `service`):
+required besides `tenantsFile` and `publicKeysFile` are `brokerDigest` (`sha256:<64 hex>`: the broker image is rendered
+with tag and digest) and `transferClusterIP` (the fixed ClusterIP of `sandbox-transfer`: the runners have no DNS and
+reach the transfer only by that address), plus `driveUpstreams`. The command prints the apply steps; the order is:
+
+1. `kubectl apply -k <overlay>/broker` (broker with one replica, transfer);
+2. `kubectl apply -k <overlay>` (the runner pool in mode `both` or `service`);
+3. let the transfer pods into the drive service: `<overlay>/drive-ingress-from-transfer.example.yaml` is a
+   NetworkPolicy per `driveUpstreams` entry in the drive's namespace (pods from `podLabels`, e.g.
+   `app: clouddrive-server, role: web`; ingress from `sandbox-transfer` in the broker namespace). It is an example in no
+   overlay: apply it only where an ingress policy already isolates the drive pods (policies add up), otherwise merge the
+   rule into the drive's own policy. Without it the drive refuses every transfer.
+
+An upgrade of an installation that runs the service already goes runner first, then the broker (Recreate: a short gap
+the client waits through), then the PHP: the broker reads `restoreState` from the runner (and falls back to the older
+`restored`), the PHP needs `restoreState` from the broker.
+
+**What the client relies on (API v1, 0.7):**
+
+| Item | Meaning |
+|---|---|
+| `restoreState` | `none` \| `running` \| `done` in the answer of `POST /v1/sandboxes` (always `none` with `created: true`) and of `GET /v1/sandboxes/{id}`; `done` only after a restore ended successfully. An answer without it is `INVALID_ANSWER` |
+| `409 NOT_RESTORED` | exec start and drive routes before `restoreState` `done`; file routes stay open (large files are PUT after the restore) |
+| `clientExecId` | optional on `POST {url}/execs` (1–64 of `[A-Za-z0-9_-]`): the runner starts the command once; a repeat answers `200` with the first start's view (same fields as `201`). The client sends a random one per start and repeats an unclear start with it |
+| `continue` | repeatable: requests answered already → `202` without effect; `400 UNKNOWN_REQUEST` only for ids that never waited |
+| `503 UNAVAILABLE` | the edge sent nothing to a runner (dial error, no runner; also create until the broker polled every runner once after its start, with `Retry-After`): safe to repeat |
+| `502 UPSTREAM_UNCLEAR` | the call was on its way and its outcome is open: repeated only where the runner applies it once (`clientExecId`, `continue`, an idempotent create by workspace key); a restore reads `restoreState` instead |
+
+The outage window of the client: a start, a `continue`, a create and the events of a running command are asked again
+until more than 5 calls in a row failed AND the first of them is at least 60 s ago (a broker restart is waited for).
+Past it a start never sent is `UNAVAILABLE` (nothing ran), any other is `NO_ANSWER` (never run again). The client follows
+no redirects; `Idempotency-Key` headers are stripped by the edge.
+
 ## Runner contract
 
 `runner/README.md`. `SandboxRunnerContract::CONTRACT_VERSION` equals the package version; compatible is the same major
 as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION`, and while the major is 0 the same minor as
 `CONTRACT_VERSION` (the minimum is raised with every 0.x minor). With a store other than the manifest
 store `check-runner` requires the capability `drive`. A minor that changes the runner protocol (0.6.0: the
-working-copy token of the drive store) is rolled out runner first, then PHP.
+working-copy token of the drive store; 0.7.0: the service mode and `restoreState`) is rolled out runner first, then
+PHP: `check-runner` refuses a 0.6.x runner beside 0.7 and a 0.7 runner beside 0.6.x (a dev runner reports `0.7.0-dev`). Over the `service` transport the check
+is the service API version instead (`SandboxServiceContract::API_VERSION`, same major): applications on one service
+fleet do not upgrade together.
 
 ## Development
 
 ```bash
 composer install && vendor/bin/phpunit        # also runs inside a host's vendor/mgamadeus/ddd-agent-sandbox (host autoloader)
 docker run --rm -v "$PWD/runner:/src" -w /src golang:1.27.4-trixie sh -c 'go vet ./... && go test ./...'
+docker run --rm --init -v "$PWD/broker:/src" -w /src golang:1.27.4-trixie sh -c 'go vet ./... && go test -race ./...'
+docker run --rm --init -v "$PWD/deploy/compose/testkit:/src" -w /src golang:1.27.4-trixie go test -race ./...
 cd web && pnpm install && pnpm typecheck && pnpm test && pnpm build
 ```
+
+Compose test of the service (`deploy/compose/`, Docker with compose v2 and python3): `deploy/compose/up.sh` builds the
+images, generates throwaway keys outside the repository and starts broker (`api,edge`), transfer, two runners (one
+`service`, one `both`), a fake drive and a toolbox (test kit `deploy/compose/testkit`: `fakedrive`, `sbxtool`);
+`runner/test/service-e2e.sh` runs the end-to-end and negative checks against it (starts and stops the stack itself);
+`deploy/compose/down.sh` removes containers, networks and the keys. CI runs the PHP, runner, broker, test kit and web
+jobs.
 
 Untrusted input: no byte from a workspace is interpreted by the server (pictures decoded by `RasterImageDecoder`,
 documents parsed inside the sandbox, files served as untrusted content); raw sinks are listed with their reason in

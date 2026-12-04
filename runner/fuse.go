@@ -344,7 +344,7 @@ func (service *fuseService) alive() bool {
 func (service *fuseService) attach(session *Session, state *DriveState) error {
 	service.session.Store(session)
 	service.publish(state)
-	if err := service.command("bind", path.Join(session.runner.config.Workspace, DriveSpacesDir)); err != nil {
+	if err := service.command("bind", path.Join(session.config.Workspace, DriveSpacesDir)); err != nil {
 		service.detach(session)
 		return fmt.Errorf("bind: %w", err)
 	}
@@ -358,7 +358,7 @@ func (service *fuseService) detach(session *Session) error {
 	}
 	empty := map[string]*fuseView{}
 	service.views.Store(&empty)
-	return service.command("unbind", path.Join(session.runner.config.Workspace, DriveSpacesDir))
+	return service.command("unbind", path.Join(session.config.Workspace, DriveSpacesDir))
 }
 
 // namespaceArguments: the nsenter prefix that starts a command inside the holder's namespaces as uid.

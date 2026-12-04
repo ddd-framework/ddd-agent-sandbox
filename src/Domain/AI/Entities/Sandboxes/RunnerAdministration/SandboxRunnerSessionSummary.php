@@ -88,4 +88,53 @@ class SandboxRunnerSessionSummary
         $summary->shellCount = $reader->requireInt('shellCount');
         return $summary;
     }
+
+    /**
+     * A sandbox of the service's list (`GET /v1/sandboxes`: sandboxId, workspaceKey, state, pool, createdAt,
+     * lastActivityAt, runningExecs, memory, disk). Read leniently: a field the service leaves out stays at its default.
+     *
+     * @param array<string, mixed> $sandboxEntry
+     * @return static
+     */
+    public static function fromServiceSandbox(array $sandboxEntry): static
+    {
+        $summary = new static();
+        $summary->sessionId = (string)($sandboxEntry['sandboxId'] ?? '');
+        $summary->workspaceKey = (string)($sandboxEntry['workspaceKey'] ?? '');
+        $summary->createdAt = static::parseMomentOrNow($sandboxEntry['createdAt'] ?? null);
+        $summary->lastActivityAt = static::parseMomentOrNow($sandboxEntry['lastActivityAt'] ?? ($sandboxEntry['createdAt'] ?? null));
+        $memory = is_array($sandboxEntry['memory'] ?? null) ? $sandboxEntry['memory'] : [];
+        $summary->memoryBytes = (int)($memory['bytes'] ?? $memory['usedBytes'] ?? $sandboxEntry['memoryBytes'] ?? 0);
+        $summary->memoryPeakBytes = (int)($memory['peakBytes'] ?? $sandboxEntry['memoryPeakBytes'] ?? 0);
+        $summary->memoryLimitBytes = (int)($memory['limitBytes'] ?? $sandboxEntry['memoryLimitBytes'] ?? 0);
+        $summary->memoryMeasure = (string)($memory['measure'] ?? $sandboxEntry['memoryMeasure'] ?? '');
+        $disk = is_array($sandboxEntry['disk'] ?? null) ? $sandboxEntry['disk'] : [];
+        $summary->diskUsedBytes = (int)($disk['usedBytes'] ?? $sandboxEntry['diskUsedBytes'] ?? 0);
+        $summary->diskQuotaBytes = (int)($disk['limitBytes'] ?? $disk['quotaBytes'] ?? $sandboxEntry['diskQuotaBytes'] ?? 0);
+        $mountMode = (string)($sandboxEntry['mountMode'] ?? static::MOUNT_MODE_PLAIN);
+        $summary->mountMode = in_array($mountMode, [static::MOUNT_MODE_FUSE, static::MOUNT_MODE_PLAIN], true) ? $mountMode : static::MOUNT_MODE_PLAIN;
+        $summary->mountModeReason = (string)($sandboxEntry['mountModeReason'] ?? '');
+        $summary->mode = (string)($sandboxEntry['mode'] ?? '');
+        $summary->pod = (string)($sandboxEntry['pod'] ?? $sandboxEntry['pool'] ?? '');
+        $summary->runningExecCount = (int)($sandboxEntry['runningExecs'] ?? $sandboxEntry['runningExecCount'] ?? 0);
+        $summary->runningJobCount = (int)($sandboxEntry['runningJobs'] ?? $sandboxEntry['runningJobCount'] ?? 0);
+        $summary->shellCount = (int)($sandboxEntry['shellCount'] ?? 0);
+        return $summary;
+    }
+
+    /**
+     * @param mixed $moment
+     * @return DateTimeImmutable
+     */
+    protected static function parseMomentOrNow(mixed $moment): DateTimeImmutable
+    {
+        if (is_string($moment) && $moment !== '') {
+            try {
+                return new DateTimeImmutable($moment);
+            } catch (\Exception) {
+                // a moment the service writes differently: now
+            }
+        }
+        return new DateTimeImmutable();
+    }
 }

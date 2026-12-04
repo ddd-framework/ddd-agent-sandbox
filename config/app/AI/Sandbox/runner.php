@@ -17,6 +17,34 @@ return [
     'hostEnv' => 'AGENT_SANDBOX_RUNNER_HOST',
     'port' => 8080,
     'portEnv' => 'AGENT_SANDBOX_RUNNER_PORT',
+    // how new sessions reach a runner: 'direct' (the pods of `host` / `pools`, pod address pinned per session) or
+    // 'service' (the sandbox service API v1 below: API key for the control plane, a token per sandbox for the data
+    // plane). A live session keeps the transport it was claimed over until it ends, so switching back is the rollback.
+    'transport' => 'direct',
+    'transportEnv' => 'AGENT_SANDBOX_RUNNER_TRANSPORT',
+    // the sandbox service (transport 'service'); every value is replaced by its env variable when that is set
+    'service' => [
+        // the control-plane base URL, e.g. https://sandbox.example.com (create answers carry each sandbox's data URL)
+        'url' => null,
+        'urlEnv' => 'AGENT_SANDBOX_SERVICE_URL',
+        // the application's API key (sbk_<keyId>_<secret>); from the secret store only, never committed
+        'apiKey' => null,
+        'apiKeyEnv' => 'AGENT_SANDBOX_SERVICE_API_KEY',
+        // the pool to create in; null = the tenant's default pool (a named pool of the workspace rules wins)
+        'pool' => null,
+        'poolEnv' => 'AGENT_SANDBOX_SERVICE_POOL',
+        // headers of a gateway in front, sent with every call, e.g. ['X-Gateway-Token' => '…']; the env variable
+        // holds a JSON object ({"X-Gateway-Token": "…"})
+        'extraHeaders' => [],
+        'extraHeadersEnv' => 'AGENT_SANDBOX_SERVICE_EXTRA_HEADERS',
+        // the longest wait of one call on the service (create waiting for a pod, command start, one events poll),
+        // 0–60; behind a gateway that cuts after 10 s use 8
+        'waitSeconds' => 25,
+        'waitSecondsEnv' => 'AGENT_SANDBOX_SERVICE_WAIT_SECONDS',
+        // the lifetime asked for a sandbox token; null = the service's default (1 h)
+        'tokenTtlSeconds' => null,
+        'tokenTtlSecondsEnv' => 'AGENT_SANDBOX_SERVICE_TOKEN_TTL_SECONDS',
+    ],
     // further pools (another image or other hard limits), chosen per workspace by SandboxSessionRulesService:
     // ['reports' => ['host' => 'sandbox-runner-reports.sandbox.svc.cluster.local', 'port' => 8080]]
     'pools' => [],

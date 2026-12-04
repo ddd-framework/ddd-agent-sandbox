@@ -1,0 +1,113 @@
+# Roles api + edge in one Deployment: control plane (keys, tenants, quotas, token minting) and data-plane
+# edge (token check, route allow-list, unbuffered forwarding to the runner pods). Holds the signing key (Secret
+# `sandbox-signing-key`, never rendered) and the tenant file (ConfigMap, key hashes only). It polls every runner every
+# 2 s, so a restart loses nothing; after a start it answers create with 503 UNAVAILABLE + Retry-After
+# until it has polled every runner once.
+#
+# Version 0.7 requires exactly ONE replica and strategy Recreate (never two brokers at once, not even during a
+# rollout): replicas share no state, so two could bind one workspace key twice, exceed a tenant's quota, undo each
+# other's revokeOlder or lifetime extensions (see the known limits in README "Service mode"). Clients ride
+# out the short gap of a rollout (UNAVAILABLE before sending; the clients repeat starts and continues idempotently).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-broker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-broker
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox-broker
+        app.kubernetes.io/component: api-edge
+    spec:
+      serviceAccountName: sandbox-broker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 70   # an event long-poll lasts up to 60 s
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: broker
+          image: ghcr.io/ddd-framework/ddd-agent-sandbox-broker
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: BROKER_ROLES
+              value: api,edge
+            - name: BROKER_LISTEN
+              value: ":8080"
+            - name: BROKER_TENANTS_FILE
+              value: /etc/sandbox-broker/tenants.yaml
+            - name: BROKER_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/public-keys.json
+            - name: BROKER_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/signing-key.pem
+            - name: BROKER_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-key
+                  key: signing-key-id
+            # the transfer role as the runners reach it (they have no DNS: an address the overlay pins, see the renderer)
+            - name: BROKER_TRANSFER_URL
+              value: http://sandbox-transfer.sandbox-broker.svc:8080
+            - name: BROKER_LOG_FORMAT
+              value: json
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: tenants
+              mountPath: /etc/sandbox-broker
+              readOnly: true
+            - name: public-keys
+              mountPath: /etc/sandbox-auth
+              readOnly: true
+            - name: signing-key
+              mountPath: /run/secrets/sandbox-signing
+              readOnly: true
+      volumes:
+        - name: tenants
+          configMap:
+            name: sandbox-broker-tenants
+        - name: public-keys
+          configMap:
+            name: sandbox-auth-public-keys
+        - name: signing-key
+          secret:
+            secretName: sandbox-signing-key
+            defaultMode: 0400
+            items:
+              - key: signing-key.pem
+                path: signing-key.pem

@@ -8,8 +8,11 @@ use DDD\Domain\CloudDrive\Services\AI\External\ExternalDriveAgentStoreService;
 use DDD\Domain\AI\Entities\Drives\AgentDriveMount;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
+use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Sandboxes\Agents\Drive\SandboxDriveWorkspaceStoreService;
 use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
+use DDD\Domain\CloudDrive\Entities\AI\Mounts\DriveSpaceMount;
+use DDD\Domain\CloudDrive\Entities\Spaces\DriveSpace;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResult;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyChanges;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyEntry;
@@ -259,6 +262,57 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertSame('already up to date', $responses[0]['message']);
         self::assertFalse($responses[1]['ok']);
         self::assertSame('drive share is not known to the agent host', $responses[1]['message']);
+    }
+
+    public function testACommitTheDriveStoredButTheSandboxNeverConfirmedSaysExactlyThat(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setUploadInBackground(true);
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        $driveCommitResult = new DriveCommitResult();
+        $driveCommitResult->committedFiles = $this->buildFiles($this->buildFile('out/a.txt', 24, 700, null, hash('sha256', 'a'), 1));
+        $driveStore->fakeDriveWorkingCopiesService->nextCommitResult = $driveCommitResult;
+        $driveStore->fakeDriveRunnerClientService->pausedExecAnswer = [
+            'status' => 'DRIVE_REQUESTS',
+            'execId' => 'x_4',
+            'driveRequests' => [['requestId' => 'r1', 'verb' => 'commit', 'payload' => ['message' => 'save', 'changes' => [['path' => 'out/a.txt']]]]],
+        ];
+        $driveStore->fakeDriveRunnerClientService->continueFailure = SandboxRunnerException::fromRunner(0, SandboxRunnerException::NO_ANSWER, 'the sandbox did not confirm the answers');
+
+        try {
+            $sandboxWorkspacesService->runShellCommand('space-3', 'conversation-5', 'drive commit -m save', 30, false);
+            self::fail('no exception');
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            self::assertSame(SandboxRunnerException::NO_ANSWER, $sandboxRunnerException->runnerErrorCode, 'never repeated');
+            self::assertStringContainsString('the commit IS stored in the drive, but the sandbox did not confirm it', $sandboxRunnerException->getMessage());
+        }
+        self::assertCount(1, $driveStore->fakeDriveWorkingCopiesService->commitCalls, 'committed once');
+    }
+
+    public function testMountModesInTheClaimAreTheModesTheDriveToolsApply(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        // a space people outside the staff see, mounted read_write: the tools write it only with consent
+        $sharedSpace = new DriveSpace();
+        $sharedSpace->id = 60;
+        $sharedSpace->spaceKind = 'world';
+        $sharedSpace->title = 'World files';
+        $sharedSpace->audience = DriveSpace::AUDIENCE_SHARED;
+        $driveStore->fakeDriveSpacesService->spacesById[60] = $sharedSpace;
+        $sharedMount = new DriveSpaceMount();
+        $sharedMount->driveSpace = $sharedSpace;
+        $sharedMount->mountName = 'world';
+        $sharedMount->mode = AgentDriveMount::MODE_READ_WRITE;
+        $driveStore->fakeDriveSpaceMountResolverService->driveSpaceMounts->add($sharedMount);
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+
+        $mountModes = array_column($driveStore->fakeDriveRunnerClientService->driveClaimBlocks[0]['mounts'], 'mode', 'name');
+        self::assertSame(AgentDriveMount::MODE_WRITE_WITH_CONSENT, $mountModes['world'], 'drive status shows what the tools allow, not the raw mode');
+        self::assertSame(AgentDriveMount::MODE_READ_ONLY, $mountModes['library']);
     }
 
     public function testAPinIntoAMountReadsTheSpaceOfTheRequestWhenItsItemsNameNone(): void

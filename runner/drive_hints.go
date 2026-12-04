@@ -170,7 +170,7 @@ func (session *Session) commandHint(command, cwd string) *NotLocalHint {
 	if session.drive == nil {
 		return nil
 	}
-	workspace := session.runner.config.Workspace
+	workspace := session.config.Workspace
 	cwdRelative := ""
 	if rest, found := strings.CutPrefix(cwd, workspace+"/"); found {
 		cwdRelative = rest
@@ -191,7 +191,7 @@ func (session *Session) callHint(command, cwd string, misses []string) *NotLocal
 		return session.commandHint(command, cwd)
 	}
 	var patterns []missPattern
-	workspace := session.runner.config.Workspace
+	workspace := session.config.Workspace
 	cwdRelative, inside := strings.CutPrefix(cwd, workspace+"/")
 	if inside || cwd == workspace || cwd == "" {
 		if !inside {

@@ -1,0 +1,213 @@
+# sandbox broker
+
+The front of the sandbox service: one Go binary, standard library only,
+with three roles.
+
+| Role | Does | Holds | Reachable from |
+|---|---|---|---|
+| `api` | control plane: API key → tenant and scopes, create / list / get / patch / delete, token minting, inspect reads, `/v1/me`, `/v1/pools` | signing key, tenant file | the ingress |
+| `edge` | data plane: checks the sandbox token, finds the pod, forwards unbuffered (streams), route allow-list, header removal, body limits | signing key (internal tokens for the runner polls), the table | the ingress |
+| `transfer` | the runners' only way out: transfer token → the tenant's drive upstream with the tenant's credential, working-copy routes only | public keys, drive credentials | runner pods only |
+
+Version 1 runs `api,edge` in one process and `transfer` in another. No Kubernetes API, no database: runner pods come
+from the DNS of the pool's headless Service and are asked for their state.
+
+**Prerequisite of 0.7: exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`).
+Replicas share no state; with two, one workspace key can be bound twice, a tenant's quota exceeded, a `revokeOlder` or a
+lifetime extension undone (list in "Not in version 1"). `transfer` holds no state and may run with several replicas.
+
+## Run
+
+```
+broker                         # serve; configuration from the environment, flags override (-h)
+broker keygen -kid k2 -out DIR [-merge old/public-keys.json]   # signing-key.pem + public-keys.json
+broker apikey                  # a new sbk_… key and its line for the tenant file
+broker version
+```
+
+| Env | Default | Meaning |
+|---|---|---|
+| `BROKER_ROLES` | `api,edge` | roles of this process (`api`, `edge`, `transfer`) |
+| `BROKER_LISTEN` | `:8080` | api+edge; transfer alone listens here too |
+| `BROKER_TRANSFER_LISTEN` | `:8090` | transfer beside other roles |
+| `BROKER_METRICS_LISTEN` | `:9090` | `/metrics`, `/healthz` (`off`: none); never on the public listener |
+| `BROKER_TENANTS_FILE` | `/etc/sandbox-broker/tenants.yaml` | tenant file (below) |
+| `BROKER_SIGNING_KEY_FILE`, `BROKER_SIGNING_KEY_ID` | — | Ed25519 private key, PEM PKCS#8, and its key id (api, edge) |
+| `BROKER_PUBLIC_KEYS_FILE` | — | `{"keys":[{"kid","kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":<base64url>}]}` (`publicKey` base64 also read); the same file the runners read (`RUNNER_AUTH_PUBLIC_KEYS_FILE`) |
+| `BROKER_PUBLIC_URL` | from the request | base of the create answer's `url` |
+| `BROKER_TRANSFER_URL` | — | address of the transfer role, handed to the runner at bind (no transfer without it) |
+| `BROKER_TRUSTED_PROXIES` | — | CIDRs of the ingress; only their `X-Forwarded-For` counts (source ranges, audit) |
+| `BROKER_GATEWAY_HEADERS` | `X-Gateway-Token` | headers of a gateway in front, removed before forwarding |
+| `BROKER_GATEWAY_ID_HEADER` | — | header with a gateway's token id, written to the audit line |
+| `BROKER_POLL_INTERVAL` | `2s` | runner polls |
+| `BROKER_LOG_FORMAT` | `json` | operational log on stderr (`json`, `text`); audit lines always JSON on stdout |
+
+Image: `docker build -t ddd-agent-sandbox-broker --build-arg VERSION=X.Y.Z broker` — scratch, user 65534, needs no
+writable path (run with a read-only root), `go vet` and `go test` run in the build.
+
+## Tenant file
+
+```yaml
+apiVersion: v1
+issuer: sandbox.<cluster>
+pools:
+  default: {service: sandbox-runner.<namespace>.svc, runtimeClass: gvisor}   # or endpoints: [host, …]; internalPort 8081, dataPort 8080
+tenants:
+  - id: <application>                          # [a-z0-9-]{2,40}
+    keys:
+      - {id: k7f3a9c2d1e0, sha256: <64 hex>, scopes: [sandboxes:create, sandboxes:read, sandboxes:release, sandboxes:connect], sourceRanges: [], expiresAt: null}
+    pools: [default]
+    quota: {liveSandboxes: 4, createPerMinute: 60}           # controlPerMinute 600, dataPerMinute 1200 (per sandbox)
+    limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds
+    drive: {upstream: "http://<drive service>:8080", credentialFile: /secrets/drive/<application>}   # optional hosts: [further host names]
+    network: {mode: none}
+    audit: {commandText: hash}                 # or full
+```
+
+Read by a small YAML subset reader (`yaml.go`: block and flow mappings and sequences, quoted and plain scalars,
+comments; no anchors, tags or block scalars); unknown keys are refused. Scopes: `sandboxes:create`, `:read`,
+`:release`, `:connect`, `:inspect`. The file is read at start (no reload in version 1: a key change is a rollout).
+
+## Keys and tokens
+
+- API key `sbk_<12 key id>_<43 secret>`: the key id selects the entry, `sha256(key)` is compared in constant time
+  (an unknown id costs the same). `401 UNAUTHENTICATED`, `401 KEY_EXPIRED`, `403 SOURCE_NOT_ALLOWED`,
+  `403 FORBIDDEN` (scope).
+- Tokens: JWT, `alg` EdDSA only, header `kid`; claims `iss`, `aud`, `sub`, `tid`, `gen`, `scp`, `iat`, `exp`, `jti`.
+  `sandbox-data` (one sandbox, `exec|files|drive` or `read`, default 1 h, never past the sandbox's expiry),
+  `sandbox-internal` (`sub: broker`, 60 s, every call to a runner's port 8081), `sandbox-transfer` (one sandbox,
+  expires 300 s after the sandbox; renewed through PATCH when the lifetime is extended).
+- Rotation: add the new key id to the public-keys file of runners, edge and transfer (`keygen -merge`), switch
+  `BROKER_SIGNING_KEY_*` to it, remove the old key id after the longest token lifetime. `revokeOlder` on
+  `POST …/token` raises the sandbox's generation: older tokens answer `401 TOKEN_INVALID`.
+
+## Routes
+
+Control plane (`X-API-Key`):
+
+| Route | Scope |
+|---|---|
+| `POST /v1/sandboxes` | create; a live `workspaceKey` of the tenant answers `200 created: false` with `url` and a fresh token (`ifExists: fail` → `409 WORKSPACE_ACTIVE`); `waitSeconds` 0–60 waits for a free runner, then `503 CAPACITY_EXHAUSTED` + `Retry-After`; quota → `429 TENANT_QUOTA_EXCEEDED`; values above a tenant ceiling → `400 INVALID_LIMITS` (omitted values default to `min(default, ceiling)`: idle 900 s, token 3600 s); right after the broker's start `503 UNAVAILABLE` + `Retry-After` until every runner was polled once; a bind of unknown outcome that could not be cleared → `502 UPSTREAM_UNCLEAR` (repeat the create: the workspace key finds the sandbox) |
+| `GET /v1/sandboxes[?workspaceKey&limit&cursor]`, `GET /v1/sandboxes/{id}` | read |
+| `PATCH /v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, metadata?}` | create |
+| `DELETE /v1/sandboxes/{id}` | release (a second call `410` while this replica remembers it, else `404`) |
+| `POST /v1/sandboxes/{id}/token` `{ttlSeconds?, scope?, revokeOlder?}` | connect |
+| `GET /v1/sandboxes/{id}/{processes,events,history,disk}?limit` | inspect (the runner's administration reads; `history` = its exec list) |
+| `GET /v1/pools`, `GET /v1/me` | read, any |
+| `GET /healthz`, `GET /openapi.json`, `GET /swagger.json` | none (OpenAPI 3.1 of control and data plane) |
+
+Another tenant's sandbox id answers `404 SANDBOX_NOT_FOUND` on every route.
+
+`restoreState` (`none` | `running` | `done`, the runner's account) is always in the create answer (`none`
+on `created: true`), in `GET /v1/sandboxes/{id}` and in the list; a runner status without the field counts by its
+older `restored` flag (true → `running`, else `none`). On `created: false` and on `GET …/{id}` the broker asks
+the sandbox's runner for it (and for generation, expiry, metadata) instead of using the table's view of up to one poll
+ago; a runner that holds no such sandbox any more makes create bind a new one and GET answer `410`. Body: exactly one
+JSON value (data after it → `400 INVALID_BODY`). `PATCH {"metadata":{}}` empties the metadata. PATCH and token calls
+of one sandbox run one after the other (two extensions add up). An extension sends the new transfer token together
+with the sandbox's generation; a `409 GENERATION_STALE` (the table had not seen a raise) reads the runner and tries
+once more; a runner's `410` on PATCH, DELETE, token or inspect is `410 SANDBOX_GONE` at once. A runner's internal answer above 8 MiB (inspect) →
+`502 RUNNER_ANSWER_TOO_LARGE`, never a cut body. Like the edge: `503 UNAVAILABLE` only when nothing reached the runner,
+`502 UPSTREAM_UNCLEAR` when the call went out and no answer came.
+
+Data plane (`Authorization: Bearer <token>`, below `/v1/sandboxes/{id}`) — the allow-list in `edge.go`:
+`POST /restore` (64 MiB), `POST /execs` (1 MiB), `GET /execs`, `GET /execs/{execId}`, `GET /execs/{execId}/events`
+(NDJSON, flushed per read, `X-Accel-Buffering: no`), `POST /execs/{execId}/continue` (16 MiB), `POST …/kill` (64 KiB),
+`GET /files?path=`, `GET|PUT /files/{path}` (PUT ≤ 1 GiB, `411` without `Content-Length`), `GET /manifest`,
+`GET /drive/status`, `POST /drive/{stage,upload,commit,pull,materialize,merge,resolve,pin}` (16 MiB),
+`GET|PUT /drive/blobs/{sha256}`. Everything else, any other method included: `404 ROUTE_NOT_FOUND`, never forwarded.
+Removed before forwarding: hop-by-hop headers (and every header `Connection` names, every `Proxy-*`), `X-API-Key`,
+`Cookie`, `Forwarded`/`X-Forwarded-*`/`X-Real-Ip`, `Idempotency-Key`/`X-Idempotency-Key` (they would let Go's transport
+replay a POST), the gateway headers, every `X-Sandbox-*`. The token is forwarded; the runner checks it again. Rate:
+`dataPerMinute` per sandbox. A PUT needs the `Content-Length` header itself (`411` without it, also when not chunked).
+
+Outcome codes: `503 UNAVAILABLE` + `Retry-After` only when nothing was sent (dial error, no runner);
+`502 UPSTREAM_UNCLEAR` when the call reached the runner and its answer did not arrive (or no headers within 6 min): the
+outcome is unknown, the edge never repeats it — idempotent repeats are the client's (`clientExecId`; repeated
+`continue`). The edge itself repeats only calls without a body, and only after a dial error. A streamed body over the route's
+limit → `413 BODY_TOO_LARGE`. A runner that breaks off its answer after the headers breaks the client's answer off too
+(no clean end of a cut body).
+
+Errors: `{"error", "message", "requestId", …}`; every answer carries `X-Request-Id` (a valid client value is kept).
+
+## Table and allocation
+
+The broker polls `GET /internal/v1/status` of every runner of every pool every 2 s (and once on a miss; concurrent
+misses share one poll). A poll runs on its own context: a caller that leaves never marks the runners unreachable. A
+runner that misses a poll keeps its last answer (and sandbox) for 15 s but is never offered for a bind; a bind or PATCH
+counts as its latest answer. A runner that drops out of the DNS (readiness while it drains) but held a sandbox is still
+asked directly until it answers without the sandbox or misses the 15 s. What this broker bound, changed or released
+after a poll started wins over that poll's answers: a poll in flight never brings back a released sandbox nor an older
+generation or expiry.
+
+Allocation: `POST /internal/v1/bind` on an idle runner in random order, on its own context (a caller that leaves leaves
+no bind of unknown outcome; no further runner is tried for it). A `503` (busy, draining, broken), a `409` or a dial
+error → the next runner; a fresh pod's refused first connection is retried once after 200 ms. A bind whose answer did
+not come (call sent) binds the same runner again (the runner answers a repeated bind of its sandbox with `200`); if that
+stays unclear the broker releases that runner first and only then tries the next; if the release is unclear too, the
+create ends with `502 UPSTREAM_UNCLEAR` (the next poll finds the sandbox by its workspace key). Bind attempts end
+`waitSeconds` + 30 s after the start. Creates of one (tenant, workspace key) and PATCH/token calls of one sandbox are
+serialised (locks live only while held or waited for). Wrong pod: a runner answering `404 SANDBOX_NOT_FOUND` (a reused
+address) or not answering at all → one table refresh → `410 SANDBOX_GONE` if the sandbox is nowhere; a runner's own
+`410` passes through.
+
+## Time limits
+
+No `ReadTimeout`/`WriteTimeout` on the listeners (streams and transfers are long); instead every body read and every
+answer write renews a 60 s deadline: a client that sends or reads nothing for 60 s is cut, a slow but moving one is not.
+Headers: 10 s. The edge waits at most 6 min for a runner's answer headers (`502 UPSTREAM_UNCLEAR`); internal calls:
+status 1.5 s, bind 30 s, PATCH and inspect 15 s, release 2 min; transfer upstream headers 300 s.
+
+## Transfer
+
+The runner sends its drive transfers to `BROKER_TRANSFER_URL` as to an HTTP proxy (absolute-form request, header
+`X-Transfer-Token`). Forwarded only when: the token verifies (`sandbox-transfer`), its tenant has a drive, the method is
+GET/HEAD/PUT/POST, the path lies below `/drive-content/workingCopies/` (no dot segments, no encoded slash), the `Host`
+is the tenant's upstream host or one of `drive.hosts`. Otherwise `403 TRANSFER_REFUSED`. Forwarded to the tenant's
+upstream with the `Host` header unchanged, `Authorization: Bearer <tenant credential>`, `X-Drive-Token` passed,
+`X-Transfer-Token`/the runner's `Authorization`/`X-Sandbox-*`/hop-by-hop (and what `Connection` names, `Proxy-*`)/the
+client's `Forwarded`, `X-Forwarded-*`, `X-Real-Ip` removed (`X-Forwarded-For` is set to the peer) — the same shape as
+the nginx transfer proxy it replaces (the drive binds a working-copy token to the host of the credential). Metric and
+audit route: `GET|HEAD|PUT|POST|OTHER /drive-content/workingCopies/*` (a client's method text never becomes a label).
+An upstream that breaks off its answer breaks the runner's answer off too.
+
+Revocation: where `transfer` runs beside `api`/`edge` in one process it knows the table and refuses the token of a
+sandbox that is no longer live at once. Alone (the shipped Deployment) it has no table: a transfer token stays valid
+until 300 s after the sandbox's expiry, also after a release (known limit).
+
+## Audit and metrics
+
+One JSON line per call on stdout: time, request id, role, tenant, key id or token `jti`, sandbox id, route template,
+status, error code, duration, bytes in/out, source, gateway token id, exec id, SHA-256 of the command (text only with
+`audit.commandText: full`), SHA-256 of a file path. Never env values, output, file contents, tokens, keys or file
+names. Lifecycle lines (`kind: lifecycle`) for created and released. `/metrics` (own listener): requests by role,
+route and status; refusals by tenant and code; creations; capacity wait; live sandboxes by tenant and pool; runners by
+pool and state; table age. No sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
+listener's `api`).
+
+## Tests
+
+`go test ./...`, runners simulated by httptest fakes after the contract
+(`harness_test.go`): keys and constant-time compare, expiry and source ranges, scopes (key and token), tenant filter on
+every route, create answer and workspace key, allocation over busy and refusing runners, waiting for capacity, quota,
+rate limit and refill, route allow-list, header removal and the audit line, body limits and 411, unbuffered streams,
+reused pod address 404 → refresh → 410 and a lost pod, a runner's 410, `revokeOlder`, token checks and rotation with
+two key ids, transfer (forwarding, host, path, method, token, tenant), the table's grace, pools / health / OpenAPI /
+metrics, the YAML reader and the tenant file. Review round 0.7 (`review_fixes_test.go`, each red before
+its fix): unclear bind (same runner again; release before the next), a client leaving during a bind, `restoreState`,
+idempotency headers, 502 against 503 and the streamed 413, a broken-off answer, transfer labels / revocation / header
+removal, create before the first full poll, a poll with a canceled caller, a poll in flight during a release, the
+grace right after a bind, a runner missing from the DNS, lower tenant ceilings, an inspect answer over 8 MiB, trailing
+JSON, `metadata: {}`, the edge role label, PUT without `Content-Length`, the locks' lifetime, two concurrent
+extensions, a stalled body and a runner without headers.
+
+## Not in version 1
+
+Key reload without a rollout, warm-pool management, an audit API, queueing with fairness, network modes other than
+`none`, collecting the runners' `/metrics`, a limit of concurrent calls per tenant, lifecycle lines for expiry, drain
+and lost pods (needs a terminal event from the runner), revoking a transfer token in a `transfer`-only process.
+
+More than one `api,edge` replica (not supported in 0.7, no shared store): one workspace key bound twice (both in the
+list), a tenant's `liveSandboxes` exceeded (each replica counts only its own pending creates), `revokeOlder` of two
+replicas raising to the same generation (a token of the first stays valid), a lifetime extension computed from a stale
+expiry shortening an earlier one, a create on a replica that has not polled a bind of the other.

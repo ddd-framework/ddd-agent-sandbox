@@ -128,7 +128,7 @@ func (result *PullResult) merge(other *PullResult) {
 // initDrive sets up drive mode for a fresh session: the root-only state, the layout, the base map with its
 // materialisation, the mounts with SPACE.md and index, the mirror budget, the CLI socket.
 func (session *Session) initDrive(claim DriveClaim) (*PullResult, error) {
-	config := session.runner.config
+	config := session.config
 	if claim.SpaceID <= 0 {
 		return nil, fmt.Errorf("drive.spaceId is required")
 	}
@@ -151,7 +151,7 @@ func (session *Session) initDrive(claim DriveClaim) (*PullResult, error) {
 	switch claim.Transfer {
 	case "", "proxy":
 		state.Transfer = "stream"
-		if session.runner.transfer != nil {
+		if session.currentTransfer() != nil {
 			state.Transfer = "proxy"
 		}
 	case "stream":
@@ -573,7 +573,7 @@ func (session *Session) applyOwnChange(state *DriveState, change DriveChange, pr
 	}
 	// both sides changed
 	mergeable := entry != nil && entry.Local && entry.LinkTarget == "" && hasFile && state.hasBlob(entry.SHA256) &&
-		max(file.Size, entry.Size, change.Size) <= session.runner.config.DriveMergeMaxBytes
+		max(file.Size, entry.Size, change.Size) <= session.config.DriveMergeMaxBytes
 	if !mergeable {
 		session.recordConflict(state, relative, entry, change, "", hasFile && !isTextPath(relative), result)
 		return
@@ -1256,16 +1256,16 @@ func (session *Session) materializeOwn(state *DriveState, entry *DriveEntry, sha
 }
 
 func (session *Session) linkTree(relative, target, expect string) ([]byte, error) {
-	return session.driveHelper(nil, nil, "drive-link", session.runner.config.Workspace, relative, target, expect)
+	return session.driveHelper(nil, nil, "drive-link", session.config.Workspace, relative, target, expect)
 }
 
 func (session *Session) removeTree(relative, expect string) error {
-	_, err := session.driveHelper(nil, nil, "drive-remove", session.runner.config.Workspace, relative, expect)
+	_, err := session.driveHelper(nil, nil, "drive-remove", session.config.Workspace, relative, expect)
 	return err
 }
 
 func (session *Session) renameTree(from, to string) error {
-	_, err := session.driveHelper(nil, nil, "drive-rename", session.runner.config.Workspace, from, to)
+	_, err := session.driveHelper(nil, nil, "drive-rename", session.config.Workspace, from, to)
 	return err
 }
 
@@ -1419,7 +1419,7 @@ func (session *Session) Diff(relative string) (string, error) {
 	var extra []*os.File
 	hasBase := "0"
 	if entry != nil && entry.SHA256 != "" {
-		if entry.Size > session.runner.config.DriveMergeMaxBytes {
+		if entry.Size > session.config.DriveMergeMaxBytes {
 			return fmt.Sprintf("%s: %d bytes, too large for a diff; base sha256 %s\n", relative, entry.Size, entry.SHA256), nil
 		}
 		base, err := os.Open(state.cachePath(entry.SHA256))
@@ -1441,7 +1441,7 @@ func (session *Session) Diff(relative string) (string, error) {
 // a symlink the session planted cannot redirect them.
 
 func (session *Session) workspaceRoot() (*os.Root, error) {
-	return os.OpenRoot(session.runner.config.Workspace)
+	return os.OpenRoot(session.config.Workspace)
 }
 
 // rootOwnedDirectory checks that the drivespaces folder is still the runner's.
@@ -1555,7 +1555,7 @@ func (session *Session) closeDrive() error {
 	if session.drive == nil {
 		return nil
 	}
-	config := session.runner.config
+	config := session.config
 	// an operation still in flight finishes before the state goes, and none starts on it afterwards
 	session.drive.mutex.Lock()
 	defer session.drive.mutex.Unlock()

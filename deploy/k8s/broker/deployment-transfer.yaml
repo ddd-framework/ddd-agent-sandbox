@@ -1,0 +1,98 @@
+# Role transfer: the runners' only way out. Checks the sandbox transfer token (audience
+# sandbox-transfer, offline with the public key), forwards only GET/HEAD/PUT/POST below /drive-content/workingCopies/
+# to the token's tenant's drive upstream, replaces the token by that tenant's drive credential and passes the tenant's
+# drive host id. Never on the sandbox pool. Drive credentials: Secret `sandbox-drive-credentials`, one key per tenant id
+# (never rendered).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-transfer
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-transfer
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox-transfer
+        app.kubernetes.io/component: transfer
+    spec:
+      serviceAccountName: sandbox-broker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: transfer
+          image: ghcr.io/ddd-framework/ddd-agent-sandbox-broker
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: BROKER_ROLES
+              value: transfer
+            - name: BROKER_LISTEN
+              value: ":8080"
+            - name: BROKER_TENANTS_FILE
+              value: /etc/sandbox-broker/tenants.yaml
+            - name: BROKER_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/public-keys.json
+            - name: BROKER_LOG_FORMAT
+              value: json
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: tenants
+              mountPath: /etc/sandbox-broker
+              readOnly: true
+            - name: public-keys
+              mountPath: /etc/sandbox-auth
+              readOnly: true
+            - name: drive-credentials
+              mountPath: /secrets/drive
+              readOnly: true
+      volumes:
+        - name: tenants
+          configMap:
+            name: sandbox-broker-tenants
+        - name: public-keys
+          configMap:
+            name: sandbox-auth-public-keys
+        - name: drive-credentials
+          secret:
+            secretName: sandbox-drive-credentials
+            defaultMode: 0400

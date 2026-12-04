@@ -1,0 +1,47 @@
+# In: 8080 (data, token forwarded by the edge) and 8081 (internal: bind, status, release) from the broker pods only.
+# Out: the transfer role only (no DNS: the runners reach it by a pinned address). The caller rule on 8080 of
+# `sandbox-runner-isolation` stays only in mode `both` (a `direct` caller still exists); in mode `service` the overlay
+# empties it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-runner-from-broker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-runner
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-broker
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-broker
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-runner-to-transfer
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-runner
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-broker
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-transfer
+      ports:
+        - protocol: TCP
+          port: 8080

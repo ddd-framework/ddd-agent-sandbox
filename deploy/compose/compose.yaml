@@ -1,0 +1,145 @@
+# Compose test of the sandbox service: broker api+edge, broker transfer, two runners in
+# service mode (runner-a `service`, runner-b `both`), a fake drive with two drive hosts, a toolbox for probes past the
+# edge. Keys, tokens and credentials are generated at run time into SBX_IT_SECRETS (a throwaway folder outside the
+# repository, written by `sbxtool gen`); nothing secret is checked in.
+#
+#   deploy/compose/up.sh            builds the images, generates the keys, starts everything (prints the env to source)
+#   runner/test/service-e2e.sh      the end-to-end run plus the negative sections (starts and stops itself)
+#   deploy/compose/down.sh          stops and removes containers, networks and the secrets folder
+#
+# Networks: `public` = the ingress side (published ports bind to 127.0.0.1 only); `sandbox` (internal)
+# = broker ↔ runners ↔ transfer; `drive` (internal) = transfer ↔ drive. The runners sit on `sandbox` only, so their one
+# way out is the transfer role, and no runner port is published. What compose cannot do: forbid a container on
+# `sandbox` to open a runner port (the NetworkPolicy of the cluster does that); the toolbox uses exactly that gap to
+# prove that the runner checks every token itself.
+name: ${SBX_IT_PROJECT:-sbx-it}
+
+x-runner: &runner
+  image: sbx-it/runner:local
+  build:
+    context: ../../runner
+    dockerfile: ../deploy/compose/runner-dev.Dockerfile
+    args:
+      CONTRACT_VERSION: ${SBX_IT_CONTRACT_VERSION:-0.7.0-dev}
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [SETUID, SETGID, KILL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 1024
+  mem_limit: 2g
+  cpus: 1.5
+  tmpfs:
+    - /workspace:rw,exec,mode=0777,size=512m
+    - /tmp:rw,exec,mode=1777,size=128m
+    # 0755 on purpose: the runner sets its drive state directory to 0700 itself (the e2e run checks it)
+    - /var/lib/sandbox-drive:rw,mode=0755,size=128m
+  volumes:
+    - ${SBX_IT_SECRETS:?run deploy/compose/up.sh}/public:/etc/sandbox-auth:ro
+  networks:
+    sandbox:
+      aliases: [runner]
+
+x-broker-env: &broker-env
+  BROKER_LISTEN: ":8080"
+  BROKER_TENANTS_FILE: /etc/sandbox-broker/tenants.yaml
+  BROKER_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
+  BROKER_LOG_FORMAT: json
+
+x-broker: &broker
+  image: sbx-it/broker:local
+  build:
+    context: ../../broker
+  read_only: true
+  user: "65534:65534"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 256m
+
+services:
+  broker:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      BROKER_ROLES: api,edge
+      BROKER_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/signing-key.pem
+      BROKER_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_TRANSFER_URL: http://transfer:8080
+    volumes:
+      - ${SBX_IT_SECRETS}/tenants:/etc/sandbox-broker:ro
+      - ${SBX_IT_SECRETS}/public:/etc/sandbox-auth:ro
+      - ${SBX_IT_SECRETS}/signing:/run/secrets/sandbox-signing:ro
+    ports:
+      - "127.0.0.1:${SBX_IT_BROKER_PORT:-18480}:8080"
+    networks: [public, sandbox]
+
+  transfer:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      BROKER_ROLES: transfer
+    volumes:
+      - ${SBX_IT_SECRETS}/tenants:/etc/sandbox-broker:ro
+      - ${SBX_IT_SECRETS}/public:/etc/sandbox-auth:ro
+      - ${SBX_IT_SECRETS}/drive:/secrets/drive:ro
+    networks:
+      sandbox:
+        aliases: [transfer]
+      drive: {}
+
+  runner-a:
+    <<: *runner
+    environment:
+      RUNNER_API_MODE: service
+      RUNNER_AUTH_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
+      RUNNER_AUTH_ISSUER: sandbox.compose
+      RUNNER_DRIVE_STATE_DIR: /var/lib/sandbox-drive
+      RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"
+      RUNNER_SESSION_MEMORY_LIMIT_BYTES: "1073741824"
+      RUNNER_SESSION_TZ: UTC
+
+  runner-b:
+    <<: *runner
+    environment:
+      RUNNER_API_MODE: both
+      RUNNER_AUTH_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
+      RUNNER_AUTH_ISSUER: sandbox.compose
+      RUNNER_DRIVE_STATE_DIR: /var/lib/sandbox-drive
+      RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"
+      RUNNER_SESSION_MEMORY_LIMIT_BYTES: "1073741824"
+      RUNNER_SESSION_TZ: UTC
+
+  fakedrive:
+    image: sbx-it/testkit:local
+    build:
+      context: ./testkit
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      FAKEDRIVE_HOSTS_FILE: /etc/fakedrive/hosts.json
+      FAKEDRIVE_HOST_ID_HEADER: ${SBX_IT_HOST_ID_HEADER:-X-Drive-Host-Id}
+      FAKEDRIVE_REQUIRE_HOST_ID: ${SBX_IT_REQUIRE_HOST_ID:-0}
+    volumes:
+      - ${SBX_IT_SECRETS}/fakedrive:/etc/fakedrive:ro
+      - ${SBX_IT_SECRETS}/drive:/secrets/drive:ro
+    ports:
+      - "127.0.0.1:${SBX_IT_DRIVE_ADMIN_PORT:-18499}:8099"
+    networks:
+      drive:
+        aliases: [drive-a, drive-b]
+      public: {}
+
+  toolbox:
+    image: sbx-it/testkit:local
+    entrypoint: ["/sbxtool", "sleep"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [sandbox]
+
+networks:
+  public: {}
+  sandbox:
+    internal: true
+  drive:
+    internal: true

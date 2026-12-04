@@ -52,10 +52,14 @@ class SandboxesAdminService extends Service
     /** @var string Header that marks a cut text preview */
     public const string TRUNCATED_HEADER = 'X-Content-Truncated';
 
-    /** True when a runner host is configured (the screen shows "not set up" otherwise) */
+    /** True when a runner host (direct) or the sandbox service (service) is configured (the screen shows "not set up" otherwise) */
     public function isConfigured(): bool
     {
-        return $this->getSandboxRunnerClientService()->getRunnerPool()->host !== '';
+        $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
+        if ($sandboxRunnerClientService->isServiceTransport()) {
+            return $sandboxRunnerClientService->getServiceTransport()->getSettings()->findMissingSettings() === [];
+        }
+        return $sandboxRunnerClientService->getRunnerPool()->host !== '';
     }
 
     /** The runner and workspace side of the administration */

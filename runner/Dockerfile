@@ -16,7 +16,7 @@
 # image.yaml (app:agent-sandbox:render-image); this image carries no project content.
 
 ARG TOOLKIT=base
-ARG CONTRACT_VERSION=0.0.0-dev
+ARG CONTRACT_VERSION=0.7.0-dev
 # Debian 13.7 (trixie) package state of this date (snapshot.debian.org); bump it to take Debian security updates
 ARG DEBIAN_SNAPSHOT=20261120T000000Z
 

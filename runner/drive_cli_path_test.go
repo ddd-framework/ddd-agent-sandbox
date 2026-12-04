@@ -9,7 +9,7 @@ import (
 // and drive pin, while a path that exists from the shell's folder keeps its meaning.
 func TestCliDrivePathTriesTheWorkspace(t *testing.T) {
 	workspace := t.TempDir()
-	session := &Session{runner: &Runner{config: Config{Workspace: workspace}}, drive: &DriveState{
+	session := &Session{config: Config{Workspace: workspace}, runner: &Runner{config: Config{Workspace: workspace}}, drive: &DriveState{
 		Own: &DriveSpaceState{Entries: map[string]*DriveEntry{
 			"texte/einladung.md":                 {},
 			"work/conversation-7/texte/notiz.md": {},

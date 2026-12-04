@@ -4,6 +4,8 @@ package main
 // unpin need PHP (rights, caps, presigned URLs): the runner pauses the foreground exec that started the CLI, answers
 // the exec call with status DRIVE_REQUESTS, and continues when PHP posts the responses to …/execs/{seq}/continue. The
 // exec's timer stands still while a request waits. Inside a background job these verbs fail at once (no turn waits).
+// In the service mode the same pause is the event request in the exec's event log (events.go); POST
+// …/execs/{execId}/continue answers it and the event resumed follows.
 
 import (
 	"bufio"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -85,6 +88,18 @@ func (timer *pausableTimer) Resume() {
 	}
 }
 
+// Expire ends the time now, also while paused (a kill of the exec).
+func (timer *pausableTimer) Expire() {
+	timer.mutex.Lock()
+	defer timer.mutex.Unlock()
+	if timer.fired {
+		return
+	}
+	timer.timer.Stop()
+	timer.fired = true
+	close(timer.C)
+}
+
 func (timer *pausableTimer) Stop() {
 	timer.mutex.Lock()
 	defer timer.mutex.Unlock()
@@ -128,21 +143,48 @@ type execRun struct {
 	signal  chan struct{}
 	mutex   sync.Mutex
 	pending []*driveRequest
+	// answered: the requestIds a continue took, kept with the run (a repeated continue answers 202 without effect)
+	answered map[string]bool
 	// misses: opens of not-local mount files during this exec (placeholder FUSE)
 	misses callMisses
 	// history: the exec's entry in the session history (admin.go)
 	history *historyEntry
+	// events: the exec's event log (created at first use); killed: ended by POST …/kill
+	eventsOnce sync.Once
+	events     *eventLog
+	killed     atomic.Bool
 }
 
-func (run *execRun) addRequest(request *driveRequest) {
+// eventLog answers the exec's event log.
+func (run *execRun) eventLog() *eventLog {
+	run.eventsOnce.Do(func() { run.events = newEventLog(EventRingBytes) })
+	return run.events
+}
+
+// attachRecorder feeds the exec's output to its event log (session.go runExec, right after the recorder is made).
+func (run *execRun) attachRecorder(recorder *Recorder) {
+	recorder.attachEvents(run.eventLog())
+}
+
+// addRequest makes a drive request visible as one step: the timer pauses and the request event is written before
+// the request appears in pending (exec view, continue), all under the run's lock, so no reader can answer it before
+// its event exists. false: the exec's budget of drive requests is used up (EventRequestsMax, EventPinnedBytes) or the
+// exec ended; nothing was added.
+func (run *execRun) addRequest(request *driveRequest, deadline time.Time) bool {
 	run.mutex.Lock()
-	run.pending = append(run.pending, request)
-	run.mutex.Unlock()
+	defer run.mutex.Unlock()
 	run.timer.Pause()
+	if !run.eventLog().appendRequest(map[string]any{"kind": "drive", "deadline": deadline.UTC(),
+		"requests": []DriveRequestView{{RequestID: request.ID, Verb: request.Verb, Payload: request.Payload}}}) {
+		run.timer.Resume()
+		return false
+	}
+	run.pending = append(run.pending, request)
 	select {
 	case run.signal <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 // takeRequest removes a pending request; the timer resumes for it.
@@ -214,25 +256,39 @@ type DriveResponse struct {
 }
 
 // Continue applies PHP's responses, answers the waiting CLI calls and resumes the exec. Unknown ids are refused
-// before anything is applied.
+// before anything is applied. An id a continue already took is skipped: a continue whose ids were all answered
+// changes nothing and succeeds, so the caller may repeat it after an unclear outcome.
 func (session *Session) Continue(run *execRun, responses []DriveResponse) error {
 	run.mutex.Lock()
 	known := map[string]bool{}
 	for _, request := range run.pending {
 		known[request.ID] = true
 	}
-	run.mutex.Unlock()
 	for _, response := range responses {
-		if !known[response.RequestID] {
+		if !known[response.RequestID] && !run.answered[response.RequestID] {
+			run.mutex.Unlock()
 			return fmt.Errorf("unknown requestId")
 		}
 	}
+	run.mutex.Unlock()
+	type answer struct {
+		request *driveRequest
+		reply   cliReply
+	}
+	answers := []answer{}
 	for _, response := range responses {
 		request := run.takeRequestNoResume(response.RequestID)
 		if request == nil {
 			continue
 		}
-		request.reply <- session.applyDriveResponse(request, response)
+		answers = append(answers, answer{request: request, reply: session.applyDriveResponse(request, response)})
+	}
+	if len(answers) > 0 {
+		// before the CLI prints the outcome: resumed precedes the output of the answered calls
+		run.eventLog().appendPinned(EventResumed, nil)
+	}
+	for _, answered := range answers {
+		answered.request.reply <- answered.reply
 		run.timer.Resume()
 	}
 	return nil
@@ -244,6 +300,10 @@ func (run *execRun) takeRequestNoResume(id string) *driveRequest {
 	for index, request := range run.pending {
 		if request.ID == id {
 			run.pending = append(run.pending[:index], run.pending[index+1:]...)
+			if run.answered == nil {
+				run.answered = map[string]bool{}
+			}
+			run.answered[id] = true
 			return request
 		}
 	}
@@ -383,7 +443,7 @@ type cliReply struct {
 // serveDriveSocket listens for the drive CLI of this session (mode 0666: the session uid connects; the peer's uid is
 // checked per connection).
 func (session *Session) serveDriveSocket() error {
-	socket := session.runner.config.DriveSocket
+	socket := session.config.DriveSocket
 	os.Remove(socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -457,7 +517,7 @@ func (reader *limitedConnReader) Read(buffer []byte) (int, error) {
 
 // cliPath turns a CLI argument into a workspace-relative path (relative to the caller's cwd, or drive/<nodeId>).
 func (session *Session) cliPath(argument, cwd string) (string, bool) {
-	workspace := session.runner.config.Workspace
+	workspace := session.config.Workspace
 	if rest, found := strings.CutPrefix(argument, "drive/"); found {
 		if nodeID, err := strconv.ParseInt(rest, 10, 64); err == nil {
 			state := session.drive
@@ -498,7 +558,7 @@ func (session *Session) cliDrivePath(argument, cwd string) (string, bool) {
 	if filepath.IsAbs(argument) || strings.HasPrefix(argument, "drive/") || (ok && session.drive.namesDrivePath(relative)) {
 		return relative, ok
 	}
-	if fromWorkspace, found := session.cliPath(argument, session.runner.config.Workspace); found && session.drive.namesDrivePath(fromWorkspace) {
+	if fromWorkspace, found := session.cliPath(argument, session.config.Workspace); found && session.drive.namesDrivePath(fromWorkspace) {
 		return fromWorkspace, true
 	}
 	return relative, ok
@@ -668,11 +728,14 @@ func (session *Session) handleCLI(request cliRequest, pid int) cliReply {
 		}
 	}
 	driveRequest := &driveRequest{ID: "dr_" + randomHex(8), Verb: request.Verb, Payload: payload, reply: make(chan cliReply, 1)}
-	run.addRequest(driveRequest)
+	if !run.addRequest(driveRequest, time.Now().Add(session.config.DrivePauseLimit)) {
+		return cliReply{ExitCode: 1, Stderr: "drive " + request.Verb + ": this exec has used up its drive calls (" +
+			strconv.Itoa(EventRequestsMax) + "); run the next ones in a new exec\n"}
+	}
 	select {
 	case reply := <-driveRequest.reply:
 		return reply
-	case <-time.After(session.runner.config.DrivePauseLimit):
+	case <-time.After(session.config.DrivePauseLimit):
 		if run.takeRequest(driveRequest.ID) != nil {
 			return cliReply{ExitCode: 1, Stderr: "drive " + request.Verb + ": no answer from the agent host; nothing changed\n"}
 		}
@@ -780,7 +843,8 @@ func renderStatus(status DriveStatus, all bool) string {
 		if !mount.Streamed {
 			sync = "not mounted as a file system: only local files are here, the rest is in " + DriveIndexFile
 		}
-		fmt.Fprintf(&out, "mount %s · %s · %d files, %d local%s · as of change %d · %s\n",
+		// the claim carries the effective mode of the drive tools; the shell sees every mount read-only
+		fmt.Fprintf(&out, "mount %s · tools: %s · shell: read-only · %d files, %d local%s · as of change %d · %s\n",
 			path.Join(DriveSpacesDir, mount.Name), strings.ToLower(mount.Mode), mount.Files, mount.LocalFiles, pinned,
 			mount.Cursor, sync)
 	}

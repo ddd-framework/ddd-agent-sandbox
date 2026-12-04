@@ -16,6 +16,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxOffloadResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxProcess;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxProcesses;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSessionEvent;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSessionEvents;
@@ -67,6 +68,9 @@ class SandboxAdministrationService extends Service
 
     /** @var string[] runner address by session id, of the last runner listing (orphan sessions) */
     protected array $runnerAddressesBySessionId = [];
+
+    /** @var SandboxRunnerHandle[] the handle of each listed session (service: a sandbox of the service's list), by session id */
+    protected array $runnerHandlesBySessionId = [];
 
     /** @var iterable<SandboxWorkspaceActivity> */
     protected iterable $sandboxWorkspaceActivities = [];
@@ -149,7 +153,7 @@ class SandboxAdministrationService extends Service
         $directoryListing = null;
         if ($liveSession !== null) {
             try {
-                $directoryListing = $this->getSandboxRunnerClientService()->listDirectory($liveSession->runnerAddress, $liveSession->sessionId, $directoryPath);
+                $directoryListing = $this->getSandboxRunnerClientService()->listDirectory($liveSession->getRunnerHandle(), $directoryPath);
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if (in_array($sandboxRunnerException->runnerErrorCode, [SandboxRunnerException::FILE_NOT_FOUND, 'NOT_A_DIRECTORY', 'PATH_REFUSED'], true)) {
                     throw new NotFoundException('No such folder in the workspace');
@@ -192,7 +196,7 @@ class SandboxAdministrationService extends Service
         $liveSession = $this->findLiveSession($workspaceKey);
         if ($liveSession !== null) {
             try {
-                $fileBytes = $this->getSandboxRunnerClientService()->readFileBytes($liveSession->runnerAddress, $liveSession->sessionId, $relativePath);
+                $fileBytes = $this->getSandboxRunnerClientService()->readFileBytes($liveSession->getRunnerHandle(), $relativePath);
                 return substr($fileBytes, 0, $maxBytes + 1);
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if (in_array($sandboxRunnerException->runnerErrorCode, [SandboxRunnerException::FILE_NOT_FOUND, 'NOT_A_REGULAR_FILE', 'PATH_REFUSED'], true)) {
@@ -246,7 +250,7 @@ class SandboxAdministrationService extends Service
         if ($liveSession === null) {
             return $sandboxProcesses;
         }
-        $runnerProcesses = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findProcesses($liveSession->runnerAddress, $liveSession->sessionId));
+        $runnerProcesses = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findProcesses($liveSession->getRunnerHandle()));
         foreach ($runnerProcesses as $runnerProcess) {
             $sandboxProcess = new SandboxProcess();
             $sandboxProcess->pid = $runnerProcess->pid;
@@ -277,7 +281,7 @@ class SandboxAdministrationService extends Service
         if ($liveSession === null) {
             return $sandboxCommands;
         }
-        $execRecords = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findRecentExecs($liveSession->runnerAddress, $liveSession->sessionId, $limit));
+        $execRecords = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findRecentExecs($liveSession->getRunnerHandle(), $limit));
         foreach ($execRecords as $execRecord) {
             $sandboxCommand = new SandboxCommand();
             $sandboxCommand->seq = $execRecord->seq;
@@ -336,7 +340,7 @@ class SandboxAdministrationService extends Service
         if ($liveSession === null) {
             return $sandboxSessionEvents;
         }
-        $runnerEvents = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findSessionEvents($liveSession->runnerAddress, $liveSession->sessionId, $limit));
+        $runnerEvents = $this->readFromLiveSession(fn(): array => $this->getSandboxRunnerClientService()->findSessionEvents($liveSession->getRunnerHandle(), $limit));
         foreach ($runnerEvents as $runnerEvent) {
             $sandboxSessionEvent = new SandboxSessionEvent();
             $sandboxSessionEvent->occurredAt = $this->toDateTime($runnerEvent->occurredAt);
@@ -401,12 +405,12 @@ class SandboxAdministrationService extends Service
         }
         try {
             if ($uncachedRunnerSession !== null) {
-                $this->getSandboxRunnerClientService()->readJob($uncachedRunnerSession->runnerAddress, $uncachedRunnerSession->sessionId, $jobId, true);
+                $this->getSandboxRunnerClientService()->readJob($uncachedRunnerSession->getRunnerHandle(), $jobId, true);
                 return;
             }
             $sandboxWorkspacesService->readBackgroundJob($workspaceKey, $jobId, true);
         } catch (SandboxRunnerException $sandboxRunnerException) {
-            if ($sandboxRunnerException->runnerErrorCode === 'JOB_NOT_FOUND') {
+            if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::JOB_NOT_FOUND) {
                 throw new NotFoundException('No such job in the session');
             }
             if ($sandboxRunnerException->isSessionGone()) {
@@ -475,7 +479,7 @@ class SandboxAdministrationService extends Service
             return false;
         }
         try {
-            $this->getSandboxRunnerClientService()->releaseSession($uncachedRunnerSession->runnerAddress, $uncachedRunnerSession->sessionId);
+            $this->getSandboxRunnerClientService()->releaseSession($uncachedRunnerSession->getRunnerHandle());
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if (!$sandboxRunnerException->isSessionGone()) {
                 throw $sandboxRunnerException;
@@ -567,6 +571,9 @@ class SandboxAdministrationService extends Service
     protected function findRunnerSessionsByWorkspaceKey(): array
     {
         $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
+        if ($sandboxRunnerClientService->isServiceTransport()) {
+            return $this->findServiceSandboxesByWorkspaceKey();
+        }
         try {
             $runnerAddresses = $sandboxRunnerClientService->resolveRunnerAddresses();
         } catch (SandboxRunnerException $sandboxRunnerException) {
@@ -590,12 +597,43 @@ class SandboxAdministrationService extends Service
     }
 
     /**
+     * The live sandboxes of the tenant (one list call of the service's control plane), by workspace key. A service that
+     * does not answer gives none (logged), as a pod that does not answer leaves its session out.
+     *
+     * @return SandboxRunnerSessionSummary[] by workspace key
+     */
+    protected function findServiceSandboxesByWorkspaceKey(): array
+    {
+        $sandboxServiceRunnerTransportService = $this->getSandboxRunnerClientService()->getServiceTransport();
+        try {
+            $sandboxEntries = $sandboxServiceRunnerTransportService->listSandboxes();
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            DDDService::instance()->getLogger()->warning('sandboxAdministration: the sandbox service left out of the list: ' . $sandboxRunnerException->getMessage());
+            return [];
+        }
+        $runnerSessionsByKey = [];
+        foreach ($sandboxEntries as $sandboxEntry) {
+            $runnerSession = SandboxRunnerSessionSummary::fromServiceSandbox($sandboxEntry);
+            if ($runnerSession->sessionId === '' || $runnerSession->workspaceKey === '') {
+                continue;
+            }
+            $runnerSessionsByKey[$runnerSession->workspaceKey] = $runnerSession;
+            $this->runnerHandlesBySessionId[$runnerSession->sessionId] = $sandboxServiceRunnerTransportService->buildHandleOfListedSandbox($sandboxEntry);
+        }
+        return $runnerSessionsByKey;
+    }
+
+    /**
      * @param SandboxRunnerSessionSummary $runnerSession
      * @return SandboxRunnerClaim
      */
     protected function buildRunnerClaimOf(SandboxRunnerSessionSummary $runnerSession): SandboxRunnerClaim
     {
         $sandboxRunnerClaim = new SandboxRunnerClaim();
+        if (isset($this->runnerHandlesBySessionId[$runnerSession->sessionId])) {
+            $sandboxRunnerClaim->setRunnerHandle($this->runnerHandlesBySessionId[$runnerSession->sessionId]);
+            return $sandboxRunnerClaim;
+        }
         $sandboxRunnerClaim->runnerAddress = (string)($this->runnerAddressesBySessionId[$runnerSession->sessionId] ?? '');
         $sandboxRunnerClaim->sessionId = $runnerSession->sessionId;
         return $sandboxRunnerClaim;
@@ -613,8 +651,7 @@ class SandboxAdministrationService extends Service
         $cachedSession = $this->getSandboxWorkspacesService()->findSession($workspaceKey);
         if ($cachedSession !== null) {
             $sandboxRunnerClaim = new SandboxRunnerClaim();
-            $sandboxRunnerClaim->runnerAddress = $cachedSession->runnerAddress;
-            $sandboxRunnerClaim->sessionId = $cachedSession->sessionId;
+            $sandboxRunnerClaim->setRunnerHandle($cachedSession->getRunnerHandle());
             return $sandboxRunnerClaim;
         }
         $runnerSession = $this->findRunnerSessionsByWorkspaceKey()[$workspaceKey] ?? null;

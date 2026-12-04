@@ -243,14 +243,14 @@ func (session *Session) Upload(items []UploadItem) ([]UploadOutcome, error) {
 	if state == nil {
 		return nil, ErrDriveOff
 	}
-	client := session.runner.transfer
+	client := session.currentTransfer()
 	if client == nil || state.Transfer != "proxy" {
 		return nil, fmt.Errorf("no transfer proxy: read snapshots with GET …/drive/blobs/{sha256}")
 	}
 	outcomes := make([]UploadOutcome, len(items))
 	work := make(chan int)
 	var group sync.WaitGroup
-	for worker := 0; worker < session.runner.config.DriveTransferWorkers; worker++ {
+	for worker := 0; worker < session.config.DriveTransferWorkers; worker++ {
 		group.Add(1)
 		go func() {
 			defer group.Done()
@@ -270,7 +270,7 @@ func (session *Session) Upload(items []UploadItem) ([]UploadOutcome, error) {
 // prefetch downloads the blobs of changes that carry a URL and are not cached yet, in parallel (proxy transfer).
 // Failures are reported per path; the apply step then reports the blob as needed.
 func (session *Session) prefetch(state *DriveState, changes []DriveChange, result *PullResult) {
-	client := session.runner.transfer
+	client := session.currentTransfer()
 	if client == nil || state.Transfer != "proxy" {
 		return
 	}
@@ -286,8 +286,8 @@ func (session *Session) prefetch(state *DriveState, changes []DriveChange, resul
 	work := make(chan DriveChange)
 	var group sync.WaitGroup
 	var mutex sync.Mutex
-	limit := int64(session.runner.config.MaxFileBytes)
-	for worker := 0; worker < session.runner.config.DriveTransferWorkers; worker++ {
+	limit := int64(session.config.MaxFileBytes)
+	for worker := 0; worker < session.config.DriveTransferWorkers; worker++ {
 		group.Add(1)
 		go func() {
 			defer group.Done()

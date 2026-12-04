@@ -186,13 +186,17 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     public const string START_SCRIPT_NAME = 'start.sh';
 
     /** @var string The state-note line of the mounts under the placeholder FUSE */
-    public const string MOUNTS_LINE_FUSE = 'Mounted spaces (drivespaces/<name>/) are read-only; every file is listed there, and one that is not local answers "No data available" (ENODATA) when read: fetch it with `drive get <path>` or `drive pin <folder>`.';
+    public const string MOUNTS_LINE_FUSE = 'Mounted spaces (drivespaces/<name>/) are read-only for the shell; write there only through the drive tools, where the mount line says rw or write with consent. Every file is listed there, and one that is not local answers "No data available" (ENODATA) when read: fetch it with `drive get <path>` or `drive pin <folder>`.';
 
     /** @var string The state-note line of the mounts without the FUSE (the runner reports `plain`, or no status yet) */
-    public const string MOUNTS_LINE_PLAIN = 'Mounted spaces (drivespaces/<name>/) are read-only; only small text files and pinned folders are local, the rest is listed in .drive-index: fetch with `drive get <path>` or `drive pin <folder>`.';
+    public const string MOUNTS_LINE_PLAIN = 'Mounted spaces (drivespaces/<name>/) are read-only for the shell; write there only through the drive tools, where the mount line says rw or write with consent. Only small text files and pinned folders are local, the rest is listed in .drive-index: fetch with `drive get <path>` or `drive pin <folder>`.';
 
     /** @var string The files line of SPACE.md (the runner appends `sync: streamed` under its FUSE) */
     public const string SPACE_MD_FILES_LINE = 'files: %d · without a `sync: streamed` line below, only small text files and pinned folders are local and the rest is listed in .drive-index (drive get <path>, drive pin <folder>)';
+
+    /** @var string A `drive commit` whose commit the drive stored while the sandbox never confirmed the answer (%s: the
+     * code of the last failure) */
+    public const string COMMIT_NOT_CONFIRMED_MESSAGE = 'drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.';
 
     /** @var string The hint every conflict line ends with */
     public const string CONFLICT_HINT = 'see `drive status` and `drive diff <path>`, then decide with commitDriveChanges resolve <path>=mine|theirs|both:<new name>';
@@ -487,8 +491,8 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $mountClaims[] = [
                 'name' => $driveSpaceMount->mountName,
                 'spaceId' => (int)$mountSpace->id,
-                // an eval case on its scratch drive reads every further mount only (as the drive tools do)
-                'mode' => $scratchDriveSpace !== null ? AgentDriveMount::MODE_READ_ONLY : $driveSpaceMount->mode,
+                // the mode the drive tools apply (what `drive status` shows); the shell never writes a mount
+                'mode' => $this->buildEffectiveMountMode($driveSpaceMount, $scratchDriveSpace !== null),
                 'spaceMd' => $this->buildSpaceMd($driveSpaceMount),
                 'cursor' => $mountCursor,
                 'entries' => $mountEntries,
@@ -520,6 +524,34 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
+     * The write mode the drive tools apply to a mount (as ddd-clouddrive's CloudDriveAgentDriveStoreService builds it):
+     * an eval case on its scratch drive reads every further mount only, a space the acting audience may not write is
+     * read-only, a space people outside the staff see is written only with consent. The claim sends this mode, so the
+     * runner's `drive status` shows what the tools allow and not the resolver's raw mode.
+     *
+     * @param DriveSpaceMount $driveSpaceMount
+     * @param bool $isScratchDrive
+     * @return string one of AgentDriveMount::MODES
+     */
+    protected function buildEffectiveMountMode(DriveSpaceMount $driveSpaceMount, bool $isScratchDrive): string
+    {
+        $mountSpace = $driveSpaceMount->driveSpace;
+        $mountMode = $driveSpaceMount->mode;
+        if ($isScratchDrive || $mountSpace === null || !in_array($mountMode, AgentDriveMount::MODES, true)) {
+            return AgentDriveMount::MODE_READ_ONLY;
+        }
+        if ($mountMode !== AgentDriveMount::MODE_READ_ONLY
+            && !$this->getDriveSpacesService()->isWriteAllowedForAudience($mountSpace, $this->getDriveCallContextsService()->getCurrentAudience())
+        ) {
+            return AgentDriveMount::MODE_READ_ONLY;
+        }
+        if ($mountMode === AgentDriveMount::MODE_READ_WRITE && $mountSpace->isShared()) {
+            return AgentDriveMount::MODE_WRITE_WITH_CONSENT;
+        }
+        return $mountMode;
+    }
+
+    /**
      * After the runner took the claim: the session state is kept, the cursors acknowledged, blobs the runner names as
      * missing fetched once more, failures logged, the library's start.sh run once.
      */
@@ -536,7 +568,8 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         $sandboxDriveSessionState->driveSpaceId = $sandboxLiveClaim->driveSpaceId;
         $sandboxDriveSessionState->driveWorkingCopyId = $sandboxLiveClaim->driveWorkingCopyId;
         $sandboxDriveSessionState->mountStates = $sandboxLiveClaim->mountStates;
-        if (($claimAnswer['transfer'] ?? '') !== 'proxy') {
+        // a restore whose answer was lost (the service said `done` afterwards) reports no transfer and no missing blobs
+        if (($claimAnswer['transfer'] ?? '') !== 'proxy' && ($claimAnswer['restoreAnswerLost'] ?? false) !== true) {
             $this->getTimingLogger()->error(sprintf('sandboxWorkspace.drive workspace=%s: the runner has no transfer proxy (transfer=%s); contents stay not local', $sandboxSession->workspaceKey, (string)($claimAnswer['transfer'] ?? '')));
         }
         $this->runAsOperator($sandboxLiveClaim->operatorAccountId, function () use ($sandboxSession, $sandboxDriveSessionState, $sandboxLiveClaim, $claimAnswer): void {
@@ -561,14 +594,39 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
+     * The claim attached to a live sandbox of the key (service transport, `created: false`): the session's drive state
+     * stays as another process stored it. Without one (the shared cache lost it) a state is noted from the claim, but
+     * no cursor is acknowledged and no start script runs: the sandbox holds the base map of its own restore, and the
+     * next pull brings what changed since the cursors the drive service has.
+     */
+    public function attachLiveSession(SandboxSession $sandboxSession, SandboxLiveClaim $sandboxLiveClaim): void
+    {
+        if (!$sandboxLiveClaim instanceof SandboxDriveClaim) {
+            throw new InternalErrorException('The drive store attaches only its own claims.');
+        }
+        if ($this->findSessionState($sandboxSession) !== null) {
+            return;
+        }
+        $sandboxDriveSessionState = new SandboxDriveSessionState();
+        $sandboxDriveSessionState->workspaceKey = $sandboxSession->workspaceKey;
+        $sandboxDriveSessionState->sessionId = $sandboxSession->sessionId;
+        $sandboxDriveSessionState->agentSpaceId = $sandboxLiveClaim->agentSpaceId;
+        $sandboxDriveSessionState->operatorAccountId = $sandboxLiveClaim->operatorAccountId;
+        $sandboxDriveSessionState->driveSpaceId = $sandboxLiveClaim->driveSpaceId;
+        $sandboxDriveSessionState->driveWorkingCopyId = $sandboxLiveClaim->driveWorkingCopyId;
+        $sandboxDriveSessionState->mountStates = $sandboxLiveClaim->mountStates;
+        $this->storeSessionState($sandboxDriveSessionState);
+        $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive workspace=%s: attached to the live sandbox %s without a stored drive state; the state was noted from the claim', $sandboxSession->workspaceKey, $sandboxSession->sessionId));
+    }
+
+    /**
      * The library's start.sh, once per session (files shell, cwd /workspace). A failure is logged, never fails the claim.
      */
     protected function runStartScript(SandboxSession $sandboxSession, string $mountName): void
     {
         try {
             $execAnswer = $this->getSandboxRunnerClientService()->execute(
-                $sandboxSession->runnerAddress,
-                $sandboxSession->sessionId,
+                $sandboxSession->getRunnerHandle(),
                 'sh ' . escapeshellarg('/workspace/' . AgentDriveMount::MOUNTED_SPACES_FOLDER . '/' . $mountName . '/' . static::START_SCRIPT_NAME),
                 SandboxSession::FILES_SHELL_NAME,
                 '/workspace',
@@ -1394,7 +1452,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     protected function readRunnerFileOrNull(SandboxSession $sandboxSession, string $path, SandboxCallChangeBudget $sandboxCallChangeBudget): ?string
     {
         try {
-            return $this->getSandboxRunnerClientService()->readFileBytesWithin($sandboxSession->runnerAddress, $sandboxSession->sessionId, $path, $sandboxCallChangeBudget->getRemainingSeconds());
+            return $this->getSandboxRunnerClientService()->readFileBytesWithin($sandboxSession->getRunnerHandle(), $path, $sandboxCallChangeBudget->getRemainingSeconds());
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::FILE_NOT_FOUND) {
                 return null;
@@ -1413,7 +1471,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             return null;
         }
         try {
-            return $this->getSandboxRunnerClientService()->readDriveBlobBytes($sandboxSession->runnerAddress, $sandboxSession->sessionId, $sha256, $sandboxCallChangeBudget->getRemainingSeconds());
+            return $this->getSandboxRunnerClientService()->readDriveBlobBytes($sandboxSession->getRunnerHandle(), $sha256, $sandboxCallChangeBudget->getRemainingSeconds());
         } catch (SandboxRunnerException $sandboxRunnerException) {
             if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::BLOB_NOT_FOUND || $sandboxRunnerException->runnerStatusCode === 404) {
                 return null;
@@ -2047,19 +2105,50 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $rounds++;
             $responses = [];
             $acknowledgements = [];
+            $hasStoredCommit = false;
             foreach ((array)($execAnswer['driveRequests'] ?? []) as $driveRequest) {
                 $answer = $sandboxDriveSessionState !== null
                     ? $this->answerDriveRequest($sandboxSession, $sandboxDriveSessionState, (array)$driveRequest, $conversationKey)
                     : ['response' => ['requestId' => (string)($driveRequest['requestId'] ?? ''), 'ok' => false, 'message' => 'this session has no drive on the agent host'], 'acknowledgements' => []];
                 $responses[] = $answer['response'];
                 array_push($acknowledgements, ...$answer['acknowledgements']);
+                $hasStoredCommit = $hasStoredCommit || ((((array)$driveRequest)['verb'] ?? '') === 'commit' && ($answer['response']['ok'] ?? false) === true);
             }
-            $execAnswer = $this->getSandboxRunnerClientService()->continueExec($sandboxSession->runnerAddress, $sandboxSession->sessionId, (int)($execAnswer['seq'] ?? 0), $responses, $timeoutSeconds);
+            try {
+                $execAnswer = $this->getSandboxRunnerClientService()->continueExec($sandboxSession->getRunnerHandle(), static::findExecReference($execAnswer), $responses, $timeoutSeconds);
+            } catch (SandboxRunnerException $sandboxRunnerException) {
+                if (!$hasStoredCommit) {
+                    throw $sandboxRunnerException;
+                }
+                // the drive holds the commit, the sandbox never took its answer: say exactly that (not "nothing changed")
+                throw SandboxRunnerException::fromRunner(
+                    $sandboxRunnerException->runnerStatusCode,
+                    $sandboxRunnerException->runnerErrorCode,
+                    sprintf(static::COMMIT_NOT_CONFIRMED_MESSAGE, $sandboxRunnerException->runnerErrorCode),
+                    $sandboxRunnerException->runnerErrorBody
+                );
+            }
             if ($acknowledgements !== [] && $sandboxDriveSessionState !== null) {
                 $this->runAsOperator($sandboxDriveSessionState->operatorAccountId, fn() => $this->acknowledgePulls($acknowledgements));
             }
         }
         return $execAnswer;
+    }
+
+    /**
+     * The reference of a paused command that `continue` names: the exec id over the service transport, the runner's
+     * `seq` over the direct one.
+     *
+     * @param array<string, mixed> $execAnswer a DRIVE_REQUESTS answer
+     * @return int|string
+     */
+    public static function findExecReference(array $execAnswer): int|string
+    {
+        $execId = $execAnswer['execId'] ?? null;
+        if (is_string($execId) && $execId !== '') {
+            return $execId;
+        }
+        return (int)($execAnswer['seq'] ?? 0);
     }
 
     /**
@@ -2245,7 +2334,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             }
         } elseif ($sandboxDriveSessionState !== null) {
             foreach ($sandboxDriveSessionState->mountStates->getElements() as $sandboxDriveMountState) {
-                $lines[] = sprintf('drivespaces/%s/: mounted space %d, read-only', $sandboxDriveMountState->mountName, $sandboxDriveMountState->driveSpaceId);
+                $lines[] = sprintf('drivespaces/%s/: mounted space %d, read-only for the shell', $sandboxDriveMountState->mountName, $sandboxDriveMountState->driveSpaceId);
             }
         }
         if ($sandboxDriveSessionState !== null && $sandboxDriveSessionState->mountStates->count() > 0) {
@@ -2836,7 +2925,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     protected function callRunnerDrive(SandboxSession $sandboxSession, string $method, string $driveCall, ?array $body = null): array
     {
-        return $this->getSandboxRunnerClientService()->callDrive($sandboxSession->runnerAddress, $sandboxSession->sessionId, $method, $driveCall, $body);
+        return $this->getSandboxRunnerClientService()->callDrive($sandboxSession->getRunnerHandle(), $method, $driveCall, $body);
     }
 
     // ---------------------------------------------------------------------------------------------------------------

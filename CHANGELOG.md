@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased
+
+- **Contract 0.7 (breaking for mixed versions):** `SandboxRunnerContract::CONTRACT_VERSION` and
+  `MINIMUM_CONTRACT_VERSION` are 0.7.0; the runner built without the release flag reports `0.7.0-dev` (`runner/version.go`,
+  `runner/Dockerfile`). `check-runner` refuses a 0.6.x runner beside this package and a 0.7 runner beside 0.6.x: deploy
+  the runner of 0.7 first, then the PHP release.
+- **Transport `service` (PHP client):** the runners can be reached through the sandbox service API v1 beside the pods
+  directly. Port `SandboxRunnerTransport` with `SandboxDirectRunnerTransportService` (the transport of 0.6, unchanged in
+  behaviour) and `SandboxServiceRunnerTransportService` (API key for the control plane, `url` + token per sandbox for
+  the data plane, `extraHeaders`, `waitSeconds`); setting `AI.Sandbox.runner.transport` (`direct` default) and
+  `AI.Sandbox.runner.service.*` with env overrides. Commands are started and their events followed with a cursor
+  (heartbeats, `gap`, cut connections, drive `request` → the drive store's answers → `continue`), optional output
+  listener. Retries: token refresh once on `TOKEN_EXPIRED` or `TOKEN_INVALID`, `429 RATE_LIMITED` waited for (at most
+  60 s per call), `SANDBOX_GONE` / `SANDBOX_NOT_FOUND` → create and restore, `CAPACITY_EXHAUSTED` /
+  `TENANT_QUOTA_EXCEEDED` → own idle sandboxes released once, unreachable → once, the restore of a fresh pod with
+  pauses; create, the exec start (random `clientExecId` per start) and `continue` over the outage window (more than 5
+  failures in a row AND at least 60 s). "Not sent" is only the own connection that never opened and the edge's
+  `503 UNAVAILABLE`; `502 UPSTREAM_UNCLEAR` may have run. Redirects are never followed. A live sandbox of the key
+  (`created: false`) or a restore answered `ALREADY_RESTORED` is never released for an own failure
+  (`SandboxRunnerClaim::$isSelfCreated` false): its `restoreState` decides (`done` → attached,
+  `SandboxRunnerClaim::$isAttached`; `running` → waited for 1 s / at most 60 s, then `409 NOT_RESTORED`; `none` →
+  restored here); an unclear restore reads `restoreState` instead of releasing. New port method
+  `SandboxLiveWorkspaceStore::attachLiveSession()` (a live store implementation adds it). `check-runner`, `sessions` and the administration use the control plane in `service` mode;
+  the contract check there is the API version (`SandboxServiceContract`), not the runner's package minor.
+- **Sandbox service (runner and broker):** the runner serves `RUNNER_API_MODE` `direct` (default, the 0.6 contract),
+  `service` (token-checked sandbox routes, internal routes on 8081) or `both`; the broker (`broker/`, roles `api,edge`
+  and `transfer`) is the service API v1 in front of it. Contract of 0.7 after the review: `restoreState`
+  (`none`|`running`|`done`) in create and `GET /v1/sandboxes/{id}`; exec start and drive routes `409 NOT_RESTORED`
+  before `done`; `clientExecId` on `POST …/execs` (a repeat answers `200` with the first start); a repeated `continue`
+  answers `202` without effect; `503 UNAVAILABLE` only when nothing was sent, `502 UPSTREAM_UNCLEAR` when the outcome is
+  open (the edge strips `Idempotency-Key` and repeats no call with a body); create `503 UNAVAILABLE` + `Retry-After`
+  until the broker polled every runner once after its start. In mode `both` the direct routes never see a service
+  sandbox, and a sandbox without `transfer` in its bind has none. Details: `runner/README.md` "Service mode",
+  `broker/README.md`.
+- **Deploy of the service (0.7 prerequisite): exactly one broker replica, strategy `Recreate`**
+  (`deploy/k8s/broker`). `render-deploy` refuses `brokerReplicas` other than 1, requires `brokerDigest`
+  (`sha256:<64 hex>`) and `transferClusterIP` in mode `both`/`service`, renders an empty caller list as `ingress: []`,
+  writes `drive-ingress-from-transfer.example.yaml` (in no overlay) and prints the order: broker, runner overlay, drive
+  ingress. Upgrade of a running service: runner → broker → PHP.
+- **Broker image and service tests:** the release also publishes `ghcr.io/ddd-framework/ddd-agent-sandbox-broker:X.Y.Z`
+  (`broker version` prints the release; hosts pin it by digest). Compose test of the service in `deploy/compose/`
+  (`up.sh`, `down.sh`, test kit `fakedrive` / `sbxtool`) with the end-to-end run `runner/test/service-e2e.sh`; CI runs
+  the broker and the test kit (`go vet`, `go test -race`) beside PHP, runner and web.
+- **Breaking (PHP API):** every per-session method of `SandboxRunnerClientService` takes a `SandboxRunnerHandle`
+  instead of `(runnerAddress, sessionId)`; `SandboxSession` / `SandboxRunnerClaim` carry it (`getRunnerHandle()`,
+  `setRunnerHandle()`); a cached session of 0.6 reads as a `direct` handle. `continueExec()` takes the exec reference
+  (`seq` or `execId`). Hosts that call only `SandboxWorkspacesService` and the stores are unaffected.
+
 ## 0.6.1
 
 - **Runs beside ddd-agents 0.15 and ddd-clouddrive 0.11** (Composer: dev `^0.15.0` / `^0.11.0`, conflict outside

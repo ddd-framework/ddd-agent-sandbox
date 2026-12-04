@@ -38,10 +38,25 @@ class SandboxRunnerContractTest extends TestCase
         }
     }
 
-    public function testTheContractVersionIsThePackageVersion(): void
+    /**
+     * At a release the constant is the package version (the release workflow refuses anything else). Between releases
+     * composer.json keeps the last released version (only the release sets it) while the constant may already name the
+     * contract being built: never older than the package, at most the next minor or patch.
+     */
+    public function testTheContractVersionIsThePackageVersionOrTheOneBeingBuilt(): void
     {
         $composerJson = json_decode((string)file_get_contents(dirname(__DIR__, 3) . '/composer.json'), true);
-        self::assertSame(SandboxRunnerContract::extractCoreVersion($composerJson['version']), SandboxRunnerContract::CONTRACT_VERSION);
+        $packageVersion = (string)SandboxRunnerContract::extractCoreVersion($composerJson['version']);
+        self::assertGreaterThanOrEqual(0, version_compare(SandboxRunnerContract::CONTRACT_VERSION, $packageVersion));
+        [$packageMajor, $packageMinor] = array_map('intval', explode('.', $packageVersion));
+        [$contractMajor, $contractMinor] = array_map('intval', explode('.', SandboxRunnerContract::CONTRACT_VERSION));
+        self::assertSame($packageMajor, $contractMajor);
+        self::assertLessThanOrEqual($packageMinor + 1, $contractMinor);
+    }
+
+    public function testADevRunnerOfTheContractIsCompatible(): void
+    {
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion(SandboxRunnerContract::CONTRACT_VERSION . '-dev'));
     }
 
     public function testHealthzIsRead(): void

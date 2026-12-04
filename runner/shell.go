@@ -155,8 +155,7 @@ type Shell struct {
 
 // StartShell starts bash under the session's uid in cwd.
 func StartShell(session *Session, name, cwd string) (*Shell, error) {
-	runner := session.runner
-	config := runner.config
+	config := session.config
 	stdinReader, stdinWriter, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -336,7 +335,7 @@ func (shell *Shell) executeLocked(commandText, cwd string, timer *pausableTimer,
 		outcome.timedOut = true
 		killNewDescendants(shell.pid, before)
 		grace := make(chan struct{})
-		graceTimer := time.AfterFunc(shell.session.runner.config.KillGrace, func() { close(grace) })
+		graceTimer := time.AfterFunc(shell.session.config.KillGrace, func() { close(grace) })
 		answered := waitStatus(grace)
 		graceTimer.Stop()
 		if !answered {

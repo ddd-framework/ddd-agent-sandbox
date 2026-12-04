@@ -1,0 +1,26 @@
+# `sandbox-broker`: the service URL of the applications (in-cluster first, an Ingress later). `sandbox-transfer`: the
+# runners' transfer endpoint; the runners have no DNS, so the overlay may pin its ClusterIP (and the runners map the
+# name to it with a hostAlias).
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-broker
+spec:
+  selector:
+    app.kubernetes.io/name: sandbox-broker
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-transfer
+spec:
+  selector:
+    app.kubernetes.io/name: sandbox-transfer
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

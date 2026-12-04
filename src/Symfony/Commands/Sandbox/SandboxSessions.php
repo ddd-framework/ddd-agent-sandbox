@@ -116,6 +116,7 @@ class SandboxSessions extends Command
             $sessionRows[] = [
                 'workspaceKey' => $sandboxSession->workspaceKey,
                 'pool' => $sandboxSession->poolName,
+                'transport' => $sandboxSession->getTransportName(),
                 'runner' => $sandboxSession->runnerAddress,
                 'sessionId' => $sandboxSession->sessionId,
                 'claimedAt' => gmdate('Y-m-d H:i:s', $sandboxSession->claimedAt) . ' UTC',
@@ -127,7 +128,7 @@ class SandboxSessions extends Command
             $output->writeln((string)json_encode(['sessions' => $sessionRows], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
             return;
         }
-        $symfonyStyle->table(['workspace', 'pool', 'runner', 'session', 'claimed', 'idle s', 'conversations'], array_map('array_values', $sessionRows));
+        $symfonyStyle->table(['workspace', 'pool', 'transport', 'runner', 'session', 'claimed', 'idle s', 'conversations'], array_map('array_values', $sessionRows));
     }
 
     protected function printExpiry(SymfonyStyle $symfonyStyle, SandboxWorkspacesService $sandboxWorkspacesService, bool $dryRun): void

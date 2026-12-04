@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -31,6 +30,11 @@ func (api *API) driveSession(writer http.ResponseWriter, request *http.Request) 
 	if !ok {
 		return nil, nil, false
 	}
+	// a bound sandbox serves the drive routes only after its restore (the drive state is set up there)
+	if !session.service.restoredOrRefuse(writer) {
+		end()
+		return nil, nil, false
+	}
 	if session.drive == nil {
 		end()
 		writeError(writer, http.StatusConflict, "DRIVE_MODE_OFF", "the session was claimed without mode drive")
@@ -40,13 +44,7 @@ func (api *API) driveSession(writer http.ResponseWriter, request *http.Request) 
 }
 
 func decodeBody(writer http.ResponseWriter, request *http.Request, target any, limit int64) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, limit))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(writer, http.StatusBadRequest, "INVALID_BODY", "the body does not match the drive contract (README, Protocol)")
-		return false
-	}
-	return true
+	return decodeJSON(writer, request, target, limit, "the body does not match the drive contract (README, Protocol)")
 }
 
 func driveFailure(writer http.ResponseWriter, err error) {
@@ -252,13 +250,13 @@ func (api *API) drivePutBlob(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusLengthRequired, "LENGTH_REQUIRED", "PUT needs a Content-Length")
 		return
 	}
-	limit := int64(api.runner.config.MaxFileBytes)
+	limit := int64(session.config.MaxFileBytes)
 	if request.ContentLength > limit {
 		writeError(writer, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "the blob exceeds RUNNER_MAX_FILE_BYTES")
 		return
 	}
-	if _, free, _, err := statfsBytes(api.runner.config.DriveStateDir); err == nil &&
-		request.ContentLength > free-api.runner.config.FreeReserve {
+	if _, free, _, err := statfsBytes(session.config.DriveStateDir); err == nil &&
+		request.ContentLength > free-session.config.FreeReserve {
 		writeError(writer, http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED", "the cache volume cannot hold the blob")
 		return
 	}

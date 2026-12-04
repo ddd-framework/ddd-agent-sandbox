@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes\Drive;
 
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Tests\AgentSandbox\Fakes\FakeSandboxRunnerClientService;
 
@@ -34,6 +35,9 @@ class FakeDriveRunnerClientService extends FakeSandboxRunnerClientService
     /** @var array<int, array<int, array<string, mixed>>> the responses of every continue call */
     public array $continuedResponses = [];
 
+    /** @var SandboxRunnerException|null thrown by the next continue (the sandbox never confirmed the answers) */
+    public ?SandboxRunnerException $continueFailure = null;
+
     public function claimDriveSession(string $runnerAddress, string $workspaceKey, array $environment, array $driveBlock): array
     {
         if (isset($this->sessionIdsByAddress[$runnerAddress])) {
@@ -49,9 +53,9 @@ class FakeDriveRunnerClientService extends FakeSandboxRunnerClientService
         return ['sessionId' => $sessionId, 'uid' => 10001, 'workspace' => '/workspace', 'mode' => 'drive', 'transfer' => 'proxy', 'drive' => $this->claimDriveResult];
     }
 
-    public function callDrive(string $runnerAddress, string $sessionId, string $method, string $driveCall, ?array $body = null): array
+    public function callDrive(SandboxRunnerHandle $runnerHandle, string $method, string $driveCall, ?array $body = null): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->driveCalls[] = ['method' => $method, 'call' => $driveCall, 'body' => $body];
         $answers = $this->driveAnswersByCall[$driveCall] ?? [];
         if ($answers === []) {
@@ -60,22 +64,27 @@ class FakeDriveRunnerClientService extends FakeSandboxRunnerClientService
         return count($answers) > 1 ? array_shift($this->driveAnswersByCall[$driveCall]) : $answers[0];
     }
 
-    public function execute(string $runnerAddress, string $sessionId, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background): array
+    public function execute(SandboxRunnerHandle $runnerHandle, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background, ?callable $outputListener = null): array
     {
         if ($this->pausedExecAnswer !== null && str_starts_with($command, 'drive ')) {
-            $this->requireSession($runnerAddress, $sessionId);
+            [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
             $this->executedCommands[] = $command;
             $pausedExecAnswer = $this->pausedExecAnswer;
             $this->pausedExecAnswer = null;
             return $pausedExecAnswer;
         }
-        return parent::execute($runnerAddress, $sessionId, $command, $shellName, $cwd, $timeoutSeconds, $background);
+        return parent::execute($runnerHandle, $command, $shellName, $cwd, $timeoutSeconds, $background, $outputListener);
     }
 
-    public function continueExec(string $runnerAddress, string $sessionId, int $seq, array $responses, int $timeoutSeconds): array
+    public function continueExec(SandboxRunnerHandle $runnerHandle, int|string $execReference, array $responses, int $timeoutSeconds, ?callable $outputListener = null): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->continuedResponses[] = $responses;
+        if ($this->continueFailure !== null) {
+            $continueFailure = $this->continueFailure;
+            $this->continueFailure = null;
+            throw $continueFailure;
+        }
         return ['status' => 'OK', 'exitCode' => 0, 'durationMs' => 3, 'cwd' => '/workspace', 'stdout' => ['head' => 'done', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
     }
 

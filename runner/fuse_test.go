@@ -88,7 +88,7 @@ func TestStreamedMountsKeepBlobsInTheCache(t *testing.T) {
 func TestStreamedHintUsesMissesForMounts(t *testing.T) {
 	state := streamedState()
 	state.Own.Entries["data/big.bin"] = &DriveEntry{Path: "data/big.bin", SHA256: "ee", Size: 31 << 20}
-	session := &Session{runner: &Runner{config: Config{Workspace: "/workspace"}}, drive: state}
+	session := &Session{config: Config{Workspace: "/workspace"}, runner: &Runner{config: Config{Workspace: "/workspace"}}, drive: state}
 	hint := session.callHint("cat drivespaces/library/Media/Clip.mp4 data/big.bin; ls drivespaces/library/Brand", "/workspace",
 		[]string{"drivespaces/library/Media/Clip.mp4"})
 	if hint == nil || hint.Source != "fuse" || hint.Count != 2 || hint.Paths[0].Path != "data/big.bin" ||

@@ -126,6 +126,9 @@ type Recorder struct {
 	// noSpace: a stream said "No space left on device" (ENOSPC of a full workspace tmpfs)
 	noSpace     bool
 	noSpaceTail [2][]byte
+	// events: the exec's event log (execs.go), fed with stdout and stderr lines; nil until attached
+	events         *eventLog
+	eventSplitters [2]eventSplitter
 }
 
 // NoSpaceMessage is what tools print for ENOSPC; the runner reads it as the hard workspace limit.
@@ -169,6 +172,14 @@ func (stream recorderStream) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// attachEvents feeds every later output chunk to the event log as stdout and stderr lines.
+func (recorder *Recorder) attachEvents(log *eventLog) {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	recorder.events = log
+	recorder.eventSplitters = [2]eventSplitter{{eventType: EventStdout}, {eventType: EventStderr}}
+}
+
 // Stdout is the writer of the stdout stream.
 func (recorder *Recorder) Stdout() io.Writer { return recorderStream{recorder: recorder} }
 
@@ -184,6 +195,13 @@ func (recorder *Recorder) write(stderr bool, data []byte) {
 	} else {
 		recorder.stdout.write(data)
 		recorder.scanNoSpace(0, data)
+	}
+	if recorder.events != nil {
+		stream := 0
+		if stderr {
+			stream = 1
+		}
+		recorder.eventSplitters[stream].write(recorder.events, data)
 	}
 	if recorder.spill != nil {
 		recorder.writeSpill(data)
@@ -258,6 +276,10 @@ func (recorder *Recorder) Snapshot() RecordedOutput {
 func (recorder *Recorder) Finish() RecordedOutput {
 	recorder.mutex.Lock()
 	defer recorder.mutex.Unlock()
+	if recorder.events != nil {
+		recorder.eventSplitters[0].flush(recorder.events)
+		recorder.eventSplitters[1].flush(recorder.events)
+	}
 	output := RecordedOutput{Stdout: recorder.stdout.view(), Stderr: recorder.stderr.view()}
 	truncated := output.Stdout.Truncated || output.Stderr.Truncated
 	if truncated && recorder.spill == nil && !recorder.spillFailed {

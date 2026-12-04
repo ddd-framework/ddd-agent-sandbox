@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes;
 
+use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 
@@ -64,9 +65,9 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return ['sessionId' => $sessionId, 'uid' => 10001, 'workspace' => '/workspace', 'restoredFiles' => count($inlineFiles)];
     }
 
-    public function execute(string $runnerAddress, string $sessionId, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background): array
+    public function execute(SandboxRunnerHandle $runnerHandle, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background, ?callable $outputListener = null): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->executedCommands[] = $command;
         if (str_starts_with($command, 'rm -f -- ')) {
             foreach (str_getcsv(substr($command, strlen('rm -f -- ')), ' ', "'") as $removedPath) {
@@ -79,24 +80,24 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return ['status' => 'OK', 'exitCode' => 0, 'durationMs' => 5, 'cwd' => $cwd ?? '/workspace', 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
     }
 
-    public function readFileBytes(string $runnerAddress, string $sessionId, string $relativePath): string
+    public function readFileBytes(SandboxRunnerHandle $runnerHandle, string $relativePath): string
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         if (!isset($this->filesBySessionId[$sessionId][$relativePath])) {
             throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::FILE_NOT_FOUND, 'no such file');
         }
         return $this->filesBySessionId[$sessionId][$relativePath];
     }
 
-    public function readFileBytesWithin(string $runnerAddress, string $sessionId, string $relativePath, int $timeoutSeconds): string
+    public function readFileBytesWithin(SandboxRunnerHandle $runnerHandle, string $relativePath, int $timeoutSeconds): string
     {
         $this->filePathsReadWithin[] = $relativePath;
-        return $this->readFileBytes($runnerAddress, $sessionId, $relativePath);
+        return $this->readFileBytes($runnerHandle, $relativePath);
     }
 
-    public function readDriveBlobBytes(string $runnerAddress, string $sessionId, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
+    public function readDriveBlobBytes(SandboxRunnerHandle $runnerHandle, string $sha256, int $timeoutSeconds = self::DEFAULT_CALL_TIMEOUT_SECONDS): string
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->driveBlobsRead[] = $sha256;
         if (!isset($this->driveBlobsBySha256[$sha256])) {
             throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::BLOB_NOT_FOUND, 'no such blob in the cache (stage first)');
@@ -104,16 +105,16 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return $this->driveBlobsBySha256[$sha256];
     }
 
-    public function writeFileBytes(string $runnerAddress, string $sessionId, string $relativePath, string $bytes, ?string $mode = null, ?string $mtime = null): array
+    public function writeFileBytes(SandboxRunnerHandle $runnerHandle, string $relativePath, string $bytes, ?string $mode = null, ?string $mtime = null): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->filesBySessionId[$sessionId][$relativePath] = $bytes;
         return ['path' => $relativePath, 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes)];
     }
 
-    public function readManifest(string $runnerAddress, string $sessionId): array
+    public function readManifest(SandboxRunnerHandle $runnerHandle): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $manifestFiles = [];
         foreach ($this->filesBySessionId[$sessionId] as $path => $bytes) {
             $manifestFiles[] = ['path' => $path, 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes), 'mtime' => '2026-11-24T11:00:00Z', 'mode' => '0644'];
@@ -121,9 +122,9 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return ['files' => $manifestFiles, 'count' => count($manifestFiles), 'totalBytes' => 0];
     }
 
-    public function releaseSession(string $runnerAddress, string $sessionId): array
+    public function releaseSession(SandboxRunnerHandle $runnerHandle): array
     {
-        $this->requireSession($runnerAddress, $sessionId);
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         unset($this->sessionIdsByAddress[$runnerAddress], $this->filesBySessionId[$sessionId]);
         return ['released' => true, 'durationMs' => 1];
     }
@@ -138,11 +139,17 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         }
     }
 
-    protected function requireSession(string $runnerAddress, string $sessionId): void
+    /**
+     * @return array{0: string, 1: string} the runner address and session id of the handle
+     */
+    protected function requireSession(SandboxRunnerHandle $runnerHandle): array
     {
+        $runnerAddress = $runnerHandle->getAddress();
+        $sessionId = $runnerHandle->sandboxId;
         if (($this->sessionIdsByAddress[$runnerAddress] ?? null) !== $sessionId) {
             throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::SESSION_NOT_FOUND, 'no such session');
         }
+        return [$runnerAddress, $sessionId];
     }
 
     public function isSandboxEnabled(): bool

@@ -24,11 +24,39 @@ func memoryHog(arguments []string) {
 }
 
 func newMemoryRunner(t *testing.T, mode string) *testRunner {
+	return newMemoryRunnerWithLimit(t, mode, 96<<20)
+}
+
+func newMemoryRunnerWithLimit(t *testing.T, mode string, limitBytes int64) *testRunner {
 	return newTestRunner(t, func(config *Config) {
-		config.MemoryLimitBytes = 96 << 20
+		config.MemoryLimitBytes = limitBytes
 		config.MemoryInterval = 50 * time.Millisecond
 		config.MemoryMode = mode
 	})
+}
+
+// memoryTestLimit: the session limit of TestMemoryLimitStopsSession. 96 MiB, unless the processes a session runs before
+// any command (the helper re-executed from the test binary, the shell) take a large part of it already: under -race the
+// test binary holds about 70 MB RSS where the plain one holds a few MB, so a 16 MiB allocation on top crossed 96 MiB.
+// The limit then stays 80 MiB above that base: the 16 MiB allocation fits, the 256 MiB one does not. Only the test's
+// limit follows the base; the runner's measure and kill are what they are in production.
+func memoryTestLimit(t *testing.T) int64 {
+	probe := newMemoryRunnerWithLimit(t, MemoryRSS, 0)
+	session := probe.claim("memory-base")
+	probe.exec(session, map[string]any{"command": "true"})
+	bound, err := probe.runner.Session(session)
+	if err != nil {
+		t.Fatalf("the probe session %s: %v", session, err)
+	}
+	var base int64
+	for attempt := 0; attempt < 10; attempt++ {
+		if used, err := bound.memoryUsage(); err == nil && used > base {
+			base = used
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	probe.call("DELETE", "/v1/sessions/"+session, nil)
+	return max(int64(96<<20), base+80<<20)
 }
 
 func stderrHead(answer map[string]any) string {
@@ -41,7 +69,8 @@ func TestMemoryLimitStopsSession(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("the rss measure counts the processes of the session uid: needs root")
 	}
-	tr := newMemoryRunner(t, MemoryRSS)
+	limit := memoryTestLimit(t)
+	tr := newMemoryRunnerWithLimit(t, MemoryRSS, limit)
 	session := tr.claim("memory")
 	tr.exec(session, map[string]any{"command": "mkdir -p sub && cd sub"})
 	started := time.Now()
@@ -50,7 +79,7 @@ func TestMemoryLimitStopsSession(t *testing.T) {
 		t.Fatalf("exec past the memory limit: %v after %s", answer, time.Since(started))
 	}
 	memory := answer["memory"].(map[string]any)
-	if memory["limitBytes"].(float64) != 96<<20 || memory["usedBytes"].(float64) <= 96<<20 || memory["measure"] != MemoryRSS ||
+	if memory["limitBytes"].(float64) != float64(limit) || memory["usedBytes"].(float64) <= float64(limit) || memory["measure"] != MemoryRSS ||
 		!strings.Contains(stderrHead(answer), "memory limit of the sandbox session exceeded") {
 		t.Fatalf("memory report: %v / %q", memory, stderrHead(answer))
 	}

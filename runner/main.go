@@ -66,6 +66,17 @@ func main() {
 		logger.Error("configuration invalid", "error", err.Error())
 		os.Exit(2)
 	}
+	// the drive state directory is closed to sessions from the start, whatever mode its mount brought
+	if err := ensureDriveStateDir(config.DriveStateDir); err != nil {
+		logger.Error("drive state directory", "error", err.Error())
+		os.Exit(2)
+	}
+	if config.servesService() {
+		if runner.auth, err = loadKeySet(config.AuthPublicKeysFile); err != nil {
+			logger.Error("configuration invalid", "error", err.Error())
+			os.Exit(2)
+		}
+	}
 	// a container restart keeps the emptyDir: wipe what an earlier process left
 	if err := runner.Wipe(); err != nil {
 		runner.state = StateBroken
@@ -74,12 +85,33 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + config.Port,
-		Handler:           (&API{runner: runner}).Handler(),
+		Handler:           PublicHandler(runner),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	var internal *http.Server
+	if config.servesService() {
+		// the internal port, broker only (bind, status, release, PATCH, administration reads, /metrics)
+		internal = &http.Server{
+			Addr:              ":" + config.InternalPort,
+			Handler:           InternalHandler(runner),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		go func() {
+			if err := internal.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("internal server failed", "error", err.Error())
+				os.Exit(1)
+			}
+		}()
+	}
+	// the reaper: idle release, and in service mode the hard deadline of a sandbox (checked more often)
+	reapEvery := 15 * time.Second
+	if config.servesService() {
+		reapEvery = 5 * time.Second
+	}
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(reapEvery)
 		for range ticker.C {
 			runner.ReapIdle()
 		}
@@ -88,6 +120,15 @@ func main() {
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		<-stop
+		if config.servesService() {
+			// no bind from now on; the bound sandbox runs until its release or the end of the grace
+			runner.Drain(config.DrainGrace)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			internal.Shutdown(ctx)
+			server.Shutdown(ctx)
+			return
+		}
 		logger.Info("shutting down", "state", runner.State())
 		runner.mutex.Lock()
 		session := runner.session
@@ -99,7 +140,8 @@ func main() {
 		defer cancel()
 		server.Shutdown(ctx)
 	}()
-	logger.Info("runner started", "port", config.Port, "privileged", privileged, "state", runner.State(),
+	logger.Info("runner started", "port", config.Port, "apiMode", config.APIMode, "internalPort", internalPortOf(config),
+		"privileged", privileged, "state", runner.State(),
 		"uidBase", config.UIDBase, "uidSpan", config.UIDSpan, "quotaBytes", config.QuotaBytes,
 		"quotaWatchMode", config.QuotaWatchMode, "quotaMountsOwn", runner.quotaMountsOwn,
 		"transferProxy", runner.transfer != nil, "memoryMeasure", runner.memory.mode,
@@ -108,4 +150,11 @@ func main() {
 		logger.Error("server failed", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+func internalPortOf(config Config) string {
+	if config.servesService() {
+		return config.InternalPort
+	}
+	return ""
 }

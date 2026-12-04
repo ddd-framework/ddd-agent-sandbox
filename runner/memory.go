@@ -290,7 +290,7 @@ func (session *Session) largestProcesses() []MemoryProcess {
 // too). Above the limit it ends every process of the session; a session that stays above it without growing (files in
 // a memory disk) is not killed again for that.
 func (session *Session) watchMemory() {
-	config := session.runner.config
+	config := session.config
 	if config.MemoryLimitBytes <= 0 || session.runner.memory.mode == MemoryOff {
 		return
 	}
@@ -341,7 +341,7 @@ func (session *Session) memoryExceeded(used int64) {
 		jobs = append(jobs, job)
 	}
 	session.mutex.Unlock()
-	config := session.runner.config
+	config := session.config
 	report := &MemoryReport{UsedBytes: used, LimitBytes: config.MemoryLimitBytes, Measure: session.runner.memory.mode,
 		Largest: session.largestProcesses()}
 	session.mutex.Lock()

@@ -96,6 +96,34 @@ type Config struct {
 	// comes from a root-only file (RUNNER_TRANSFER_PROXY_TOKEN_FILE); it never reaches a session (no env, no argv).
 	TransferProxyURL   string
 	TransferProxyToken string
+	// Service mode (README "Service mode"): APIMode direct (0.6.1, default), service (signed tokens, internal port) or
+	// both. AuthPublicKeysFile holds the broker's Ed25519 public keys by key id; AuthIssuer, when set, must match `iss`.
+	APIMode            string
+	InternalPort       string
+	AuthPublicKeysFile string
+	AuthIssuer         string
+	// Lifetimes of a bound sandbox: defaults when bind names none, ceilings for what bind and PATCH may ask
+	ServiceIdle        time.Duration
+	ServiceMaxIdle     time.Duration
+	ServiceLifetime    time.Duration
+	ServiceMaxLifetime time.Duration
+	// ServiceMaxExec: the ceiling of a foreground and a background exec in a bound sandbox (1800 s)
+	ServiceMaxExec time.Duration
+	// DrainGrace: after SIGTERM a service runner refuses binds and waits this long for the release of its sandbox
+	DrainGrace time.Duration
+}
+
+// API modes.
+const (
+	ModeDirect  = "direct"
+	ModeService = "service"
+	ModeBoth    = "both"
+)
+
+// servesDirect: the 0.6.1 routes on PORT; servesService: the token-checked routes and the internal port.
+func (config Config) servesDirect() bool { return config.APIMode != ModeService }
+func (config Config) servesService() bool {
+	return config.APIMode == ModeService || config.APIMode == ModeBoth
 }
 
 func splitList(value string) []string {
@@ -260,7 +288,79 @@ func LoadConfig() (Config, error) {
 			config.DefaultEnv[name] = value
 		}
 	}
-	return config, loadDriveConfig(&config)
+	if err := loadDriveConfig(&config); err != nil {
+		return config, err
+	}
+	return config, loadServiceConfig(&config)
+}
+
+func loadServiceConfig(config *Config) error {
+	config.APIMode = envString("RUNNER_API_MODE", ModeDirect)
+	if config.APIMode != ModeDirect && config.APIMode != ModeService && config.APIMode != ModeBoth {
+		return fmt.Errorf("RUNNER_API_MODE must be direct, service or both")
+	}
+	config.InternalPort = envString("RUNNER_INTERNAL_PORT", "8081")
+	config.AuthPublicKeysFile = envString("RUNNER_AUTH_PUBLIC_KEYS_FILE", "")
+	config.AuthIssuer = envString("RUNNER_AUTH_ISSUER", "")
+	if config.servesService() && config.AuthPublicKeysFile == "" {
+		return fmt.Errorf("RUNNER_API_MODE %s needs RUNNER_AUTH_PUBLIC_KEYS_FILE", config.APIMode)
+	}
+	if config.servesService() && config.InternalPort == config.Port {
+		return fmt.Errorf("RUNNER_INTERNAL_PORT must differ from PORT")
+	}
+	durations := []struct {
+		name     string
+		fallback int
+		target   *time.Duration
+	}{
+		{"RUNNER_SERVICE_IDLE_SECONDS", 900, &config.ServiceIdle},
+		{"RUNNER_SERVICE_MAX_IDLE_SECONDS", 7200, &config.ServiceMaxIdle},
+		{"RUNNER_SERVICE_LIFETIME_SECONDS", 86400, &config.ServiceLifetime},
+		{"RUNNER_SERVICE_MAX_LIFETIME_SECONDS", 7 * 86400, &config.ServiceMaxLifetime},
+		{"RUNNER_SERVICE_MAX_EXEC_SECONDS", 1800, &config.ServiceMaxExec},
+		{"RUNNER_DRAIN_SECONDS", 120, &config.DrainGrace},
+	}
+	for _, entry := range durations {
+		value, err := envInt(entry.name, entry.fallback)
+		if err != nil {
+			return err
+		}
+		*entry.target = time.Duration(value) * time.Second
+	}
+	if config.ServiceIdle < time.Second || config.ServiceLifetime < time.Second || config.ServiceMaxExec < time.Second {
+		return fmt.Errorf("RUNNER_SERVICE_IDLE_SECONDS, RUNNER_SERVICE_LIFETIME_SECONDS and RUNNER_SERVICE_MAX_EXEC_SECONDS must be at least 1")
+	}
+	config.ServiceMaxIdle = max(config.ServiceMaxIdle, config.ServiceIdle)
+	config.ServiceMaxLifetime = max(config.ServiceMaxLifetime, config.ServiceLifetime)
+	return nil
+}
+
+// SandboxLimits are the limits a bind asks for; zero means the pod's own value.
+type SandboxLimits struct {
+	MemoryBytes    int64 `json:"memoryBytes,omitempty"`
+	WorkspaceBytes int64 `json:"workspaceBytes,omitempty"`
+	MaxExecSeconds int   `json:"maxExecSeconds,omitempty"`
+}
+
+// limitedConfig answers the configuration a bound sandbox runs with: its limits, never above the pod's ceilings. The
+// foreground ceiling of a sandbox is ServiceMaxExec, not the 180 s of direct mode.
+func limitedConfig(base Config, limits SandboxLimits) Config {
+	config := base
+	if limits.WorkspaceBytes > 0 {
+		config.QuotaBytes = min(limits.WorkspaceBytes, base.QuotaBytes)
+	}
+	if limits.MemoryBytes > 0 && base.MemoryLimitBytes > 0 {
+		config.MemoryLimitBytes = min(limits.MemoryBytes, base.MemoryLimitBytes)
+	}
+	maxExec := base.ServiceMaxExec
+	if limits.MaxExecSeconds > 0 {
+		maxExec = min(time.Duration(limits.MaxExecSeconds)*time.Second, maxExec)
+	}
+	config.MaxTimeout = maxExec
+	config.MaxJobTimeout = min(base.MaxJobTimeout, maxExec)
+	config.DefaultTimeout = min(base.DefaultTimeout, config.MaxTimeout)
+	config.DefaultJobTimeout = min(base.DefaultJobTimeout, config.MaxJobTimeout)
+	return config
 }
 
 func loadDriveConfig(config *Config) error {
