@@ -121,14 +121,6 @@
             ]
         },
         {
-            "key": "Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.",
-            "text": "Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.",
-            "hint": "Agent-facing refusal of a shell command: every shell of the sandbox workspace still runs a command, of this conversation or of other conversations that share the workspace; nothing was run. check_delegations is a tool name and stays as it is.",
-            "origins": [
-                "SandboxWorkspacesService::runDetachableCommandInConversationShell"
-            ]
-        },
-        {
             "key": "Every shell of this workspace is busy with another command. Wait for it, or start this one with background: true.",
             "text": "Every shell of this workspace is busy with another command. Wait for it, or start this one with background: true.",
             "hint": "Error of the AI assistant when its sandbox (an isolated computer where it runs commands and keeps files) has every command line busy with another command. \"background: true\" is a technical option name; keep it unchanged.",
