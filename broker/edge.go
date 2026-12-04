@@ -153,7 +153,7 @@ func (broker *Broker) forwardData(edge edgeRoute) func(http.ResponseWriter, *htt
 			writeAPIError(writer, request, newAPIError(403, "FORBIDDEN", "the token lacks the scope of this route").with("scopes", edge.scopes))
 			return
 		}
-		tenant := broker.tenants.tenantsByID[claims.Tenant]
+		tenant := broker.tenantFile().tenantsByID[claims.Tenant]
 		if tenant == nil {
 			writeAPIError(writer, request, newAPIError(404, "SANDBOX_NOT_FOUND", "no such sandbox"))
 			return

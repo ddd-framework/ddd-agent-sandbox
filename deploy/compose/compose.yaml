@@ -7,6 +7,11 @@
 #   runner/test/service-e2e.sh      the end-to-end run plus the negative sections (starts and stops itself)
 #   deploy/compose/down.sh          stops and removes containers, networks and the secrets folder
 #
+# The broker serves api+edge twice: on its main port (the peer is the client, X-Forwarded-* never count) and on the
+# ingress port (BROKER_INGRESS_LISTEN: X-Forwarded-For / -Proto count, as behind an ingress controller). Every role
+# checks the tenant file every 2 s (BROKER_TENANTS_RELOAD_INTERVAL) and on SIGHUP; the tenant file is mounted as a
+# folder, so the e2e run can swap it.
+#
 # Networks: `public` = the ingress side (published ports bind to 127.0.0.1 only); `sandbox` (internal)
 # = broker ↔ runners ↔ transfer; `drive` (internal) = transfer ↔ drive. The runners sit on `sandbox` only, so their one
 # way out is the transfer role, and no runner port is published. What compose cannot do: forbid a container on
@@ -44,6 +49,7 @@ x-broker-env: &broker-env
   BROKER_TENANTS_FILE: /etc/sandbox-broker/tenants.yaml
   BROKER_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
   BROKER_LOG_FORMAT: json
+  BROKER_TENANTS_RELOAD_INTERVAL: 2s
 
 x-broker: &broker
   image: sbx-it/broker:local
@@ -64,12 +70,14 @@ services:
       BROKER_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/signing-key.pem
       BROKER_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
       BROKER_TRANSFER_URL: http://transfer:8080
+      BROKER_INGRESS_LISTEN: ":8088"
     volumes:
       - ${SBX_IT_SECRETS}/tenants:/etc/sandbox-broker:ro
       - ${SBX_IT_SECRETS}/public:/etc/sandbox-auth:ro
       - ${SBX_IT_SECRETS}/signing:/run/secrets/sandbox-signing:ro
     ports:
       - "127.0.0.1:${SBX_IT_BROKER_PORT:-18480}:8080"
+      - "127.0.0.1:${SBX_IT_INGRESS_PORT:-18490}:8088"
     networks: [public, sandbox]
 
   transfer:

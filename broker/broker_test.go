@@ -25,7 +25,7 @@ import (
 
 func TestKeyParsingAndConstantTimeCompare(t *testing.T) {
 	h := newHarness(t, harnessOptions{})
-	tenants := h.broker.tenants
+	tenants := h.broker.tenantFile()
 	now := time.Now()
 	valid := h.keys["alpha"].value
 	if key, err := tenants.authenticateKey(valid, nil, now); err != nil || key.tenant.ID != "alpha" {

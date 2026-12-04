@@ -1,7 +1,8 @@
 package main
 
 // The tenant file: pools, tenants, their API keys (sha256 only), quotas, ceilings, drive upstream and
-// audit detail. One file per deployment, read at start. Key hashes are not secrets; plaintext keys never appear.
+// audit detail. One file per deployment, read at start and again when its content changes (reload.go). Key hashes are
+// not secrets; plaintext keys never appear.
 
 import (
 	"bytes"
@@ -61,6 +62,8 @@ type TenantFile struct {
 	tenantsByID map[string]*Tenant
 	keysByID    map[string]*APIKey
 	poolNames   []string
+	// credentials: the drive credential per tenant id (transfer role only), read with this file
+	credentials map[string]string
 }
 
 // PoolConfig: the runner pods of one image and size. `service` is the DNS name of the headless Service (every A record
@@ -86,6 +89,8 @@ type Tenant struct {
 	Audit   *TenantAudit   `json:"audit,omitempty"`
 
 	pools map[string]bool
+	// file: the tenant file this tenant was read with (its pools; a reload never mixes two files in one call)
+	file *TenantFile
 }
 
 type APIKey struct {
@@ -228,6 +233,7 @@ func (tenant *Tenant) validate(file *TenantFile) error {
 		return fmt.Errorf("pools must name at least one pool")
 	}
 	tenant.pools = map[string]bool{}
+	tenant.file = file
 	for _, pool := range tenant.Pools {
 		if file.Pools[pool] == nil {
 			return fmt.Errorf("unknown pool %s", pool)

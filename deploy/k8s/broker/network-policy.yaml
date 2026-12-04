@@ -5,6 +5,8 @@
 #            out: the tenants' drive upstreams; DNS
 # The overlay of app:agent-sandbox:render-deploy replaces the placeholder namespaces and labels (callers `app`, runner
 # namespace `sandbox`, drive namespace `drive`).
+# With BROKER_INGRESS_LISTEN the ingress port gets a policy of its own that admits only the ingress controller (policies
+# add up; example in broker/README.md "Ingress listener").
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

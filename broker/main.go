@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -43,27 +44,34 @@ var version = "0.0.0-dev"
 const apiVersion = "v1"
 
 type Config struct {
-	Roles           map[string]bool
-	Listen          string
-	TransferListen  string
-	MetricsListen   string
-	TenantsFile     string
-	SigningKeyFile  string
-	SigningKeyID    string
-	PublicKeysFile  string
-	PublicURL       string
-	TransferURL     string
-	TrustedProxies  []*net.IPNet
-	GatewayHeaders  []string
-	GatewayIDHeader string
-	PollInterval    time.Duration
-	LogFormat       string
+	Roles          map[string]bool
+	Listen         string
+	TransferListen string
+	MetricsListen  string
+	// IngressListen: a second api+edge listener for the traffic of the ingress only ("" = none). Once set, only calls
+	// on it may name the client by X-Forwarded-For / X-Forwarded-Proto; on Listen the peer's address counts
+	IngressListen string
+	TenantsFile   string
+	// TenantsReloadInterval: how often the tenant file's content is compared (0 = never; SIGHUP still reloads)
+	TenantsReloadInterval time.Duration
+	SigningKeyFile        string
+	SigningKeyID          string
+	PublicKeysFile        string
+	PublicURL             string
+	TransferURL           string
+	TrustedProxies        []*net.IPNet
+	GatewayHeaders        []string
+	GatewayIDHeader       string
+	PollInterval          time.Duration
+	LogFormat             string
 }
 
 // Broker holds the state of every role of one process.
 type Broker struct {
-	config   Config
-	tenants  *TenantFile
+	config Config
+	// tenants is the tenant file in force, swapped whole on a reload (reload.go); a call reads it once and keeps
+	// that snapshot (its key, tenant, pools and drive credential belong together)
+	tenants  atomic.Pointer[TenantFile]
 	signer   *Signer
 	verifier *Verifier
 	table    *Table
@@ -76,7 +84,11 @@ type Broker struct {
 
 	edgeTransport     *http.Transport
 	transferTransport *http.Transport
-	credentials       map[string]string
+
+	// reloadMutex serialises reloads of the tenant file; tenantsDigest is the digest of the sources last read
+	// (also of an invalid file: it is reported once per change, not on every check)
+	reloadMutex   sync.Mutex
+	tenantsDigest [32]byte
 
 	// locks serialises creates of one (tenant, workspace key) and PATCH / token calls of one sandbox
 	locks         *keyedLocks
@@ -138,7 +150,9 @@ func readConfig(arguments []string) (Config, error) {
 	listen := flags.String("listen", envOr("BROKER_LISTEN", ":8080"), "address of api+edge (or of transfer when it is the only role)")
 	transferListen := flags.String("transfer-listen", envOr("BROKER_TRANSFER_LISTEN", ""), "address of the transfer role beside other roles (default :8090)")
 	metricsListen := flags.String("metrics-listen", envOr("BROKER_METRICS_LISTEN", ":9090"), "address of /metrics and /healthz (off: none)")
+	ingressListen := flags.String("ingress-listen", envOr("BROKER_INGRESS_LISTEN", ""), "second api+edge address for the ingress only; its X-Forwarded-For counts, the main listener's never (default none)")
 	tenants := flags.String("tenants", envOr("BROKER_TENANTS_FILE", "/etc/sandbox-broker/tenants.yaml"), "tenant file (YAML)")
+	tenantsReload := flags.String("tenants-reload-interval", envOr("BROKER_TENANTS_RELOAD_INTERVAL", "3s"), "how often the tenant file is checked for a change (0 or off: only on SIGHUP)")
 	signingKey := flags.String("signing-key", envOr("BROKER_SIGNING_KEY_FILE", ""), "Ed25519 private key, PEM PKCS#8 (api, edge)")
 	signingKeyID := flags.String("signing-key-id", envOr("BROKER_SIGNING_KEY_ID", ""), "key id of the signing key")
 	publicKeys := flags.String("public-keys", envOr("BROKER_PUBLIC_KEYS_FILE", ""), "public keys JSON (every key id that verifies)")
@@ -160,7 +174,7 @@ func readConfig(arguments []string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{Roles: map[string]bool{}, Listen: *listen, TransferListen: *transferListen, MetricsListen: *metricsListen,
-		TenantsFile: *tenants, SigningKeyFile: *signingKey, SigningKeyID: *signingKeyID, PublicKeysFile: *publicKeys,
+		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants, SigningKeyFile: *signingKey, SigningKeyID: *signingKeyID, PublicKeysFile: *publicKeys,
 		PublicURL: strings.TrimRight(*publicURL, "/"), TransferURL: strings.TrimRight(*transferURL, "/"),
 		GatewayIDHeader: *gatewayIDHeader, PollInterval: *pollInterval, LogFormat: *logFormat}
 	for _, role := range strings.Split(*roles, ",") {
@@ -184,6 +198,24 @@ func readConfig(arguments []string) (Config, error) {
 		config.TrustedProxies = append(config.TrustedProxies, network)
 	}
 	config.GatewayHeaders = splitList(*gatewayHeaders)
+	if value := strings.TrimSpace(*tenantsReload); value != "off" && value != "0" && value != "" {
+		parsed, err := time.ParseDuration(value)
+		if err != nil || parsed < 0 {
+			return Config{}, fmt.Errorf("BROKER_TENANTS_RELOAD_INTERVAL: %q is no duration (e.g. 3s; 0 or off: only on SIGHUP)", value)
+		}
+		if parsed > 0 && parsed < 500*time.Millisecond {
+			return Config{}, fmt.Errorf("BROKER_TENANTS_RELOAD_INTERVAL must be at least 500ms (or 0 / off)")
+		}
+		config.TenantsReloadInterval = parsed
+	}
+	if config.IngressListen != "" {
+		if !config.Roles["api"] && !config.Roles["edge"] {
+			return Config{}, fmt.Errorf("BROKER_INGRESS_LISTEN serves api and edge: it needs one of these roles")
+		}
+		if config.IngressListen == config.Listen || config.IngressListen == config.TransferListen || config.IngressListen == config.MetricsListen {
+			return Config{}, fmt.Errorf("BROKER_INGRESS_LISTEN must be an address of its own")
+		}
+	}
 	if config.PollInterval < 200*time.Millisecond {
 		return Config{}, fmt.Errorf("poll interval must be at least 200ms")
 	}
@@ -247,10 +279,11 @@ func newLogger(format string) *slog.Logger {
 
 // newBroker wires the state of every role; tests build it with fakes.
 func newBroker(config Config, tenants *TenantFile, signer *Signer, verifier *Verifier, discoverer Discoverer, auditOutput io.Writer, logger *slog.Logger) *Broker {
-	broker := &Broker{config: config, tenants: tenants, signer: signer, verifier: verifier, limiter: newRateLimiter(),
+	broker := &Broker{config: config, signer: signer, verifier: verifier, limiter: newRateLimiter(),
 		audit: newAuditWriter(auditOutput), metrics: newMetrics(), logger: logger, now: time.Now,
-		pending: map[string]int{}, released: map[string]releasedSandbox{}, credentials: map[string]string{},
+		pending: map[string]int{}, released: map[string]releasedSandbox{},
 		locks: newKeyedLocks(), streamIdle: streamIdleTimeout}
+	broker.tenants.Store(tenants)
 	broker.edgeTransport = &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConnsPerHost:   32,
@@ -268,14 +301,19 @@ func newBroker(config Config, tenants *TenantFile, signer *Signer, verifier *Ver
 	}
 	if signer != nil {
 		broker.runners = newRunnerClient(signer)
-		broker.table = newTable(discoverer, broker.runners, func() map[string]*PoolConfig { return tenants.Pools })
+		// the pools of the tenant file in force: a reload's pools count from the next poll
+		broker.table = newTable(discoverer, broker.runners, func() map[string]*PoolConfig { return broker.tenantFile().Pools })
 	}
 	return broker
 }
 
 func serve(config Config) error {
 	logger := newLogger(config.LogFormat)
-	tenants, err := loadTenantFile(config.TenantsFile)
+	content, err := os.ReadFile(config.TenantsFile)
+	if err != nil {
+		return fmt.Errorf("tenant file: %w", err)
+	}
+	tenants, err := parseTenantFile(content)
 	if err != nil {
 		return err
 	}
@@ -289,13 +327,20 @@ func serve(config Config) error {
 			return err
 		}
 	}
+	broker.tenantsDigest = broker.sourceDigest(content, tenants)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	// every role reads the tenant file: reload it on a change of its content and at once on SIGHUP
+	broker.watchTenants(ctx, config.TenantsReloadInterval)
 	var servers []*http.Server
 	if config.Roles["api"] || config.Roles["edge"] {
 		go broker.table.run(ctx, config.PollInterval)
 		go broker.sweepReleased(ctx)
-		servers = append(servers, newServer(config.Listen, broker.publicHandler()))
+		public := broker.publicHandler()
+		servers = append(servers, newServer(config.Listen, public))
+		if config.IngressListen != "" {
+			servers = append(servers, newServer(config.IngressListen, viaIngress(public)))
+		}
 	}
 	if config.Roles["transfer"] {
 		servers = append(servers, newServer(config.TransferListen, broker.transferHandler()))
@@ -342,8 +387,20 @@ func newServer(address string, handler http.Handler) *http.Server {
 		MaxHeaderBytes: 64 << 10}
 }
 
+// tenantFile answers the tenant file in force.
+func (broker *Broker) tenantFile() *TenantFile {
+	return broker.tenants.Load()
+}
+
+// loadCredentials reads the drive credentials of the tenant file in force (at start, before any call).
 func (broker *Broker) loadCredentials() error {
-	for _, tenant := range broker.tenants.Tenants {
+	return loadCredentialsInto(broker.tenantFile())
+}
+
+// loadCredentialsInto reads the drive credential of every tenant with a drive into the file (transfer role).
+func loadCredentialsInto(file *TenantFile) error {
+	credentials := map[string]string{}
+	for _, tenant := range file.Tenants {
 		if tenant.Drive == nil {
 			continue
 		}
@@ -351,8 +408,9 @@ func (broker *Broker) loadCredentials() error {
 		if err != nil {
 			return fmt.Errorf("tenant %s: drive credential: %w", tenant.ID, err)
 		}
-		broker.credentials[tenant.ID] = credential
+		credentials[tenant.ID] = credential
 	}
+	file.credentials = credentials
 	return nil
 }
 

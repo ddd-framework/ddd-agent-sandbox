@@ -673,3 +673,29 @@ func TestServiceRestoreWithoutFiles(t *testing.T) {
 		t.Fatalf("empty restore: %d %v", status, answer)
 	}
 }
+
+// TestHealthReportsAPIMode: /healthz names RUNNER_API_MODE on every port that answers it (data port in direct and
+// both, internal port in service and both); in service mode the data port still has no /healthz.
+func TestHealthReportsAPIMode(t *testing.T) {
+	direct := newTestRunner(t, nil)
+	if status, answer := direct.call("GET", "/healthz", nil); status != 200 || answer["apiMode"] != ModeDirect {
+		t.Fatalf("direct healthz: %d %v", status, answer["apiMode"])
+	}
+	for _, mode := range []string{ModeService, ModeBoth} {
+		sr := newServiceRunner(t, mode, nil)
+		if status, answer, _ := sr.do(sr.internal, "GET", "/healthz", "", nil); status != 200 || answer["apiMode"] != mode {
+			t.Fatalf("%s internal healthz: %d %v", mode, status, answer["apiMode"])
+		}
+		status, answer, _ := sr.do(sr.public, "GET", "/healthz", "", nil)
+		switch mode {
+		case ModeBoth:
+			if status != 200 || answer["apiMode"] != ModeBoth {
+				t.Fatalf("both data-port healthz: %d %v", status, answer["apiMode"])
+			}
+		case ModeService:
+			if status != 404 {
+				t.Fatalf("service data-port healthz: %d", status)
+			}
+		}
+	}
+}

@@ -4,7 +4,11 @@
 Runs the end-to-end sequence through the broker (create, restore with drive blobs through the transfer role, exec
 with events, a connection cut mid-stream and resume with the cursor, drive pause and continue, files PUT/GET, release),
 then: a killed runner answers 410, a broker restart keeps the sandboxes working, tenant A never sees tenant B's
-sandbox (404), and the negative cases of the sections key, token, edge and transfer that compose can carry.
+sandbox (404), and the negative cases of the sections key, token, edge and transfer that compose can carry. Section
+ingress: the broker's second listener (BROKER_INGRESS_LISTEN) is the only one whose X-Forwarded-For / -Proto count
+(a key with sourceRanges, the create answer's url). Section reload: the tenant file swapped on disk (a removed key, a
+removed tenant, a refused file) reaches the api+edge and the transfer role within the check interval and at once on
+SIGHUP; data tokens minted before stay valid.
 
 Started by runner/test/service-e2e.sh (which starts and stops the stack); needs the SBX_IT_* variables of the env file
 deploy/compose/up.sh writes. Prints one PASS/FAIL line per check; exit 1 when a check failed.
@@ -26,11 +30,14 @@ import time
 import urllib.parse
 
 SECTIONS = ["health", "key", "create", "restore", "attach", "exec", "drive", "transfer", "files", "token", "edge", "tenant", "release",
-            "runnerloss", "brokerrestart", "hygiene", "rate"]
+            "runnerloss", "brokerrestart", "ingress", "reload", "hygiene", "rate"]
 
 ENV = os.environ
 PORT = int(ENV.get("SBX_IT_BROKER_PORT", "18480"))
+INGRESS_PORT = int(ENV.get("SBX_IT_INGRESS_PORT", "18490"))
 DRIVE_ADMIN_PORT = int(ENV.get("SBX_IT_DRIVE_ADMIN_PORT", "18499"))
+# BROKER_TENANTS_RELOAD_INTERVAL of deploy/compose/compose.yaml (every role)
+RELOAD_INTERVAL_SECONDS = 2.0
 SECRETS = ENV.get("SBX_IT_SECRETS", "")
 COMPOSE_FILE = ENV.get("SBX_IT_COMPOSE_FILE", "")
 KID = ENV.get("SBX_IT_KID", "")
@@ -314,7 +321,8 @@ class EventFollower:
 # --------------------------------------------------------------------------------------------------------------------
 
 class State:
-    key_a = key_a_readonly = key_a_expired = key_b = ""
+    key_a = key_a_readonly = key_a_expired = key_a_spare = key_a_ranged = key_b = ""
+    ids = {}  # ids.json of sbxtool gen: key ids by name
     a1 = None  # create answer of tenant A's first sandbox
     a1_path = ""
     a1_token = ""
@@ -386,7 +394,7 @@ def section_key():
     answer = api("GET", "/v1/sandboxes", State.key_a_readonly)
     check("key: the read-only key may list", 200, answer.status)
     check("key: every answer carries X-Request-Id", True, bool(answer.header("X-Request-Id")))
-    note("not in compose: source ranges (needs the ingress' forwarded address)")
+    note("source ranges: section ingress (they need the forwarded address of the ingress listener)")
 
 
 def section_create():
@@ -736,6 +744,9 @@ def section_token():
         check("token: the runner's /metrics without an internal token → 401", 401, answer.status)
         answer = probe("GET", f"http://{service}:8081/healthz")
         check("token: the runner's /healthz on the internal port needs no token (probes)", 200, answer.status)
+        check("health: runner-a's internal /healthz names apiMode service", "service", probe("GET", "http://runner-a:8081/healthz").get("apiMode"))
+        check("health: runner-b's internal /healthz names apiMode both", "both", probe("GET", "http://runner-b:8081/healthz").get("apiMode"))
+        check("health: runner-b's data-port /healthz names apiMode both", "both", probe("GET", "http://runner-b:8080/healthz").get("apiMode"))
         answer = probe("GET", "http://runner-a:8080/healthz")
         check("token: runner-a (mode service) has no /healthz on the data port → 404", 404, answer.status)
         answer = probe("GET", "http://runner-a:8080/v1/sessions")
@@ -884,10 +895,172 @@ def section_brokerrestart():
     check("brokerrestart: release after the restart", 200, answer.status)
 
 
+def section_ingress():
+    """BROKER_INGRESS_LISTEN: only the ingress port believes X-Forwarded-For / -Proto; on the main port the peer counts."""
+    inside, outside = "203.0.113.7", "198.51.100.7"  # documentation ranges; the key allows 203.0.113.0/24
+
+    def me(port, forwarded=None):
+        headers = {"X-API-Key": State.key_a_ranged}
+        if forwarded:
+            headers["X-Forwarded-For"] = forwarded
+        answer = request("GET", "/v1/me", headers=headers, port=port)
+        return f"{answer.status}|{answer.error}" if answer.status != 200 else f"200|{answer.get('tenant')}"
+
+    check("ingress: main port, key with sourceRanges, no X-Forwarded-For → 403 SOURCE_NOT_ALLOWED",
+          "403|SOURCE_NOT_ALLOWED", me(PORT))
+    check("ingress: main port, a forged X-Forwarded-For inside the range → 403 (the peer counts)",
+          "403|SOURCE_NOT_ALLOWED", me(PORT, inside))
+    check("ingress: ingress port, X-Forwarded-For inside the range → 200", "200|tenant-a", me(INGRESS_PORT, inside))
+    check("ingress: ingress port, X-Forwarded-For outside the range → 403", "403|SOURCE_NOT_ALLOWED", me(INGRESS_PORT, outside))
+    check("ingress: ingress port without X-Forwarded-For → 403 (the peer counts)", "403|SOURCE_NOT_ALLOWED", me(INGRESS_PORT))
+    check("ingress: ingress port, an allowed address prepended by the client → 403 (the hop nearest the ingress counts)",
+          "403|SOURCE_NOT_ALLOWED", me(INGRESS_PORT, f"{inside}, {outside}"))
+
+    proto = {"X-API-Key": State.key_a, "X-Forwarded-Proto": "https"}
+    body = {"workspaceKey": "e2e-ingress"}
+    answer = request("POST", "/v1/sandboxes", body, proto)
+    sandbox_id, token = answer.get("sandboxId") or "", answer.get("token") or ""
+    check("ingress: main port, X-Forwarded-Proto https → url stays http://", "201|http",
+          f"{answer.status}|{(answer.get('url') or '').split('://')[0]}")
+    answer = request("POST", "/v1/sandboxes", body, proto, port=INGRESS_PORT)
+    check("ingress: ingress port, X-Forwarded-Proto https → url https:// (same sandbox, created false)", f"200|False|https|{sandbox_id}",
+          f"{answer.status}|{answer.get('created')}|{(answer.get('url') or '').split('://')[0]}|{answer.get('sandboxId')}")
+    answer = request("POST", "/v1/sandboxes", body, {"X-API-Key": State.key_a}, port=INGRESS_PORT)
+    check("ingress: ingress port without X-Forwarded-Proto → url http://", "200|http",
+          f"{answer.status}|{(answer.get('url') or '').split('://')[0]}")
+    answer = request("GET", f"/v1/sandboxes/{sandbox_id}/execs", headers={"Authorization": "Bearer " + token}, port=INGRESS_PORT)
+    check("ingress: the edge answers on the ingress port too (data token)", 200, answer.status)
+    answer = api("DELETE", f"/v1/sandboxes/{sandbox_id}", State.key_a)
+    check("ingress: release", 200, answer.status)
+
+
+def tenant_file_path():
+    return os.path.join(SECRETS, "tenants", "tenants.yaml")
+
+
+def write_tenant_file(text):
+    """Swaps the tenant file atomically (rename in its folder, as a ConfigMap volume swaps it)."""
+    temporary = os.path.join(SECRETS, "tenants", ".tenants.yaml.new")
+    with open(temporary, "w") as handle:
+        handle.write(text)
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, tenant_file_path())
+
+
+def wait_for_status(call, wanted, seconds):
+    """Calls until the answer has the wanted status or the time is up; answers (status, seconds waited)."""
+    started = time.time()
+    while True:
+        status = call().status
+        waited = time.time() - started
+        if status == wanted or waited >= seconds:
+            return status, waited
+        time.sleep(0.2)
+
+
+def metric(service, series):
+    """One value of a broker role's /metrics (port 9090, inside the sandbox network); None when absent."""
+    for line in probe("GET", f"http://{service}:9090/metrics").body.decode(errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == series:
+            return float(parts[1])
+    return None
+
+
+def sighup_reloads(service):
+    lines = compose("logs", "--no-color", service, check_exit=False).stdout.splitlines()
+    return sum(1 for line in lines if '"tenant file reloaded"' in line and '"SIGHUP"' in line)
+
+
+def section_reload():
+    original = open(tenant_file_path()).read()
+    spare_id = State.ids.get("tenant-a-spare", "")
+    tenant_b_block = "  - id: tenant-b\n"
+    if not check("reload: the tenant file holds the spare key and tenant B (precondition)", "True|True",
+                 f"{bool(spare_id) and spare_id in original}|{tenant_b_block in original}"):
+        return
+    without_spare = "".join(line for line in original.splitlines(keepends=True) if spare_id not in line)
+    # tenant B is the last tenant of the rendered file
+    without_spare_and_b = without_spare.split(tenant_b_block)[0]
+    issuer = State.ids.get("issuer", "sandbox.compose")
+    refused = without_spare_and_b.replace(f"issuer: {issuer}\n", "issuer: another.issuer\n")
+    errors_series = 'sandbox_broker_tenant_reloads_total{result="error"}'
+    interval_wait = RELOAD_INTERVAL_SECONDS * 3 + 2
+    sandbox_id = ""
+    try:
+        answer = create(State.key_a_spare, "e2e-reload")
+        path, token, sandbox_id = sandbox_path(answer), answer.get("token") or "", answer.get("sandboxId") or ""
+        check("reload: the spare key creates a sandbox (control)", 201, answer.status)
+        claims = token_claims(token)
+        now = int(time.time())
+        transfer_b = mint({**claims, "aud": "sandbox-transfer", "tid": "tenant-b", "sub": "sbx-reload-b",
+                           "jti": secrets.token_hex(8), "iat": now, "exp": now + 600})
+        blob_b = drive_admin("POST", "/_test/blobs", {"hostId": "host-b", "contentBase64": base64.b64encode(b"tenant b").decode()}).json() or {}
+
+        def transfer_read():
+            return probe("GET", blob_b.get("plainUrl"), {"X-Transfer-Token": transfer_b, "X-Drive-Token": blob_b.get("token")},
+                         proxy="http://transfer:8080")
+
+        check("reload: transfer reads tenant B's blob (control)", 200, transfer_read().status)
+
+        broker_errors = metric("broker", errors_series) or 0.0
+        transfer_errors = metric("transfer", errors_series) or 0.0
+        write_tenant_file(refused)
+        time.sleep(RELOAD_INTERVAL_SECONDS * 2 + 1)
+        check("reload: a refused file (another issuer) changes nothing: the spare key still works", 200,
+              api("GET", "/v1/me", State.key_a_spare).status)
+        check("reload: … and tenant B's transfer still works", 200, transfer_read().status)
+        check("reload: broker and transfer report the refused file (tenant_file_invalid 1, one more error reload)",
+              "1.0|1.0|True|True",
+              f"{metric('broker', 'sandbox_broker_tenant_file_invalid')}|{metric('transfer', 'sandbox_broker_tenant_file_invalid')}|"
+              f"{(metric('broker', errors_series) or 0.0) > broker_errors}|{(metric('transfer', errors_series) or 0.0) > transfer_errors}")
+
+        write_tenant_file(without_spare_and_b)
+        status, waited = wait_for_status(lambda: api("GET", "/v1/me", State.key_a_spare), 401, interval_wait)
+        check("reload: the removed key → 401 within the check interval", 401, status)
+        note(f"refused after {waited:.1f} s (interval {RELOAD_INTERVAL_SECONDS:.0f} s)")
+        check("reload: the data token the removed key got before still works", 200, data("GET", f"{path}/execs", token).status)
+        check("reload: the other keys of the tenant still work", 200, api("GET", "/v1/me", State.key_a).status)
+        check("reload: the keys of the removed tenant → 401", 401, api("GET", "/v1/me", State.key_b).status)
+        status, waited = wait_for_status(transfer_read, 403, interval_wait)
+        check("reload: the transfer role refuses the removed tenant → 403", 403, status)
+        # every role checks on its own ticker: the transfer role may take the file up to one interval after the broker
+        gauges, started = "", time.time()
+        while time.time() - started < interval_wait:
+            gauges = f"{metric('broker', 'sandbox_broker_tenant_file_invalid')}|{metric('transfer', 'sandbox_broker_tenant_file_invalid')}"
+            if gauges == "0.0|0.0":
+                break
+            time.sleep(0.5)
+        check("reload: tenant_file_invalid back to 0 on broker and transfer", "0.0|0.0", gauges)
+
+        broker_hangups, transfer_hangups = sighup_reloads("broker"), sighup_reloads("transfer")
+        write_tenant_file(original)
+        compose("kill", "-s", "HUP", "broker")
+        compose("kill", "-s", "HUP", "transfer")
+        status, waited = wait_for_status(lambda: api("GET", "/v1/me", State.key_a_spare), 200, 3)
+        check("reload: after SIGHUP the restored key works again", 200, status)
+        note(f"accepted {waited:.1f} s after the signal")
+        check("reload: broker and transfer log a reload by SIGHUP", "True|True",
+              f"{sighup_reloads('broker') > broker_hangups}|{sighup_reloads('transfer') > transfer_hangups}")
+        status, _ = wait_for_status(transfer_read, 200, 3)
+        check("reload: tenant B's transfer works again", 200, status)
+        check("reload: tenant B's key works again", 200, api("GET", "/v1/me", State.key_b).status)
+        check("reload: the processes kept running (no restart)", "running|running",
+              "|".join(compose("ps", "--format", "{{.State}}", service, check_exit=False).stdout.strip() for service in ("broker", "transfer")))
+    finally:
+        if open(tenant_file_path()).read() != original:
+            write_tenant_file(original)
+            compose("kill", "-s", "HUP", "broker", check_exit=False)
+            compose("kill", "-s", "HUP", "transfer", check_exit=False)
+        if sandbox_id:
+            api("DELETE", f"/v1/sandboxes/{sandbox_id}", State.key_a)
+        wait_for_pool(State.key_a, idle=2, seconds=20)
+
+
 def section_hygiene():
     logs = compose("logs", "--no-color", check_exit=False).stdout
-    forbidden = {"API key": [State.key_a, State.key_b, State.key_a_readonly, State.key_a_expired],
-                 "key secret": [key.rsplit("_", 1)[-1] for key in (State.key_a, State.key_b) if key],
+    forbidden = {"API key": [State.key_a, State.key_b, State.key_a_readonly, State.key_a_expired, State.key_a_spare, State.key_a_ranged],
+                 "key secret": [key.rsplit("_", 1)[-1] for key in (State.key_a, State.key_b, State.key_a_spare, State.key_a_ranged) if key],
                  "drive credential": [read_secret("drive", "tenant-a"), read_secret("drive", "tenant-b")],
                  "token signature": [token.split(".")[-1] for token in minted_tokens + [State.a1_token, State.b1_token] if token and token.count(".") == 2 and token.split(".")[-1]],
                  "env value": [env_marker]}
@@ -926,7 +1099,10 @@ def main():
     State.key_a = read_secret("keys", "tenant-a.key")
     State.key_a_readonly = read_secret("keys", "tenant-a-readonly.key")
     State.key_a_expired = read_secret("keys", "tenant-a-expired.key")
+    State.key_a_spare = read_secret("keys", "tenant-a-spare.key")
+    State.key_a_ranged = read_secret("keys", "tenant-a-ranged.key")
     State.key_b = read_secret("keys", "tenant-b.key")
+    State.ids = json.loads(read_secret("ids.json"))
     selected = args.only.split(",") if args.only else SECTIONS
     # sections after `create` need its sandbox; asking for one of them alone still runs `create` first
     needs_sandbox = {"restore", "attach", "exec", "drive", "transfer", "files", "token", "edge", "tenant", "release"}

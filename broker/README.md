@@ -30,13 +30,15 @@ broker version
 | `BROKER_ROLES` | `api,edge` | roles of this process (`api`, `edge`, `transfer`) |
 | `BROKER_LISTEN` | `:8080` | api+edge; transfer alone listens here too |
 | `BROKER_TRANSFER_LISTEN` | `:8090` | transfer beside other roles |
+| `BROKER_INGRESS_LISTEN` | — (none) | a second api+edge listener for the ingress's traffic only ("Ingress listener" below); once set, `X-Forwarded-*` counts only there |
 | `BROKER_METRICS_LISTEN` | `:9090` | `/metrics`, `/healthz` (`off`: none); never on the public listener |
 | `BROKER_TENANTS_FILE` | `/etc/sandbox-broker/tenants.yaml` | tenant file (below) |
+| `BROKER_TENANTS_RELOAD_INTERVAL` | `3s` | how often every role compares the tenant file's content and reloads it on a change (at least `500ms`; `0` or `off`: only on `SIGHUP`) |
 | `BROKER_SIGNING_KEY_FILE`, `BROKER_SIGNING_KEY_ID` | — | Ed25519 private key, PEM PKCS#8, and its key id (api, edge) |
 | `BROKER_PUBLIC_KEYS_FILE` | — | `{"keys":[{"kid","kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":<base64url>}]}` (`publicKey` base64 also read); the same file the runners read (`RUNNER_AUTH_PUBLIC_KEYS_FILE`) |
 | `BROKER_PUBLIC_URL` | from the request | base of the create answer's `url` |
 | `BROKER_TRANSFER_URL` | — | address of the transfer role, handed to the runner at bind (no transfer without it) |
-| `BROKER_TRUSTED_PROXIES` | — | CIDRs of the ingress; only their `X-Forwarded-For` counts (source ranges, audit) |
+| `BROKER_TRUSTED_PROXIES` | — | CIDRs of the ingress; only their `X-Forwarded-For` / `X-Forwarded-Proto` count (source ranges, audit, the create answer's `url`). With `BROKER_INGRESS_LISTEN` they count only on that listener (and from these peers, if set) |
 | `BROKER_GATEWAY_HEADERS` | `X-Gateway-Token` | headers of a gateway in front, removed before forwarding |
 | `BROKER_GATEWAY_ID_HEADER` | — | header with a gateway's token id, written to the audit line |
 | `BROKER_POLL_INTERVAL` | `2s` | runner polls |
@@ -66,7 +68,105 @@ tenants:
 
 Read by a small YAML subset reader (`yaml.go`: block and flow mappings and sequences, quoted and plain scalars,
 comments; no anchors, tags or block scalars); unknown keys are refused. Scopes: `sandboxes:create`, `:read`,
-`:release`, `:connect`, `:inspect`. The file is read at start (no reload in version 1: a key change is a rollout).
+`:release`, `:connect`, `:inspect`.
+
+### Reload
+
+Every role (`api`, `edge`, `transfer`) reads the file at start and reloads it without a restart (`reload.go`):
+
+- **When:** every `BROKER_TENANTS_RELOAD_INTERVAL` (default `3s`) it compares the SHA-256 of the file's content (the
+  `transfer` role also of the drive credential files the file names: a rotated credential reloads too), and at once on
+  `SIGHUP` (e.g. `docker kill -s HUP <container>`; the image has no shell, in Kubernetes the periodic check does it).
+  The content counts, not the inode: a ConfigMap or Secret volume swaps a symlink, which a file watch would miss. In
+  Kubernetes a change reaches the pod once the kubelet has updated the volume (usually within a minute of the
+  `kubectl apply`), then within one interval; the volume must be mounted as a directory (the shipped Deployments do),
+  a `subPath` mount is never updated.
+- **Only a valid file replaces the one in force**, whole and atomically. A file that does not parse or check (as at
+  start), names an `issuer` other than the one in force (it is in every token: changing it needs a restart), or whose
+  drive credential cannot be read leaves the configuration in force as it is: one error line on stderr
+  (`tenant file not reloaded; the previous configuration stays in force`) per change, `sandbox_broker_tenant_reloads_total{result="error"}`
+  and `sandbox_broker_tenant_file_invalid 1` until a valid file arrives. A reload logs `tenant file reloaded` with the
+  counts of tenants, keys and pools.
+- **From the next call on:** a removed or expired key answers `401` (`UNAUTHENTICATED`, `KEY_EXPIRED`); scopes and
+  `sourceRanges` count as changed; quotas and rate limits apply to the next create and the next call of a bucket (a
+  bucket holds at most the new rate); ceilings apply to new creates, PATCH and tokens; pools from the next poll (a removed
+  pool's sandboxes leave the table, the edge answers `410` for them); drive upstreams, hosts and credentials to the next
+  transfer.
+- **What stays:** tokens already minted stay valid until they expire, whichever key minted them (a revoked key mints no
+  new ones; `revokeOlder` or a release end a sandbox's tokens sooner). Sandboxes already bound keep the limits of their
+  bind and end by idle timeout, lifetime or release.
+- **A tenant removed from the file** is treated like any unknown tenant: its keys answer `401`, its data tokens
+  `404 SANDBOX_NOT_FOUND` at the edge, its transfers `403 TRANSFER_REFUSED`. The broker does not release its
+  sandboxes: they stay bound (and count in `sandbox_broker_live_sandboxes`) until their idle timeout or lifetime ends;
+  adding the tenant again within that time finds them by workspace key. To end them at once, release them
+  (`DELETE /v1/sandboxes/{id}`) before removing the tenant.
+
+## Ingress listener
+
+With `BROKER_TRUSTED_PROXIES` alone, every peer in those ranges may name the client by `X-Forwarded-For`. When the
+range is the cluster's pod range (the ingress controller's pods have no fixed addresses), any pod that reaches the
+broker can forge the header and pass a key's `sourceRanges`. `BROKER_INGRESS_LISTEN` (e.g. `:8443`) closes this: the
+broker serves api and edge on a second port for the ingress only.
+
+- On the ingress listener `X-Forwarded-For` and `X-Forwarded-Proto` count: from any peer when
+  `BROKER_TRUSTED_PROXIES` is empty (the NetworkPolicy below admits only the ingress controller), else only from a peer
+  in those ranges. The client is the first `X-Forwarded-For` entry from the right that is not a trusted proxy (without
+  trusted proxies: the entry the ingress appended).
+- On the main listener (`BROKER_LISTEN`) they never count once the ingress listener is set: the peer is the client
+  (in-cluster callers, whose pod address the key's `sourceRanges` name).
+- Without `BROKER_INGRESS_LISTEN` nothing changes against 0.7.
+
+The ingress backend points at the new port; the port is closed to everything but the ingress controller. Example (an
+addition to `deploy/k8s/broker`; the namespace and labels of the ingress controller are those of the cluster):
+
+```yaml
+# deployment-broker.yaml, container broker
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: ingress
+              containerPort: 8443
+          env:
+            - name: BROKER_INGRESS_LISTEN
+              value: ":8443"
+---
+# service.yaml, Service sandbox-broker
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: ingress
+      port: 8443
+      targetPort: ingress
+---
+# the Ingress's backend: service sandbox-broker, port name ingress
+---
+# an additional NetworkPolicy in the broker namespace (policies add up; the base keeps port 8080 for in-cluster callers)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-broker-from-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-broker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-system          # the ingress controller's namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-controller          # the ingress controller's pod labels
+      ports:
+        - protocol: TCP
+          port: 8443
+```
+
+Keep the ingress controller's pods out of the callers allowed on port 8080 where possible, and never let other pods
+reach port 8443. A key used only through the ingress names the clients' public ranges in `sourceRanges`; a key used
+in-cluster names the caller pods' range and reaches the main listener.
 
 ## Keys and tokens
 
@@ -182,7 +282,8 @@ status, error code, duration, bytes in/out, source, gateway token id, exec id, S
 `audit.commandText: full`), SHA-256 of a file path. Never env values, output, file contents, tokens, keys or file
 names. Lifecycle lines (`kind: lifecycle`) for created and released. `/metrics` (own listener): requests by role,
 route and status; refusals by tenant and code; creations; capacity wait; live sandboxes by tenant and pool; runners by
-pool and state; table age. No sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
+pool and state; table age; tenant file reloads by result (`sandbox_broker_tenant_reloads_total{result="ok|error"}`) and
+`sandbox_broker_tenant_file_invalid` (1 while the file on disk is refused). No sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
 listener's `api`).
 
 ## Tests
@@ -199,11 +300,16 @@ idempotency headers, 502 against 503 and the streamed 413, a broken-off answer, 
 removal, create before the first full poll, a poll with a canceled caller, a poll in flight during a release, the
 grace right after a bind, a runner missing from the DNS, lower tenant ceilings, an inspect answer over 8 MiB, trailing
 JSON, `metadata: {}`, the edge role label, PUT without `Content-Length`, the locks' lifetime, two concurrent
-extensions, a stalled body and a runner without headers.
+extensions, a stalled body and a runner without headers. Operations (`operations_test.go`): a forged `X-Forwarded-For` on
+the main listener is ignored once the ingress listener is set (a key with `sourceRanges` is refused), a real one on the
+ingress listener counts (also `X-Forwarded-Proto`), behaviour without the setting as in 0.7; reload: a revoked key is
+refused without a restart while a token minted before keeps working, a removed tenant, an invalid file (syntax, issuer,
+empty, missing) keeps the configuration in force and is reported once, a ConfigMap-style symlink swap is noticed,
+`SIGHUP` reloads at once, a rotated drive credential (transfer) reloads and an empty one is refused.
 
 ## Not in version 1
 
-Key reload without a rollout, warm-pool management, an audit API, queueing with fairness, network modes other than
+Warm-pool management, an audit API, queueing with fairness, network modes other than
 `none`, collecting the runners' `/metrics`, a limit of concurrent calls per tenant, lifecycle lines for expiry, drain
 and lost pods (needs a terminal event from the runner), revoking a transfer token in a `transfer`-only process.
 

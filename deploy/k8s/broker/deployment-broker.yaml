@@ -2,7 +2,13 @@
 # edge (token check, route allow-list, unbuffered forwarding to the runner pods). Holds the signing key (Secret
 # `sandbox-signing-key`, never rendered) and the tenant file (ConfigMap, key hashes only). It polls every runner every
 # 2 s, so a restart loses nothing; after a start it answers create with 503 UNAVAILABLE + Retry-After
-# until it has polled every runner once.
+# until it has polled every runner once. A change of the tenant file (a revoked key) needs no restart: the broker
+# reloads it within BROKER_TENANTS_RELOAD_INTERVAL (default 3s) once the kubelet has updated the volume; an invalid file
+# is refused and the previous one stays (broker/README.md "Reload").
+#
+# Behind an ingress whose pods have no fixed addresses, set BROKER_INGRESS_LISTEN (e.g. ":8443"), add the port to the
+# container and the Service, point the Ingress at it and admit only the ingress controller to it by a NetworkPolicy:
+# then only that port believes X-Forwarded-For (example in broker/README.md "Ingress listener").
 #
 # Version 0.7 requires exactly ONE replica and strategy Recreate (never two brokers at once, not even during a
 # rollout): replicas share no state, so two could bind one workspace key twice, exceed a tenant's quota, undo each
@@ -88,6 +94,7 @@ spec:
             periodSeconds: 20
             failureThreshold: 3
           volumeMounts:
+            # a directory mount (never subPath): only then does the kubelet update the file in place for the reload
             - name: tenants
               mountPath: /etc/sandbox-broker
               readOnly: true

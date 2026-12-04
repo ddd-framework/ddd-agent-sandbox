@@ -2,7 +2,8 @@
 # sandbox-transfer, offline with the public key), forwards only GET/HEAD/PUT/POST below /drive-content/workingCopies/
 # to the token's tenant's drive upstream, replaces the token by that tenant's drive credential and passes the tenant's
 # drive host id. Never on the sandbox pool. Drive credentials: Secret `sandbox-drive-credentials`, one key per tenant id
-# (never rendered).
+# (never rendered). A changed tenant file or a rotated drive credential is reloaded without a restart (both are directory
+# mounts, never subPath; broker/README.md "Reload").
 apiVersion: apps/v1
 kind: Deployment
 metadata:

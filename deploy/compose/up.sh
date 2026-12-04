@@ -5,7 +5,8 @@
 #   deploy/compose/up.sh            prints the path of an env file; `source` it to talk to the stack
 #
 # Env (all optional): SBX_IT_PROJECT (compose project, default sbx-it), SBX_IT_SECRETS (folder for keys, default a new
-# mktemp folder), SBX_IT_BROKER_PORT / SBX_IT_DRIVE_ADMIN_PORT (first free port from 18480 / 18499 on 127.0.0.1),
+# mktemp folder), SBX_IT_BROKER_PORT / SBX_IT_INGRESS_PORT / SBX_IT_DRIVE_ADMIN_PORT (first free port from 18480 / 18490 /
+# 18499 on 127.0.0.1; the ingress port is the broker's second api+edge listener),
 # SBX_IT_REBUILD_TOOLKIT=1 (rebuild the runner's toolkit layers), SBX_IT_SKIP_BUILD=1 (use the images as they are).
 # Needs Docker with compose v2 and python3. Never prints a key: keys stay in files below SBX_IT_SECRETS (0700).
 set -euo pipefail
@@ -33,6 +34,7 @@ fi
 export SBX_IT_SECRETS
 chmod 0700 "$SBX_IT_SECRETS"
 export SBX_IT_BROKER_PORT="${SBX_IT_BROKER_PORT:-$(free_port 18480)}"
+export SBX_IT_INGRESS_PORT="${SBX_IT_INGRESS_PORT:-$(free_port 18490)}"
 export SBX_IT_DRIVE_ADMIN_PORT="${SBX_IT_DRIVE_ADMIN_PORT:-$(free_port 18499)}"
 
 if [[ -z "${SBX_IT_SKIP_BUILD:-}" ]]; then
@@ -78,6 +80,7 @@ export SBX_IT_PROJECT='$SBX_IT_PROJECT'
 export SBX_IT_SECRETS='$SBX_IT_SECRETS'
 export SBX_IT_KID='$SBX_IT_KID'
 export SBX_IT_BROKER_PORT='$SBX_IT_BROKER_PORT'
+export SBX_IT_INGRESS_PORT='$SBX_IT_INGRESS_PORT'
 export SBX_IT_DRIVE_ADMIN_PORT='$SBX_IT_DRIVE_ADMIN_PORT'
 export SBX_IT_COMPOSE_FILE='$compose_dir/compose.yaml'
 EOF

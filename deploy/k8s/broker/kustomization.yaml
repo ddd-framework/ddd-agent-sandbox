@@ -24,9 +24,14 @@ resources:
   - network-policy.yaml
 configMapGenerator:
   # placeholders; the overlay replaces both with the project's files (behavior: replace)
+  # The tenant file keeps a fixed name: a change updates the ConfigMap in place and the broker and transfer pods reload
+  # it within BROKER_TENANTS_RELOAD_INTERVAL (broker/README.md "Reload"), instead of a hashed name that would roll the
+  # Deployments (with Recreate a 503 window). An overlay with behavior replace keeps this option.
   - name: sandbox-broker-tenants
     literals:
       - 'tenants.yaml=apiVersion: v1'
+    options:
+      disableNameSuffixHash: true
   - name: sandbox-auth-public-keys
     literals:
       - 'public-keys.json={"keys": []}'

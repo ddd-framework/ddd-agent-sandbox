@@ -1,7 +1,8 @@
 // sbxtool: helpers of the compose test of the sandbox service (standard library only).
 //
 //	sbxtool gen --out DIR [--issuer sandbox.compose] [--kid it-<date>]
-//	    writes a fresh Ed25519 signing key, the public key set, four API keys of two tenants, two drive credentials,
+//	    writes a fresh Ed25519 signing key, the public key set, six API keys of two tenants (one limited to a documentation
+//	    source range, one spare key the reload section removes), two drive credentials,
 //	    the tenant file and the fake drive's host file. Nothing of it is ever checked in: DIR is a throwaway folder.
 //	sbxtool mint --key DIR/signing/signing-key.pem --kid KID --claims '{"aud":"sandbox-data",...}' [--alg EdDSA]
 //	    prints a JWT signed with the key (negative tests build tampered variants of it).
@@ -126,7 +127,7 @@ func generate(args []string) {
 
 	type key struct{ name, plaintext, id, hash string }
 	keys := map[string]key{}
-	for _, name := range []string{"tenant-a", "tenant-a-readonly", "tenant-a-expired", "tenant-b"} {
+	for _, name := range []string{"tenant-a", "tenant-a-readonly", "tenant-a-expired", "tenant-a-spare", "tenant-a-ranged", "tenant-b"} {
 		plaintext, id, hash := apiKey()
 		keys[name] = key{name, plaintext, id, hash}
 		write(filepath.Join(*out, "keys", name+".key"), []byte(plaintext+"\n"), 0o600)
@@ -146,6 +147,8 @@ tenants:
       - {id: %[2]s, sha256: %[3]s, scopes: %[10]s, sourceRanges: [], expiresAt: null}
       - {id: %[4]s, sha256: %[5]s, scopes: [sandboxes:read], sourceRanges: [], expiresAt: null}
       - {id: %[6]s, sha256: %[7]s, scopes: %[10]s, sourceRanges: [], expiresAt: "2026-01-01T00:00:00Z"}
+      - {id: %[11]s, sha256: %[12]s, scopes: %[10]s, sourceRanges: [], expiresAt: null}
+      - {id: %[13]s, sha256: %[14]s, scopes: %[10]s, sourceRanges: [203.0.113.0/24], expiresAt: null}
     pools: [default]
     quota: {liveSandboxes: 2, createPerMinute: 60}
     limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}
@@ -165,7 +168,9 @@ tenants:
 		keys["tenant-a"].id, keys["tenant-a"].hash,
 		keys["tenant-a-readonly"].id, keys["tenant-a-readonly"].hash,
 		keys["tenant-a-expired"].id, keys["tenant-a-expired"].hash,
-		keys["tenant-b"].id, keys["tenant-b"].hash, all)
+		keys["tenant-b"].id, keys["tenant-b"].hash, all,
+		keys["tenant-a-spare"].id, keys["tenant-a-spare"].hash,
+		keys["tenant-a-ranged"].id, keys["tenant-a-ranged"].hash)
 	write(filepath.Join(*out, "tenants", "tenants.yaml"), []byte(tenantFile), 0o644)
 	hosts := `{"hosts": [
   {"hostId": "host-a", "hostnames": ["drive-a"], "credentialFile": "/secrets/drive/tenant-a"},

@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -135,7 +134,7 @@ type keyHandler func(http.ResponseWriter, *http.Request, map[string]string, *API
 func (broker *Broker) withKey(scope string, next keyHandler) func(http.ResponseWriter, *http.Request, map[string]string) {
 	return func(writer http.ResponseWriter, request *http.Request, params map[string]string) {
 		record := auditOf(request)
-		key, err := broker.tenants.authenticateKey(request.Header.Get("X-API-Key"), broker.clientAddress(request), broker.now())
+		key, err := broker.tenantFile().authenticateKey(request.Header.Get("X-API-Key"), broker.clientAddress(request), broker.now())
 		if err != nil {
 			writeAPIError(writer, request, err)
 			return
@@ -185,23 +184,13 @@ func (broker *Broker) sandboxURL(request *http.Request, id string) string {
 			scheme = "https"
 		}
 		if forwarded := request.Header.Get("X-Forwarded-Proto"); forwarded == "https" || forwarded == "http" {
-			if peer := broker.clientAddressPeer(request); peer {
+			if broker.trustsForwardedHeaders(request, peerAddress(request)) {
 				scheme = forwarded
 			}
 		}
 		base = scheme + "://" + request.Host
 	}
 	return base + "/v1/sandboxes/" + id
-}
-
-// clientAddressPeer tells whether the peer is a trusted proxy (its X-Forwarded-* headers count).
-func (broker *Broker) clientAddressPeer(request *http.Request) bool {
-	host, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	address := net.ParseIP(host)
-	return address != nil && broker.isTrustedProxy(address)
 }
 
 func validateEnv(environment map[string]string) *apiError {
@@ -940,7 +929,7 @@ func (broker *Broker) inspectSandbox(kind string) keyHandler {
 func (broker *Broker) listPools(writer http.ResponseWriter, request *http.Request, _ map[string]string, key *APIKey) {
 	pools := []map[string]any{}
 	for _, name := range key.tenant.Pools {
-		view := broker.table.poolView(name, broker.tenants.Pools[name])
+		view := broker.table.poolView(name, key.tenant.file.Pools[name])
 		entry := map[string]any{"name": name, "total": view.Total, "idle": view.Idle, "runtimeClass": view.RuntimeClass,
 			"limits": nonNilMap(view.Limits)}
 		if view.Runner != nil {

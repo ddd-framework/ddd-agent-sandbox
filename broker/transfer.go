@@ -52,8 +52,9 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	record.Tenant, record.SandboxID, record.TokenID = claims.Tenant, claims.Subject, claims.ID
-	tenant := broker.tenants.tenantsByID[claims.Tenant]
-	credential := broker.credentials[claims.Tenant]
+	tenants := broker.tenantFile()
+	tenant := tenants.tenantsByID[claims.Tenant]
+	credential := tenants.credentials[claims.Tenant]
 	if tenant == nil || tenant.Drive == nil || credential == "" {
 		transferRefused(writer, request, "this tenant has no drive")
 		return

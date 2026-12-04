@@ -24,7 +24,7 @@ output or file names.
 
 | Call | Answer |
 |---|---|
-| `GET /healthz` | `200 {"status":"ok","state":"idle\|busy\|releasing","contractVersion","toolkit","imageConfigHash","capabilities":{drive,fuse,transferProxy},"limits":{…},"workspaceMount","memory"}`; `503` with `state: broken` after a failed wipe (the runner takes no more sessions; the liveness probe restarts it, and the start wipes again). `contractVersion` is the package version compiled in (`-X main.contractVersion`), `toolkit` base or full, `imageConfigHash` the hash of a project image's `image.yaml` (empty for the module image) |
+| `GET /healthz` | `200 {"status":"ok","state":"idle\|busy\|releasing","contractVersion","apiMode","toolkit","imageConfigHash","capabilities":{drive,fuse,transferProxy},"limits":{…},"workspaceMount","memory"}`; `503` with `state: broken` after a failed wipe (the runner takes no more sessions; the liveness probe restarts it, and the start wipes again). `contractVersion` is the package version compiled in (`-X main.contractVersion`), `apiMode` the `RUNNER_API_MODE` (`direct` \| `service` \| `both`; the same field on the data port and on the internal port), `toolkit` base or full, `imageConfigHash` the hash of a project image's `image.yaml` (empty for the module image) |
 | `POST /v1/sessions` `{workspaceKey, env?, files?}` | `201 {sessionId, uid, workspace, restoredFiles}`. `503 RUNNER_BUSY` (with `Retry-After: 2`) while another session holds the runner |
 | `POST /v1/sessions/{id}/exec` `{command, cwd?, timeoutSeconds?, background?, shell?}` | foreground: `200` exec result; `background: true`: `202 {jobId, state: "running"}` |
 | `GET /v1/sessions/{id}/jobs/{job}` | job view (status, output head and tail so far) |
@@ -511,7 +511,7 @@ keep their own rules; a started exec never depends on these deadlines.
 
 | Route | Answer |
 |---|---|
-| `GET /healthz` (no token, for the probes) | as `/healthz` of direct mode |
+| `GET /healthz` (no token, for the probes) | as `/healthz` of direct mode, `apiMode` included: an operator reads the mode here (in mode `service` the data port has no `/healthz`) |
 | `POST /internal/v1/bind` `{sandboxId, tenant, workspaceKey, env?, generation?, idleTimeoutSeconds?, expiresAt? \| maxLifetimeSeconds?, limits?{memoryBytes, workspaceBytes, maxExecSeconds}, transfer?{url, token}, network?{mode: none}, metadata?}` | `201 {sandboxId, created, state: ready, uid, workspace, createdAt, expiresAt, idleTimeoutSeconds, generation, restoreState, limits{…effective}, runner{apiVersion, contractVersion, apiMode, toolkit, imageConfigHash, capabilities{drive, fuse, transfer}}}`; the same bind again (same id, tenant, key, while bound) `200` with `created: false`; during its release `503 RUNNER_BUSY`; `503 RUNNER_BUSY \| RUNNER_DRAINING \| RUNNER_BROKEN` with `Retry-After: 2` |
 | `GET /internal/v1/status` | `{state: idle\|busy\|releasing\|draining\|broken, draining, drainingUntil?, pod, limits (pod), runner{…}, sandbox?{sandboxId, tenant, workspaceKey, createdAt, lastActivityAt, expiresAt, idleTimeoutSeconds, idleExpiresAt, generation, restoreState: none\|running\|done, runningExecs, runningJobs, memory{usedBytes, peakBytes, limitBytes}, disk?{…statfs}, metadata, limits}, directSession?}` |
 | `PATCH /internal/v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, expiresAt?, generation?, metadata?, transfer?{token, url?}}` | the `sandbox` object; a higher generation revokes every older token at once, a lower one changes nothing; with `transfer` and a lower `generation`: `409 GENERATION_STALE`, nothing changed; a PATCH that arrives after the sandbox was released (or released and bound again, also under the same id) answers `410` and changes nothing |
@@ -549,6 +549,11 @@ In service mode every foreground exec and every background job is a resource wit
 (`execs.go`, `events.go`). A call starts it and may wait; the caller then follows the events with a cursor, reads the
 exec, answers drive requests, or kills it. A dropped connection never ends a command. Direct mode keeps the exec and
 job routes of 0.6.1.
+
+The PHP client stops following a long foreground exec after a window and lets it run on as a background job of the
+agent (README "Long commands as background jobs"); it then reads the exec view, refuses later drive requests with
+`continue` (`ok: false`) and kills it. This uses the routes below as they are: nothing in the runner differs for such
+an exec.
 
 | Route (below `/v1/sandboxes/{id}`) | Scope | Answer |
 |---|---|---|

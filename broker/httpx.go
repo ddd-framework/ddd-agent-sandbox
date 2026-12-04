@@ -309,15 +309,46 @@ func (broker *Broker) withAudit(role string, next http.Handler) http.Handler {
 	})
 }
 
-// clientAddress answers the caller's address: the peer, or the first X-Forwarded-For entry from the right that is not
-// a trusted proxy when the peer itself is one (only the ingress is trusted).
-func (broker *Broker) clientAddress(request *http.Request) net.IP {
+type ingressKey struct{}
+
+// viaIngress marks the calls of the ingress listener (BROKER_INGRESS_LISTEN): only they may name the client by
+// X-Forwarded-For / X-Forwarded-Proto once that listener is configured.
+func viaIngress(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		next.ServeHTTP(writer, request.WithContext(context.WithValue(request.Context(), ingressKey{}, true)))
+	})
+}
+
+func peerAddress(request *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(request.RemoteAddr)
 	if err != nil {
 		host = request.RemoteAddr
 	}
-	peer := net.ParseIP(host)
-	if peer == nil || !broker.isTrustedProxy(peer) {
+	return net.ParseIP(host)
+}
+
+// trustsForwardedHeaders tells whether the X-Forwarded-* headers of this call count. Without an ingress listener: when
+// the peer lies in BROKER_TRUSTED_PROXIES (as in 0.7). With one: only on the ingress listener (the main listener never
+// believes them, there the peer is the client), and there only from a peer in BROKER_TRUSTED_PROXIES if that is set
+// (else from any peer: a NetworkPolicy admits only the ingress controller to that port).
+func (broker *Broker) trustsForwardedHeaders(request *http.Request, peer net.IP) bool {
+	if peer == nil {
+		return false
+	}
+	if broker.config.IngressListen != "" {
+		if onIngress, _ := request.Context().Value(ingressKey{}).(bool); !onIngress {
+			return false
+		}
+		return len(broker.config.TrustedProxies) == 0 || broker.isTrustedProxy(peer)
+	}
+	return broker.isTrustedProxy(peer)
+}
+
+// clientAddress answers the caller's address: the peer, or, when the call's forwarded headers count
+// (trustsForwardedHeaders), the first X-Forwarded-For entry from the right that is not a trusted proxy.
+func (broker *Broker) clientAddress(request *http.Request) net.IP {
+	peer := peerAddress(request)
+	if !broker.trustsForwardedHeaders(request, peer) {
 		return peer
 	}
 	forwarded := request.Header.Values("X-Forwarded-For")

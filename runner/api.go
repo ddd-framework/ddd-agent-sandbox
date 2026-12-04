@@ -209,7 +209,10 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 		"status": map[bool]string{true: "ok", false: "broken"}[status == http.StatusOK], "state": state,
 		// the package version this binary was built for; PHP compares it (SandboxRunnerContract)
 		"contractVersion": contractVersion,
-		"toolkit":         readImageFact(toolkitFile, "unknown"),
+		// RUNNER_API_MODE (direct, service or both): the same answer on the data port (direct, both) and on the
+		// internal port (service, both), so an operator checks the mode without guessing from a 404
+		"apiMode": config.APIMode,
+		"toolkit": readImageFact(toolkitFile, "unknown"),
 		// the hash of the project's image.yaml the image was built from ("" for the module's own image)
 		"imageConfigHash": readImageFact(imageConfigHashFile, ""),
 		"capabilities": map[string]bool{"drive": true, "fuse": api.runner.privileged && config.DriveFuse,

@@ -19,11 +19,15 @@ type metrics struct {
 	creations map[string]float64
 	waitSum   map[string]float64
 	waitCount map[string]float64
+	// reloads of the tenant file by result; tenantFileInvalid is 1 while the file on disk is refused and the previous
+	// one stays in force
+	reloads           map[string]float64
+	tenantFileInvalid float64
 }
 
 func newMetrics() *metrics {
 	return &metrics{calls: map[string]float64{}, refusals: map[string]float64{}, creations: map[string]float64{},
-		waitSum: map[string]float64{}, waitCount: map[string]float64{}}
+		waitSum: map[string]float64{}, waitCount: map[string]float64{}, reloads: map[string]float64{}}
 }
 
 func labels(pairs ...string) string {
@@ -54,6 +58,18 @@ func (registry *metrics) observeCreation(tenant, pool string, created bool, wait
 	}
 }
 
+func (registry *metrics) observeReload(ok bool) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if ok {
+		registry.reloads[labels("result", "ok")]++
+		registry.tenantFileInvalid = 0
+		return
+	}
+	registry.reloads[labels("result", "error")]++
+	registry.tenantFileInvalid = 1
+}
+
 func writeSeries(builder *strings.Builder, name, kind, help string, series map[string]float64) {
 	fmt.Fprintf(builder, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
 	keys := make([]string, 0, len(series))
@@ -75,6 +91,8 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 	writeSeries(&builder, "sandbox_broker_creations_total", "counter", "Create calls by tenant, pool and whether a sandbox was bound.", registry.creations)
 	writeSeries(&builder, "sandbox_broker_capacity_wait_seconds_sum", "counter", "Time creates waited for a free runner.", registry.waitSum)
 	writeSeries(&builder, "sandbox_broker_capacity_wait_seconds_count", "counter", "Creates that bound a runner.", registry.waitCount)
+	writeSeries(&builder, "sandbox_broker_tenant_reloads_total", "counter", "Reloads of the tenant file by result (ok, error: refused, the previous file stays).", registry.reloads)
+	writeSeries(&builder, "sandbox_broker_tenant_file_invalid", "gauge", "1 while the tenant file on disk is refused and the previous one stays in force.", map[string]float64{"": registry.tenantFileInvalid})
 	registry.mutex.Unlock()
 	if broker.table != nil {
 		live := map[string]float64{}
@@ -83,7 +101,7 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 		}
 		writeSeries(&builder, "sandbox_broker_live_sandboxes", "gauge", "Live sandboxes by tenant and pool.", live)
 		runners := map[string]float64{}
-		tenants := broker.tenants
+		tenants := broker.tenantFile()
 		for _, name := range tenants.poolNames {
 			view := broker.table.poolView(name, tenants.Pools[name])
 			for state, count := range view.States {
