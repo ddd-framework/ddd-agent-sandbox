@@ -16,7 +16,7 @@ libraries, file tools — without network and without access to anything but its
   the port `SandboxWorkspaceStore` with the built-in manifest store (manifest and contents by sha256 in an object
   store), `SandboxSessionRulesService` (pool, timeouts, background jobs, network per workspace), the image and deploy
   renderers, and the administration with its audit table and endpoints.
-- **Agent part** (only beside `mgamadeus/ddd-agents` 0.3.x or 0.4.x): the MCP package `agent.sandbox.shell`
+- **Agent part** (only beside `mgamadeus/ddd-agents` 0.16.x; Composer `conflict` outside that range): the MCP package `agent.sandbox.shell`
   (`shell`, `readWorkspaceFile`, `writeWorkspaceFile`, `editWorkspaceFile`, `searchWorkspaceFiles`, `viewWorkspaceImages`), the skill
   `Agent.Sandbox.Shell` and the document skills `Agent.Sandbox.Documents` → `.Pptx`, `.Pdf`, `.Excel`, the workspace of
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
@@ -97,7 +97,8 @@ the PHP hands the runner restore URLs whose working-copy token sits in the URL f
 them without the token and every restore answers 403 (`check-runner` reports such a runner as not serving). A patch release that does not change the protocol (0.6.1)
 keeps runners of the same minor serving: no runner rollout is needed for it. 0.7.0 raises the minimum again (contract
 0.7, the service mode): deploy the runner image 0.7 first, then the PHP; with the service, runner → broker → PHP
-("Service mode").
+("Service mode"). 0.8.0 rebuilds runner and broker (tenant-file reload, ingress listener, `apiMode`): the runner image
+first, then the broker, then the PHP.
 
 - **Which keys:** `space-<agentSpaceId>` and a key a call of the space bound (an eval run's), when the agent space has
   an own drive (ddd-clouddrive's `DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()`); a key with an eval
@@ -162,8 +163,8 @@ tools are the same on both transports (foreground default 180 s), except for lon
 
 ## Long commands as background jobs
 
-Beside ddd-agents with background jobs (`AgentBackgroundJobProviderInterface`), the `shell` tool lets a long command go on in
-the background instead of holding the turn:
+Beside ddd-agents 0.16 with background jobs (`AgentBackgroundJobProviderInterface`), the `shell` tool lets a long command go
+on in the background instead of holding the turn (settings in `config/app/AI/Sandbox/shell.php`, `AI.Sandbox.shell`):
 
 | Where | What happens |
 |---|---|
@@ -177,6 +178,19 @@ the background instead of holding the turn:
 
 A scheduled run (beside ddd-agents with scheduled runs that wait for their jobs) detaches like a chat: the run waits
 for the notification of its background commands before it reports and books itself as done.
+
+`shell {jobId}` takes the job number the answers print (`12` or `#12`) or the exec id of a command that runs as a
+background job of the conversation: it answers where the job stands without asking the runner; with `killJob` it stops
+the job as the agent (`stopJobByAgent()`, no notification). A job of another conversation that shares the workspace is
+refused ("… only that conversation can read or stop it. Nothing was done.") and never stopped.
+
+**Host duties:** run the transports, workers and the reaper cron of ddd-agents' background jobs (the transport
+`ai_background_jobs` carries the checks and the end of a sandbox job, which saves the workspace: allow up to about 90 s
+per message). For hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds`
+and the runner's per-tenant `limits.maxExecSeconds` together. A host that overrides the skill file
+`Agent.Sandbox.Shell` copies the new wording of the package's file: a stale copy teaches the model to poll a running
+command and to set wake-ups for it. The detaching needs no new runner or broker of its own; without ddd-agents nothing
+is registered and the tool behaves as before.
 
 `SandboxExecBackgroundJobProviderService` (namespace registered only beside the port) reads the command through the
 session the cache holds (`SandboxWorkspacesService::readDetachedExec()`: no claim, no restore; a missing or other
@@ -224,6 +238,10 @@ the reserved place, the core's refused admission). Inside the window `SandboxExe
 the live store calls for each drive round (it keeps the last window result) and `SandboxExecOutputCollector` keeps the
 output so far while the service transport follows a command; neither is a service.
 
+**Breaking (port, 0.8):** `SandboxLiveWorkspaceStore::answerPausedCommand()` takes an optional `?callable $continueExec`
+(the window's continue: exec reference and responses → the next answer); an own implementation of the port adds the
+parameter and, when it is given, continues the command through it instead of the runner client's `continueExec()`.
+
 **PHP API of the client (breaking in 0.7):** every per-session method of `SandboxRunnerClientService` (`execute()`,
 `continueExec()`, `readJob()`, the file, manifest, drive, release and admin reads) takes a `SandboxRunnerHandle` instead
 of `(runnerAddress, sessionId)`; `continueExec()` takes the exec reference (`seq` on `direct`, `execId` on `service`).
@@ -266,8 +284,15 @@ the client waits through), then the PHP: the broker reads `restoreState` from th
 role reloads it within `BROKER_TENANTS_RELOAD_INTERVAL` (default `3s`) or at once on `SIGHUP`; an invalid file is
 refused and the previous one stays (`broker/README.md` "Reload"; the base keeps the ConfigMap's name fixed for this).
 Behind an ingress, `BROKER_INGRESS_LISTEN` gives the ingress a port of its own, the only one whose `X-Forwarded-For`
-counts (`broker/README.md` "Ingress listener"). The runner's `/healthz` names its `apiMode` (`direct` | `service` |
-`both`).
+counts (`broker/README.md` "Ingress listener"): the port goes into the broker container and the Service, the Ingress
+backend points at it, and a NetworkPolicy admits only the ingress controller to it. The runner's `/healthz` names its
+`apiMode` (`direct` | `service` | `both`).
+
+**Update to 0.8:** the runner image first, then the broker. The base `deploy/k8s/broker` keeps the tenant ConfigMap's
+name fixed (`disableNameSuffixHash`); the first apply after the update renames it from its hashed name and rolls the
+broker and transfer Deployments once (with `Recreate` a short 503 window), later tenant changes update it in place. An
+overlay with `behavior: replace` keeps the option. Mount the tenant file as a directory, never by `subPath` (a
+`subPath` mount is never updated).
 
 **What the client relies on (API v1, 0.7):**
 
@@ -300,6 +325,9 @@ fleet do not upgrade together.
 
 ```bash
 composer install && vendor/bin/phpunit        # also runs inside a host's vendor/mgamadeus/ddd-agent-sandbox (host autoloader)
+# database suite, a run of its own on ddd-agents' throwaway databases (vendor/mgamadeus/ddd-agents/tests/Integration/docker-compose.yml), both engines:
+DDD_AGENTS_TEST_DRIVER=pdo_mysql vendor/bin/phpunit --testsuite integration
+DDD_AGENTS_TEST_DRIVER=pdo_pgsql vendor/bin/phpunit --testsuite integration
 docker run --rm -v "$PWD/runner:/src" -w /src golang:1.27.4-trixie sh -c 'go vet ./... && go test ./...'
 docker run --rm --init -v "$PWD/broker:/src" -w /src golang:1.27.4-trixie sh -c 'go vet ./... && go test -race ./...'
 docker run --rm --init -v "$PWD/deploy/compose/testkit:/src" -w /src golang:1.27.4-trixie go test -race ./...
