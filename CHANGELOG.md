@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - **Changed (Composer):** works beside `mgamadeus/ddd-clouddrive` 0.12 too (`conflict` `<0.11.0 || >=0.13.0`, was
   `>=0.12.0`; require-dev `^0.12.0`; `suggest` names 0.11 and 0.12). No code change; the suite runs against clouddrive 0.12.0.
