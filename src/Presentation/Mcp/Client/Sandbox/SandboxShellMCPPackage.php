@@ -5,7 +5,23 @@ declare(strict_types=1);
 namespace DDD\Presentation\Mcp\Client\Sandbox;
 
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
+use DDD\Domain\AI\Entities\Conversations\AIConversation;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobStart;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxAccountRights;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDetachedExec;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDetachingDecision;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxShellResultReader;
+use DDD\Domain\AI\Exceptions\Conversations\AgentBackgroundJobRefusedException;
+use DDD\Domain\AI\Exceptions\Conversations\AgentRunClaimLostException;
+use DDD\Domain\AI\Services\Conversations\AIConversationsService;
+use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
+use DDD\Domain\AI\Services\Sandboxes\Agents\BackgroundJobs\SandboxExecBackgroundJobProviderService;
+use DDD\Infrastructure\Base\DateTime\DateTime;
+use DDD\Infrastructure\Libs\Config;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
@@ -44,6 +60,7 @@ use DDD\Domain\AI\Entities\MCPPackages\ToolResultUntrustedSegments;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
+use Throwable;
 use DDD\Infrastructure\Untrusted\RasterImageDecoder;
 use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
 
@@ -82,6 +99,13 @@ class SandboxShellMCPPackage extends MCPPackage
 
     /** @var int The most seconds of a foreground command (the session rules may cap it lower) */
     public const int MAX_TIMEOUT_SECONDS = 180;
+
+    /**
+     * @var int The longest foreground run while the conversations that share the workspace hold every place in the
+     *     background: the last shell is for commands that end quickly (without this cap a refused command ran 150 s in
+     *     the foreground and every shell was busy for the others)
+     */
+    public const int WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS = 30;
 
     /** @var int Default seconds of a background job */
     public const int DEFAULT_JOB_TIMEOUT_SECONDS = 600;
@@ -131,17 +155,51 @@ class SandboxShellMCPPackage extends MCPPackage
     /** @var int Seconds of a file tool's command in the sandbox */
     public const int FILE_TOOL_TIMEOUT_SECONDS = 60;
 
+    /** @var string Not detachable: the workspace's rules allow no background work */
+    public const string DETACHING_REFUSAL_RULES = 'RULES';
+
+    /** @var string Not detachable: the core does not admit a background job for this call */
+    public const string DETACHING_REFUSAL_NOT_ADMITTED = 'NOT_ADMITTED';
+
+    /** @var string Not detachable: the conversation runs "shells minus one" commands in the background already */
+    public const string DETACHING_REFUSAL_BACKGROUND_LIMIT = 'BACKGROUND_LIMIT';
+
+    /**
+     * @var string Not detachable: the conversations that share the workspace run "shells minus one" commands in the
+     *     background already; the last shell stays free for commands that end quickly
+     */
+    public const string DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT = 'WORKSPACE_BACKGROUND_LIMIT';
+
+    /** @var string The line of a command that could not move to the background because the shared workspace is at its limit */
+    public const string WORKSPACE_BACKGROUND_LIMIT_TEXT = 'Two commands of other conversations that share this workspace already run in the background; its last shell stays free for commands that end quickly, so this command could not move to the background.';
+
+    /** @var string The refusal of `shell {jobId}` on a command of another conversation (%s: the jobId as given) */
+    public const string BACKGROUND_JOB_OF_OTHER_CONVERSATION_TEXT = 'Background job %s belongs to another conversation that shares this workspace: only that conversation can read or stop it. Nothing was done.';
+
+    /** @var int The most characters of a background job's label (the start of the command) */
+    public const int JOB_LABEL_MAX_CHARACTERS = 120;
+
+    /** @var string The output line of a command that runs on in the background and printed nothing yet */
+    public const string NO_OUTPUT_YET_LINE = SandboxShellResultReader::NO_OUTPUT_YET_LINE;
+
+    /** @var string The closing lines of a command that runs on in the background (%s: its shell) */
+    public const string DETACHED_SHELL_BUSY_TEXT = 'Until it ends shell `%s` is busy: your next commands run in another shell, in the same directory; variables you exported are not set there. `drive` verbs inside this command are refused from now on: run `drive commit` as its own command.';
+
+    /** @var string The line of a command that moved to another shell (%1$s: its shell, %2$s: the busy shell, %3$s: `#12`) */
+    public const string RAN_IN_OTHER_SHELL_TEXT = 'Ran in %1$s: shell %2$s is busy with background job %3$s (same directory; exported variables are not set here).';
+
     /**
      * Runs a bash command in the workspace (/workspace) and answers the exit code, duration, cwd, the output (first
      * and last 2,000 characters per stream; the whole output stays in the spill file the answer names) and the
      * changed files, which are saved. cd and export persist between calls of this conversation. Python 3 with pandas,
      * openpyxl, python-docx, python-pptx and matplotlib, pdftotext, ripgrep and jq are installed (the full image adds
      * LibreOffice, Node and Typst); there is no network unless the installation allows hosts, and nothing can be
-     * installed. Work longer than a minute: background true, then ask with jobId.
+     * installed. A command that takes longer than 30 seconds keeps running in the background by itself: the answer
+     * says "Still running in the background as job #N" and you are notified in this conversation when it ends.
      *
      * @example {"command": "python3 out/make_report.py"}
      * @example {"command": "ls -la out"}
-     * @example {"command": "python3 long_job.py", "background": true}
+     * @example {"command": "npm run build", "background": true}
      * @example {"jobId": "j3"}
      */
     #[MCPTool]
@@ -159,6 +217,18 @@ class SandboxShellMCPPackage extends MCPPackage
         $responseDto = new SandboxToolResponseDto();
         $jobId = trim((string)$requestDto->jobId);
         if ($jobId !== '') {
+            // the number of a background job of the conversation (`#12`, as the answers name it) or the exec id of one
+            $agentBackgroundJob = $this->findBackgroundJobOfShellJobId($sandboxWorkspacesService, $workspaceKey, $jobId);
+            if ($agentBackgroundJob !== null) {
+                if (!static::isBackgroundJobOfCallRoot($agentBackgroundJob, $agentToolCallProvenance)) {
+                    // a command of another conversation of the shared workspace: never read, never stopped from here
+                    // (neither as that conversation's job nor as a runner job: its conversation waits for its end)
+                    throw new BadRequestException(sprintf(static::BACKGROUND_JOB_OF_OTHER_CONVERSATION_TEXT, $jobId));
+                }
+                $this->answerBackgroundJobOfCommand($responseDto, $agentBackgroundJob, (bool)$requestDto->killJob);
+                $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+                return $responseDto;
+            }
             $this->answerBackgroundJob($responseDto, $sandboxWorkspacesService, $workspaceKey, $jobId, (bool)$requestDto->killJob);
             $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
             return $responseDto;
@@ -168,21 +238,94 @@ class SandboxShellMCPPackage extends MCPPackage
             throw new BadRequestException('Nothing run: command is missing. Pass the bash command, or jobId for a background job.');
         }
         $background = (bool)$requestDto->background;
+        $jobNumbersOfDetachedExecs = [];
+        $isBackgroundLimitReached = false;
+        $isWorkspaceBackgroundLimitReached = false;
+        if ($sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
+            $sandboxDetachingDecision = $this->decideDetaching($sandboxWorkspacesService, $workspaceKey, $conversationKey, $agentToolCallProvenance, $background);
+            $jobNumbersOfDetachedExecs = $sandboxDetachingDecision->jobNumbersOfDetachedExecs;
+            $detachingRefusal = $sandboxDetachingDecision->refusal;
+            $refusedAdmission = $sandboxDetachingDecision->refusedAdmission;
+            if ($sandboxDetachingDecision->isDetachable()) {
+                $this->runDetachableCommand($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $requestDto->timeoutSeconds, $background, $jobNumbersOfDetachedExecs, $sandboxDetachingDecision->reservedPlace);
+                $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+                return $responseDto;
+            }
+            // a limit of the conversation (jobs since the owner's message, unreported jobs, a scheduled run's jobs): an
+            // explicit background start runs nothing, never a plain runner job around the limit (otherwise the
+            // command started without a notification and the refusal never reached the model)
+            if ($background && $refusedAdmission?->isRefusedByALimit()) {
+                throw new BadRequestException((string)$refusedAdmission->refusalText . ' Nothing was run.');
+            }
+            $isBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_BACKGROUND_LIMIT;
+            if ($isBackgroundLimitReached && $background) {
+                throw new BadRequestException(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs) . ' Nothing was run.');
+            }
+            $isWorkspaceBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT;
+            if ($isWorkspaceBackgroundLimitReached && $background) {
+                throw new BadRequestException(static::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run: start it again when one of them ended, or run it in the foreground only if it ends within ' . static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS . ' s.');
+            }
+        }
+        if ($background && !$sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
+            // the direct transport asks the core only after the start: a limit refuses before anything runs
+            $directAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, false);
+            if ($directAdmission->isRefusedByALimit()) {
+                throw new BadRequestException((string)$directAdmission->refusalText . ' Nothing was run.');
+            }
+        }
         $defaultTimeoutSeconds = $background ? static::DEFAULT_JOB_TIMEOUT_SECONDS : static::DEFAULT_TIMEOUT_SECONDS;
         $maxTimeoutSeconds = $background ? static::MAX_JOB_TIMEOUT_SECONDS : static::MAX_TIMEOUT_SECONDS;
         $timeoutSeconds = max(1, min($maxTimeoutSeconds, $requestDto->timeoutSeconds ?? $defaultTimeoutSeconds));
         $timeoutSeconds = $this->getSandboxSessionRulesService()->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, $background);
+        if ($isWorkspaceBackgroundLimitReached) {
+            $timeoutSeconds = min($timeoutSeconds, static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS);
+        }
         $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, $command, $timeoutSeconds, $background);
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
         $execResult = $sandboxCommandRun->execAnswer;
         $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
         if ($background) {
             $startedJobId = (string)($execResult['jobId'] ?? '');
-            $responseDto->addLines(sprintf('started background job %s (killed after %d s). Ask for its state and output with shell {"jobId": "%s"}.', $startedJobId, $timeoutSeconds, $startedJobId));
-            $responseDto->setField('jobId', $startedJobId);
+            if (!$this->observeBackgroundJobOfDirectRun($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $startedJobId, $timeoutSeconds, (string)($execResult['cwd'] ?? ''))) {
+                $responseDto->addLines(sprintf('started background job %s (killed after %d s). Ask for its state and output with shell {"jobId": "%s"}.', $startedJobId, $timeoutSeconds, $startedJobId));
+                $responseDto->setField('jobId', $startedJobId);
+            }
             $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
             return $responseDto;
         }
+        $this->answerForegroundCommand($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $timeoutSeconds, false, $isBackgroundLimitReached || $isWorkspaceBackgroundLimitReached);
+        if ($isBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
+            $responseDto->addLines(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs));
+        }
+        if ($isWorkspaceBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
+            $responseDto->addLines(static::WORKSPACE_BACKGROUND_LIMIT_TEXT);
+        }
+        $this->addBusyShellLine($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun);
+        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+        return $responseDto;
+    }
+
+    /**
+     * The answer of a command that ended in the foreground: status line, output, hints, changed files, fields. A full
+     * workspace frees the oldest scratch of other conversations and becomes the tool error.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param SandboxCommandRun $sandboxCommandRun
+     * @param int $timeoutSeconds
+     * @param bool $wasDetachable whether the command could have run on in the background (its timeout is its own)
+     * @param bool $isBackgroundBlocked a limit kept the command from the background: the advice of a timeout points to
+     *     the limit's line instead of `background: true`, which that limit refuses
+     * @return void
+     * @throws BadRequestException the workspace was full
+     * @throws ConflictException
+     * @throws InternalErrorException
+     */
+    protected function answerForegroundCommand(SandboxToolResponseDto $responseDto, SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $conversationKey, SandboxCommandRun $sandboxCommandRun, int $timeoutSeconds, bool $wasDetachable, bool $isBackgroundBlocked = false): void
+    {
+        $execResult = $sandboxCommandRun->execAnswer;
         if (($execResult['status'] ?? '') === SandboxRunnerException::QUOTA_EXCEEDED) {
             $quota = is_array($execResult['quota'] ?? null) ? $execResult['quota'] : [];
             // the oldest scratch of other conversations goes first; the command may have half run, so it is not repeated
@@ -199,7 +342,15 @@ class SandboxShellMCPPackage extends MCPPackage
         $exitCode = $execResult['exitCode'] ?? null;
         $statusLine = sprintf('exit %s · %s s · cwd %s', $exitCode === null ? '?' : (string)$exitCode, number_format(((int)($execResult['durationMs'] ?? 0)) / 1000, 1, '.', ''), (string)($execResult['cwd'] ?? '/workspace'));
         if ($execResult['timedOut'] ?? false) {
-            $statusLine .= sprintf(' · TIMED OUT after %d s: the command was killed. Run long work with background: true', $timeoutSeconds);
+            $statusLine .= sprintf(
+                ' · TIMED OUT after %d s: the command was killed. %s',
+                $timeoutSeconds,
+                match (true) {
+                    $wasDetachable => 'Give it a longer timeoutSeconds',
+                    $isBackgroundBlocked => 'It could not run in the background either (the line below says why)',
+                    default => 'Run long work with background: true',
+                }
+            );
         }
         if ($execResult['shellRestarted'] ?? false) {
             $statusLine .= ' · a new shell started (exported variables of earlier commands are gone)';
@@ -212,11 +363,576 @@ class SandboxShellMCPPackage extends MCPPackage
             $responseDto->addLines(implode("\n", $hintLines));
         }
         $this->addSyncLines($responseDto, $sandboxCommandRun->syncResult);
+        $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
         $responseDto->setField('exitCode', $exitCode === null ? null : (int)$exitCode);
         $responseDto->setField('commandMs', (int)($execResult['durationMs'] ?? 0));
         $responseDto->setField('output', mb_substr((string)($execResult['stdout']['head'] ?? '') . (string)($execResult['stdout']['tail'] ?? ''), 0, static::OUTPUT_FIELD_CHARACTERS));
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
-        return $responseDto;
+    }
+
+    /**
+     * Whether this command runs detachable, and why not although the transport could detach it. In this order:
+     * the workspace's rules allow no background work, the core does not admit it (`decideAdmission()`: no stored
+     * conversation, a scheduled run that started its maximum of jobs, a sub-agent's foreground command, a synchronous
+     * drive, too many jobs), the conversation runs "shells minus one" commands in the background already, or the
+     * workspace does (counted and reserved in one write under the lock of the marks: `$reservedPlace` is the place this
+     * command holds until its mark replaces it, {@see SandboxWorkspacesService::reserveDetachedExecPlace()}).
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param AgentToolCallProvenance $agentToolCallProvenance
+     * @param bool $background
+     * @return SandboxDetachingDecision the refusal (one of the DETACHING_REFUSAL_* constants; null when the command is
+     *     detachable), `#12` per command of the conversation that runs in the background, the reserved place when the
+     *     command is detachable, the core's admission when it refused
+     */
+    protected function decideDetaching(
+        SandboxWorkspacesService $sandboxWorkspacesService,
+        string $workspaceKey,
+        string $conversationKey,
+        AgentToolCallProvenance $agentToolCallProvenance,
+        bool $background
+    ): SandboxDetachingDecision {
+        if (!$this->getSandboxSessionRulesService()->findRulesOfWorkspace($workspaceKey)->allowsBackgroundJobs) {
+            return SandboxDetachingDecision::create(static::DETACHING_REFUSAL_RULES);
+        }
+        $agentBackgroundJobAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, !$background);
+        if (!$agentBackgroundJobAdmission->isAdmitted) {
+            return SandboxDetachingDecision::create(static::DETACHING_REFUSAL_NOT_ADMITTED, refusedAdmission: $agentBackgroundJobAdmission);
+        }
+        $jobNumbersOfDetachedExecs = $this->findJobNumbersOfDetachedExecs($sandboxWorkspacesService, $workspaceKey, $conversationKey);
+        if (count($jobNumbersOfDetachedExecs) >= count(SandboxSession::CONVERSATION_SHELL_NAMES) - 1) {
+            return SandboxDetachingDecision::create(static::DETACHING_REFUSAL_BACKGROUND_LIMIT, $jobNumbersOfDetachedExecs);
+        }
+        // the shells belong to the workspace, which the conversations of an account or space share: commands of several
+        // conversations in the background took every shell, and every other command of the workspace failed with
+        // "Every shell of this workspace is busy"
+        // the count and the reservation are one write: conversations that start long commands at the same moment no
+        // longer all detach and take every shell
+        $reservedPlace = $sandboxWorkspacesService->reserveDetachedExecPlace(
+            $workspaceKey,
+            $conversationKey,
+            count(SandboxSession::CONVERSATION_SHELL_NAMES) - 1,
+            $this->getDetachWindowSeconds($agentToolCallProvenance) + SandboxWorkspacesService::DETACHED_EXEC_DEADLINE_MARGIN_SECONDS,
+            $this->buildIsDetachedExecInUse()
+        );
+        if ($reservedPlace === null) {
+            return SandboxDetachingDecision::create(static::DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT, $jobNumbersOfDetachedExecs);
+        }
+        return SandboxDetachingDecision::create(null, $jobNumbersOfDetachedExecs, $reservedPlace);
+    }
+
+    /**
+     * The commands of the conversation that run in the background, by exec id: `#<job id>` of their background job.
+     * A mark without an unreported job (it ended and was reported, or its registration failed) is dropped; a young one
+     * stays ({@see SandboxDetachedExec::mayStillBeRegistering()}: its job may be in its registration right now).
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @return array<string, string> `#12` by exec id
+     */
+    protected function findJobNumbersOfDetachedExecs(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $conversationKey): array
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        $jobNumbersByExecId = [];
+        $now = time();
+        foreach ($sandboxWorkspacesService->findDetachedExecsOfConversation($workspaceKey, $conversationKey)->getElements() as $sandboxDetachedExec) {
+            $agentBackgroundJob = $agentBackgroundJobsService->findUnreportedJobOfReference(SandboxExecBackgroundJobProviderService::KIND, $sandboxDetachedExec->buildReference());
+            if ($agentBackgroundJob === null) {
+                if (!$sandboxDetachedExec->mayStillBeRegistering($now)) {
+                    $sandboxWorkspacesService->forgetDetachedExec($workspaceKey, $sandboxDetachedExec->sandboxId, $sandboxDetachedExec->execId);
+                }
+                continue;
+            }
+            $jobNumbersByExecId[$sandboxDetachedExec->execId] = '#' . $agentBackgroundJob->id;
+        }
+        return $jobNumbersByExecId;
+    }
+
+    /**
+     * Whether a mark of the workspace still takes a place of its limit: its command runs as an unreported job, or the
+     * mark is young ({@see SandboxDetachedExec::mayStillBeRegistering()}: a reserved place, or a mark whose job another
+     * conversation is registering right now). Other marks are dropped by the reservation.
+     *
+     * @return callable(SandboxDetachedExec): bool
+     */
+    protected function buildIsDetachedExecInUse(): callable
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        $now = time();
+        return static fn(SandboxDetachedExec $sandboxDetachedExec): bool => $sandboxDetachedExec->mayStillBeRegistering($now)
+            || $agentBackgroundJobsService->findUnreportedJobOfReference(SandboxExecBackgroundJobProviderService::KIND, $sandboxDetachedExec->buildReference()) !== null;
+    }
+
+    /**
+     * A command of a root conversation that may run on in the background: it runs with the job limits as the runner's
+     * limit (an explicit timeoutSeconds stays the limit), followed for the window (`AI.backgroundJobs.detachWindowSeconds`;
+     * with background true `AI.Sandbox.shell.backgroundStartWindowSeconds`). Ended within it: today's answer. Still
+     * running: registered as a background job of the core, answered with the job; when the core refuses (the turn was
+     * stopped meanwhile, or no admission) the command is killed, so nothing runs unobserved.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param AgentToolCallProvenance $agentToolCallProvenance
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param string $command
+     * @param int|null $requestedTimeoutSeconds
+     * @param bool $background
+     * @param array<string, string> $jobNumbersOfDetachedExecs the conversation's commands in the background, by exec id
+     * @param SandboxDetachedExec|null $reservedPlace the place of the workspace's limit this command holds: its mark
+     *     replaces it; ended in the window or failed, it is dropped
+     * @return void
+     * @throws AgentRunClaimLostException the turn was stopped while the command ran its window (the command is killed)
+     * @throws BadRequestException
+     * @throws ConflictException
+     * @throws InternalErrorException
+     */
+    protected function runDetachableCommand(
+        SandboxToolResponseDto $responseDto,
+        SandboxWorkspacesService $sandboxWorkspacesService,
+        AgentToolCallProvenance $agentToolCallProvenance,
+        string $workspaceKey,
+        string $conversationKey,
+        string $command,
+        ?int $requestedTimeoutSeconds,
+        bool $background,
+        array $jobNumbersOfDetachedExecs,
+        ?SandboxDetachedExec $reservedPlace = null
+    ): void {
+        $isPlaceTakenOver = false;
+        try {
+            $isPlaceTakenOver = $this->runDetachableCommandOnReservedPlace($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $requestedTimeoutSeconds, $background, $jobNumbersOfDetachedExecs, $reservedPlace);
+        } finally {
+            if ($reservedPlace !== null && !$isPlaceTakenOver) {
+                $this->releaseReservedPlace($sandboxWorkspacesService, $workspaceKey, $reservedPlace);
+            }
+        }
+    }
+
+    /**
+     * Drops a reserved place that no mark took over (the command ended in its window, or failed). A failure is logged:
+     * the place goes by itself after its hold time.
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param SandboxDetachedExec $reservedPlace
+     * @return void
+     */
+    protected function releaseReservedPlace(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, SandboxDetachedExec $reservedPlace): void
+    {
+        try {
+            $sandboxWorkspacesService->forgetDetachedExec($workspaceKey, $reservedPlace->sandboxId, $reservedPlace->execId);
+        } catch (Throwable $releaseFailure) {
+            $sandboxWorkspacesService->getTimingLogger()->warning(sprintf('sandboxWorkspace.detach workspace=%s: the reserved place %s was not dropped (%s); it goes by itself', $workspaceKey, $reservedPlace->execId, $releaseFailure->getMessage()));
+        }
+    }
+
+    /**
+     * The body of {@see runDetachableCommand()}.
+     *
+     * @return bool whether the mark of the detached command took over the reserved place
+     * @throws AgentRunClaimLostException
+     * @throws BadRequestException
+     * @throws ConflictException
+     * @throws InternalErrorException
+     */
+    protected function runDetachableCommandOnReservedPlace(
+        SandboxToolResponseDto $responseDto,
+        SandboxWorkspacesService $sandboxWorkspacesService,
+        AgentToolCallProvenance $agentToolCallProvenance,
+        string $workspaceKey,
+        string $conversationKey,
+        string $command,
+        ?int $requestedTimeoutSeconds,
+        bool $background,
+        array $jobNumbersOfDetachedExecs,
+        ?SandboxDetachedExec $reservedPlace
+    ): bool {
+        $timeoutSeconds = max(1, min(static::MAX_JOB_TIMEOUT_SECONDS, $requestedTimeoutSeconds ?? static::DEFAULT_JOB_TIMEOUT_SECONDS));
+        $timeoutSeconds = $this->getSandboxSessionRulesService()->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, true);
+        // the window of the step, less what the calls of the same step ran before this one (ddd-agents): the windows of
+        // one step's calls no longer add up
+        $stepWindowSeconds = $this->getDetachWindowSeconds($agentToolCallProvenance);
+        $windowSeconds = $background ? min(static::getBackgroundStartWindowSeconds(), $stepWindowSeconds) : $stepWindowSeconds;
+        $sandboxCommandRun = $sandboxWorkspacesService->runShellCommandDetachable($workspaceKey, $conversationKey, $command, $timeoutSeconds, $windowSeconds, $reservedPlace?->execId);
+        $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
+        $sandboxDetachedExec = $sandboxCommandRun->detachedExec;
+        if ($sandboxDetachedExec === null) {
+            $this->answerForegroundCommand($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $timeoutSeconds, true);
+            $this->addBusyShellLine($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $jobNumbersOfDetachedExecs);
+            return false;
+        }
+        $agentBackgroundJob = $this->registerBackgroundJobOfCommand($sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $sandboxDetachedExec, $command, $timeoutSeconds, $windowSeconds);
+        $startLine = $background
+            ? sprintf('started in the background · job #%s · cwd %s', $agentBackgroundJob->id, (string)($sandboxCommandRun->execAnswer['cwd'] ?? '/workspace'))
+            : sprintf('still running after %d s · job #%s · cwd %s', $windowSeconds, $agentBackgroundJob->id, (string)($sandboxCommandRun->execAnswer['cwd'] ?? '/workspace'));
+        $responseDto->addLines($startLine);
+        $outputSoFar = rtrim((string)$sandboxCommandRun->outputSoFar, "\n");
+        $responseDto->addLines($outputSoFar !== '' ? $outputSoFar : static::NO_OUTPUT_YET_LINE);
+        $responseDto->addLines($agentBackgroundJob->buildDetachedAnswerText($timeoutSeconds));
+        $responseDto->addLines(sprintf(static::DETACHED_SHELL_BUSY_TEXT, $sandboxDetachedExec->shellName));
+        $this->addBusyShellLine($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $jobNumbersOfDetachedExecs);
+        $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
+        $responseDto->setField('backgroundJobId', (int)$agentBackgroundJob->id);
+        $responseDto->setField('jobId', $sandboxDetachedExec->execId);
+        $responseDto->setField('jobState', 'running');
+        $responseDto->setField('output', mb_substr($outputSoFar, 0, static::OUTPUT_FIELD_CHARACTERS));
+        return true;
+    }
+
+    /**
+     * Registers a command that runs on as a background job of the core (`startJob()`): kind `sandbox.exec`, reference
+     * `<sandboxId>:<execId>`, the first 120 characters of the command as label, the deadline its start plus its timeout
+     * plus a minute. When the registration fails, nothing runs on unobserved
+     * ({@see abandonCommandOfFailedRegistration()}): a refused admission becomes the tool error, every other failure (a
+     * stopped turn, {@see AgentRunClaimLostException}, a database error) is thrown on as it was.
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param AgentToolCallProvenance $agentToolCallProvenance
+     * @param string $workspaceKey
+     * @param SandboxDetachedExec $sandboxDetachedExec
+     * @param string $command
+     * @param int $timeoutSeconds
+     * @param int $ranSeconds how long the command ran before (for the refusal)
+     * @return AgentBackgroundJob
+     * @throws AgentRunClaimLostException
+     * @throws BadRequestException the core refused the job
+     * @throws ConflictException
+     */
+    protected function registerBackgroundJobOfCommand(
+        SandboxWorkspacesService $sandboxWorkspacesService,
+        AgentToolCallProvenance $agentToolCallProvenance,
+        string $workspaceKey,
+        SandboxDetachedExec $sandboxDetachedExec,
+        string $command,
+        int $timeoutSeconds,
+        int $ranSeconds
+    ): AgentBackgroundJob {
+        $agentBackgroundJobStart = AgentBackgroundJobStart::create(
+            SandboxExecBackgroundJobProviderService::KIND,
+            $sandboxDetachedExec->buildReference(),
+            static::buildJobLabel($command),
+            DateTime::fromTimestamp($sandboxDetachedExec->startedAt + $timeoutSeconds + SandboxWorkspacesService::DETACHED_EXEC_DEADLINE_MARGIN_SECONDS),
+            workspaceKey: $workspaceKey
+        );
+        try {
+            return $this->getAgentBackgroundJobsService()->startJob($agentToolCallProvenance, $agentBackgroundJobStart);
+        } catch (AgentBackgroundJobRefusedException $agentBackgroundJobRefusedException) {
+            $this->abandonCommandOfFailedRegistration($sandboxWorkspacesService, $workspaceKey, $sandboxDetachedExec, $agentBackgroundJobRefusedException);
+            throw new BadRequestException(sprintf(
+                '%s The command ran %d s and was stopped; nothing runs in the background. Check what it left and split it into shorter steps.',
+                rtrim($agentBackgroundJobRefusedException->getMessage()),
+                $ranSeconds
+            ));
+        } catch (Throwable $registrationFailure) {
+            $this->abandonCommandOfFailedRegistration($sandboxWorkspacesService, $workspaceKey, $sandboxDetachedExec, $registrationFailure);
+            throw $registrationFailure;
+        }
+    }
+
+    /**
+     * The hand-over of a command that runs on failed after its exec id was known (its mark could not be kept, or its
+     * job not registered): nothing may run on unobserved. A job the core committed before the failure (e.g. its first
+     * check could not be queued) is stopped as by the agent (its provider kills the command and drops the mark);
+     * otherwise the command is killed and its mark dropped here. A failure of this clean-up is logged and never
+     * replaces the failure of the hand-over (the runner ends the command at its limit, a stale mark ages out).
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param SandboxDetachedExec $sandboxDetachedExec
+     * @param Throwable $handOverFailure
+     * @return void
+     */
+    protected function abandonCommandOfFailedRegistration(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, SandboxDetachedExec $sandboxDetachedExec, Throwable $handOverFailure): void
+    {
+        try {
+            $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+            $agentBackgroundJob = $agentBackgroundJobsService->findUnreportedJobOfReference(SandboxExecBackgroundJobProviderService::KIND, $sandboxDetachedExec->buildReference());
+            $rootConversation = $agentBackgroundJob !== null ? $this->findRootConversationOfJob($agentBackgroundJob) : null;
+            if ($rootConversation !== null && $agentBackgroundJobsService->stopJobByAgent($rootConversation, (int)$agentBackgroundJob->id) !== null) {
+                return;
+            }
+            $sandboxWorkspacesService->killDetachedExec($workspaceKey, $sandboxDetachedExec->sandboxId, $sandboxDetachedExec->execId);
+        } catch (Throwable $cleanUpFailure) {
+            $sandboxWorkspacesService->getTimingLogger()->warning(sprintf(
+                'sandboxWorkspace.detach workspace=%s exec=%s: the hand-over failed (%s) and ending the command failed too (%s); the runner ends it at its limit',
+                $workspaceKey,
+                $sandboxDetachedExec->execId,
+                $handOverFailure->getMessage(),
+                $cleanUpFailure->getMessage()
+            ));
+        }
+    }
+
+    /**
+     * Direct transport, background true (no detaching there): the runner job is asked once after
+     * `AI.Sandbox.shell.backgroundStartWindowSeconds`; ended by then it is answered with its result; still running, it
+     * is registered as a background job of the core (reference `<sessionId>:<jobId>`) and the answer names the job.
+     * False when the core does not admit it (the caller answers as before: the agent asks with jobId).
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param AgentToolCallProvenance $agentToolCallProvenance
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param string $command
+     * @param string $runnerJobId
+     * @param int $timeoutSeconds
+     * @param string $cwd
+     * @return bool whether the answer is written
+     * @throws AgentRunClaimLostException
+     * @throws BadRequestException
+     * @throws ConflictException
+     * @throws InternalErrorException
+     */
+    protected function observeBackgroundJobOfDirectRun(
+        SandboxToolResponseDto $responseDto,
+        SandboxWorkspacesService $sandboxWorkspacesService,
+        AgentToolCallProvenance $agentToolCallProvenance,
+        string $workspaceKey,
+        string $conversationKey,
+        string $command,
+        string $runnerJobId,
+        int $timeoutSeconds,
+        string $cwd
+    ): bool {
+        if ($runnerJobId === '' || !$this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, false)->isAdmitted) {
+            return false;
+        }
+        $startedAtSeconds = time();
+        $windowSeconds = static::getBackgroundStartWindowSeconds();
+        $this->pauseSeconds($windowSeconds);
+        $sandboxJobRead = $sandboxWorkspacesService->readBackgroundJob($workspaceKey, $runnerJobId, false);
+        if (!$sandboxJobRead->isRunning()) {
+            $this->recordFileChanges($sandboxWorkspacesService, $sandboxJobRead->syncResult);
+            $this->addJobReadLines($responseDto, $runnerJobId, $sandboxJobRead);
+            return true;
+        }
+        $sandboxSession = $sandboxWorkspacesService->findSession($workspaceKey);
+        if ($sandboxSession === null) {
+            return false;
+        }
+        $sandboxDetachedExec = SandboxDetachedExec::create($runnerJobId, $sandboxSession->sessionId, '', $conversationKey, $startedAtSeconds, $startedAtSeconds + $timeoutSeconds + SandboxWorkspacesService::DETACHED_EXEC_DEADLINE_MARGIN_SECONDS);
+        try {
+            $sandboxWorkspacesService->rememberDetachedExec($workspaceKey, $sandboxDetachedExec);
+        } catch (Throwable $rememberFailure) {
+            $this->abandonCommandOfFailedRegistration($sandboxWorkspacesService, $workspaceKey, $sandboxDetachedExec, $rememberFailure);
+            throw $rememberFailure;
+        }
+        $agentBackgroundJob = $this->registerBackgroundJobOfCommand($sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $sandboxDetachedExec, $command, $timeoutSeconds, $windowSeconds);
+        $responseDto->addLines(sprintf('started in the background · job #%s · cwd %s', $agentBackgroundJob->id, $cwd !== '' ? $cwd : '/workspace'));
+        $this->addOutputLines($responseDto, $sandboxJobRead->jobAnswer);
+        $responseDto->addLines($agentBackgroundJob->buildDetachedAnswerText($timeoutSeconds));
+        $responseDto->setField('backgroundJobId', (int)$agentBackgroundJob->id);
+        $responseDto->setField('jobId', $runnerJobId);
+        $responseDto->setField('jobState', 'running');
+        return true;
+    }
+
+    /**
+     * The background job a `shell {jobId}` names: the job number the answers print (`12` or `#12`, kind `sandbox.exec`
+     * of this workspace, any state) or the exec id of a command of this workspace's session that runs as an unreported
+     * job. Of any conversation: the caller refuses a job of another root ({@see isBackgroundJobOfCallRoot()}); null
+     * when there is none (the caller then reads a runner job of that id, as before). Without it the model's natural
+     * `shell {"jobId": "12"}` after "Still running in the background as job #12" asked the runner for a job "12", got
+     * "No background job 12 … Start it again if its result is missing" and began to wait with wake-ups.
+     *
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param string $jobId
+     * @return AgentBackgroundJob|null
+     */
+    protected function findBackgroundJobOfShellJobId(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $jobId): ?AgentBackgroundJob
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        if (preg_match('/^#?(\d+)$/', $jobId, $jobNumberMatch) === 1) {
+            $agentBackgroundJob = $agentBackgroundJobsService->findJobWithoutCache((int)$jobNumberMatch[1]);
+            // a number of another workspace is no job here (the runner is asked, as before)
+            if ($agentBackgroundJob !== null && (string)($agentBackgroundJob->workspaceKey ?? '') !== $workspaceKey) {
+                return null;
+            }
+        } else {
+            $sandboxSession = $sandboxWorkspacesService->findSession($workspaceKey);
+            if ($sandboxSession === null) {
+                return null;
+            }
+            $agentBackgroundJob = $agentBackgroundJobsService->findUnreportedJobOfReference(SandboxExecBackgroundJobProviderService::KIND, SandboxDetachedExec::buildReferenceOf($sandboxSession->sessionId, $jobId));
+        }
+        if ($agentBackgroundJob === null || (string)($agentBackgroundJob->kind ?? '') !== SandboxExecBackgroundJobProviderService::KIND) {
+            return null;
+        }
+        return $agentBackgroundJob;
+    }
+
+    /**
+     * Pure: whether the job belongs to the root conversation of the call (a call without a root owns no job).
+     *
+     * @param AgentBackgroundJob $agentBackgroundJob
+     * @param AgentToolCallProvenance $agentToolCallProvenance
+     * @return bool
+     */
+    public static function isBackgroundJobOfCallRoot(AgentBackgroundJob $agentBackgroundJob, AgentToolCallProvenance $agentToolCallProvenance): bool
+    {
+        $rootConversationId = $agentToolCallProvenance->getTreeRootConversationIdForToolCall();
+        return $rootConversationId !== null && (int)($agentBackgroundJob->rootConversationId ?? 0) === (int)$rootConversationId;
+    }
+
+    /**
+     * `shell {jobId}` on a command that runs as a background job of the conversation. With killJob a job that was not
+     * reported is stopped as by the agent (`stopJobByAgent()`: its provider kills the command, no notification
+     * follows). Without, the answer says where the job stands and never invites a second look: its end is notified by
+     * itself, the result comes with that notification.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param AgentBackgroundJob $agentBackgroundJob
+     * @param bool $kill
+     * @return void
+     * @throws \Throwable
+     */
+    protected function answerBackgroundJobOfCommand(SandboxToolResponseDto $responseDto, AgentBackgroundJob $agentBackgroundJob, bool $kill): void
+    {
+        $agentBackgroundJobsService = $this->getAgentBackgroundJobsService();
+        $now = $agentBackgroundJobsService->createNow();
+        $jobName = $agentBackgroundJob->buildName();
+        if ($kill && !$agentBackgroundJob->isReported()) {
+            $rootConversation = $this->findRootConversationOfJob($agentBackgroundJob);
+            $stoppedAgentBackgroundJob = $rootConversation !== null ? $agentBackgroundJobsService->stopJobByAgent($rootConversation, (int)$agentBackgroundJob->id) : null;
+            if ($stoppedAgentBackgroundJob !== null) {
+                $responseDto->addLines(($stoppedAgentBackgroundJob->state ?? null) === AgentBackgroundJob::STATE_CANCELLED
+                    ? sprintf('Background job %s stopped after %d s: the command was killed. What it changed before stays; no notification follows.', $jobName, $stoppedAgentBackgroundJob->getRunSeconds($now))
+                    : sprintf('Background job %s had already ended (%s) before the stop; it is closed now and no notification follows.', $jobName, (string)$stoppedAgentBackgroundJob->state));
+                $responseDto->setField('backgroundJobId', (int)$stoppedAgentBackgroundJob->id);
+                $responseDto->setField('jobState', strtolower((string)$stoppedAgentBackgroundJob->state));
+                return;
+            }
+            $agentBackgroundJob = $agentBackgroundJobsService->findJobWithoutCache((int)$agentBackgroundJob->id) ?? $agentBackgroundJob;
+        }
+        if ($agentBackgroundJob->isReported()) {
+            $responseDto->addLines(($agentBackgroundJob->reportKind ?? null) === AgentBackgroundJob::REPORT_KIND_NOTIFICATION
+                ? sprintf('Background job %s is over (%s): its result is in its notification in this conversation.', $jobName, (string)$agentBackgroundJob->state)
+                : sprintf('Background job %s is over (%s, closed by %s): nothing of it runs any more.', $jobName, (string)$agentBackgroundJob->state, (string)$agentBackgroundJob->reportKind));
+        } elseif ($agentBackgroundJob->hasEnded()) {
+            $responseDto->addLines(sprintf('Background job %s ended (%s); its notification with the result reaches this conversation by itself within seconds. Do not ask again.', $jobName, (string)$agentBackgroundJob->state));
+        } else {
+            $responseDto->addLines(sprintf(
+                'Background job %s still runs (in the background for %d s). Its result is NOT available yet: its end wakes you in this conversation by itself, with the result. Do not ask again and set no wake_me for it: go on with other work, or end your reply now telling the owner in one sentence that it still runs.',
+                $jobName,
+                $agentBackgroundJob->getRunSeconds($now)
+            ));
+        }
+        $responseDto->setField('backgroundJobId', (int)$agentBackgroundJob->id);
+        $responseDto->setField('jobState', strtolower((string)$agentBackgroundJob->state));
+    }
+
+    /**
+     * @param AgentBackgroundJob $agentBackgroundJob
+     * @return AIConversation|null the root conversation the job belongs to, read past the registry
+     */
+    protected function findRootConversationOfJob(AgentBackgroundJob $agentBackgroundJob): ?AIConversation
+    {
+        /** @var AIConversationsService $aIConversationsService */
+        $aIConversationsService = DDDService::instance()->getService(AIConversationsService::class);
+        return $aIConversationsService->find((int)$agentBackgroundJob->rootConversationId, false);
+    }
+
+    /**
+     * The line of a command that moved to another shell because its own runs a command of the conversation in the
+     * background: `Ran in shell2: shell default is busy with background job #12 (…)`.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param SandboxWorkspacesService $sandboxWorkspacesService
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param SandboxCommandRun $sandboxCommandRun
+     * @param array<string, string>|null $jobNumbersOfDetachedExecs known already, by exec id; null = read them
+     * @return void
+     */
+    protected function addBusyShellLine(SandboxToolResponseDto $responseDto, SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $conversationKey, SandboxCommandRun $sandboxCommandRun, ?array $jobNumbersOfDetachedExecs = null): void
+    {
+        if ($sandboxCommandRun->busyShellNames === [] || $sandboxCommandRun->shellName === null) {
+            return;
+        }
+        $sandboxDetachedExecs = $sandboxWorkspacesService->findDetachedExecsOfConversation($workspaceKey, $conversationKey);
+        if ($sandboxDetachedExecs->count() === 0) {
+            return;
+        }
+        $jobNumbersOfDetachedExecs ??= $this->findJobNumbersOfDetachedExecs($sandboxWorkspacesService, $workspaceKey, $conversationKey);
+        foreach ($sandboxCommandRun->busyShellNames as $busyShellName) {
+            $sandboxDetachedExec = $sandboxDetachedExecs->findByShellName($busyShellName);
+            $jobNumber = $sandboxDetachedExec !== null ? ($jobNumbersOfDetachedExecs[$sandboxDetachedExec->execId] ?? null) : null;
+            if ($jobNumber !== null) {
+                $responseDto->addLines(sprintf(static::RAN_IN_OTHER_SHELL_TEXT, $sandboxCommandRun->shellName, $busyShellName, $jobNumber));
+                return;
+            }
+        }
+    }
+
+    /**
+     * Pure: the refusal or note when the conversation runs as many commands in the background as it may.
+     *
+     * @param array<string, string> $jobNumbersOfDetachedExecs `#12` by exec id
+     * @return string
+     */
+    public static function buildBackgroundLimitText(array $jobNumbersOfDetachedExecs): string
+    {
+        $count = count($jobNumbersOfDetachedExecs);
+        return sprintf(
+            '%s commands already run in the background (%s): wait for one or stop one before another long command.',
+            $count === 2 ? 'Two' : (string)$count,
+            implode(', ', array_values($jobNumbersOfDetachedExecs))
+        );
+    }
+
+    /**
+     * Pure: the label of a command's background job: its first 120 characters on one line.
+     *
+     * @param string $command
+     * @return string
+     */
+    public static function buildJobLabel(string $command): string
+    {
+        $singleLine = trim((string)preg_replace('/\s+/u', ' ', $command));
+        if ($singleLine === '') {
+            return 'background command';
+        }
+        return mb_strlen($singleLine) > static::JOB_LABEL_MAX_CHARACTERS ? mb_substr($singleLine, 0, static::JOB_LABEL_MAX_CHARACTERS - 1) . '…' : $singleLine;
+    }
+
+    /**
+     * @return int `AI.backgroundJobs.detachWindowSeconds` of ddd-agents (default 30), less what the calls of the same
+     *   step ran before this one ({@see \DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService::findDetachWindowSecondsOfCall()})
+     */
+    protected function getDetachWindowSeconds(?AgentToolCallProvenance $agentToolCallProvenance = null): int
+    {
+        return max(1, $this->getAgentBackgroundJobsService()->findDetachWindowSecondsOfCall($agentToolCallProvenance));
+    }
+
+    /**
+     * @return int `AI.Sandbox.shell.backgroundStartWindowSeconds`, default 5
+     */
+    public static function getBackgroundStartWindowSeconds(): int
+    {
+        return max(1, (int)(Config::get('AI.Sandbox.shell.backgroundStartWindowSeconds') ?? 5));
+    }
+
+    /**
+     * Waits before the first read of a direct background job (a test seam).
+     *
+     * @param int $seconds
+     * @return void
+     */
+    protected function pauseSeconds(int $seconds): void
+    {
+        sleep($seconds);
+    }
+
+    protected function getAgentBackgroundJobsService(): AgentBackgroundJobsService
+    {
+        /** @var AgentBackgroundJobsService $agentBackgroundJobsService */
+        $agentBackgroundJobsService = DDDService::instance()->getService(AgentBackgroundJobsService::class);
+        return $agentBackgroundJobsService;
     }
 
     /**
@@ -582,6 +1298,19 @@ class SandboxShellMCPPackage extends MCPPackage
             throw $sandboxRunnerException;
         }
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxJobRead->syncResult);
+        $this->addJobReadLines($responseDto, $jobId, $sandboxJobRead);
+    }
+
+    /**
+     * The answer of a background job that was read: state line, output, changed files, fields.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param string $jobId
+     * @param SandboxJobRead $sandboxJobRead
+     * @return void
+     */
+    protected function addJobReadLines(SandboxToolResponseDto $responseDto, string $jobId, SandboxJobRead $sandboxJobRead): void
+    {
         $jobView = $sandboxJobRead->jobAnswer;
         $state = (string)($jobView['state'] ?? 'running');
         $exitCode = $jobView['exitCode'] ?? null;

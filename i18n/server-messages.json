@@ -108,7 +108,8 @@
             "text": "Background jobs are not allowed in this workspace; run the command in the foreground. Nothing was run.",
             "hint": "Error of the AI assistant when its sandbox (an isolated computer where it runs commands and keeps files) refuses to start a command in the background; the command was not run. \"foreground\" means the command runs until it ends.",
             "origins": [
-                "SandboxWorkspacesService::runShellCommand"
+                "SandboxWorkspacesService::runShellCommand",
+                "SandboxWorkspacesService::runShellCommandDetachable"
             ]
         },
         {
@@ -117,6 +118,14 @@
             "hint": "Error of the AI assistant when its sandbox (an isolated computer where it runs commands and keeps files) cannot start because every sandbox place is taken by other workspaces; nothing was run, try again in a minute.",
             "origins": [
                 "SandboxWorkspacesService"
+            ]
+        },
+        {
+            "key": "Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.",
+            "text": "Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.",
+            "hint": "Agent-facing refusal of a shell command: every shell of the sandbox workspace still runs a command, of this conversation or of other conversations that share the workspace; nothing was run. check_delegations is a tool name and stays as it is.",
+            "origins": [
+                "SandboxWorkspacesService::runDetachableCommandInConversationShell"
             ]
         },
         {

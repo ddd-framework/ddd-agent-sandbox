@@ -34,7 +34,19 @@ Rules
   README first, copy what you change.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
-- Work longer than a minute: `shell` with background true, then ask with the jobId.
+- A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still
+  running in the background as job #N". You are notified in this conversation when it ends, with exit code, duration
+  and the start and end of its output. Do not wait for it and do not poll it: go on with other work or answer the
+  owner, saying in one sentence that it still runs. Never say it finished before its notification.
+- `background: true` only says that you expect a long run: the command starts the same way and returns after a few
+  seconds.
+- While a command runs in the background its shell is busy. Your next commands run in another shell, in the same
+  directory; variables you exported in the busy shell are not set there. At most two commands run in the background.
+- `drive` verbs inside a command that runs in the background are refused. Run `drive commit` as its own command
+  after the notification; until then the files are in the working copy.
+- Stop one with `stop_background_job`; `check_delegations` lists what runs.
+- In a sub-agent a command is not moved to the background by itself: it must end within its timeout. In a scheduled
+  run the run waits for its background commands; report only after their notification.
 - `NOTES.md`: short, current (what lives in `lib/`, conventions); update it when you add to `lib/`.
 - The first workspace answer of a conversation shows the workspace state and, where one exists, `NOTES.md` ("No
   NOTES.md yet" = there is none: never open it). A named file: open it directly. What is in the workspace: that state

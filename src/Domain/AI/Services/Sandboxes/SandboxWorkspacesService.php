@@ -7,9 +7,14 @@ namespace DDD\Domain\AI\Services\Sandboxes;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallChangeBudget;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDetachedExec;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxDetachedExecs;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDirtyMark;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxExecDriveRequests;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxExecView;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxExecWindowResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFileWrite;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFreedScratch;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
@@ -148,6 +153,12 @@ class SandboxWorkspacesService extends Service
 
     /** @var string The console command the background flush runs */
     public const string FLUSH_COMMAND_NAME = 'app:agent-sandbox:sessions';
+
+    /** @var int Seconds a detached command's mark outlives its timeout (the runner's kill and the last read) */
+    public const int DETACHED_EXEC_DEADLINE_MARGIN_SECONDS = 60;
+
+    /** @var string The exec id prefix of a reserved place of a command that may detach ({@see reserveDetachedExecPlace()}) */
+    public const string RESERVED_EXEC_ID_PREFIX = 'reserved-';
 
     /** @var bool Whether the last call of this process had to claim a session (measurement) */
     public bool $lastCallClaimedSession = false;
@@ -582,6 +593,339 @@ class SandboxWorkspacesService extends Service
         $sandboxJobRead->jobAnswer = $jobAnswer;
         $sandboxJobRead->syncResult = $sandboxJobRead->isRunning() ? null : $this->syncWorkspace($sandboxSession);
         return $sandboxJobRead;
+    }
+
+    /**
+     * Whether a command of the workspace can be detached after a window: its session (or, without one, a new claim)
+     * runs over a transport that serves it ({@see SandboxDetachableExecTransport}: the service transport).
+     *
+     * @param string $workspaceKey
+     * @return bool
+     */
+    public function supportsDetachedExecs(string $workspaceKey): bool
+    {
+        $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
+        $sandboxSession = $this->findSession($workspaceKey);
+        $transportName = $sandboxSession !== null ? $sandboxSession->getTransportName() : $sandboxRunnerClientService->getTransportName();
+        return $sandboxRunnerClientService->getTransport($transportName) instanceof SandboxDetachableExecTransport;
+    }
+
+    /**
+     * Like {@see runShellCommand()} in the foreground, but followed at most `$detachWindowSeconds`
+     * ({@see SandboxDetachableExecTransport::executeWithinWindow()}). Drive pauses within the window are answered by the
+     * live store with the rest of the window. A command that ends within the window is answered as today (cwd taken
+     * over, saved). One that still runs is detached: its mark is kept beside the session ({@see SandboxDetachedExec},
+     * the idle release leaves the session alone until its deadline), the answer carries the mark and the output so
+     * far, nothing is saved and the cwd is not taken over. `$timeoutSeconds` is the runner's limit of the command,
+     * capped by the background-job rules (the command may run that long after the window).
+     *
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param string $command
+     * @param int $timeoutSeconds
+     * @param int $detachWindowSeconds
+     * @param string|null $reservedExecId the place the caller reserved ({@see reserveDetachedExecPlace()}): the mark of
+     *     the detached command replaces it in one write
+     * @return SandboxCommandRun
+     * @throws BadRequestException the rules allow no background work in this workspace
+     * @throws ConflictException every shell is busy, or no slot is free
+     * @throws InternalErrorException the session's transport cannot detach
+     */
+    public function runShellCommandDetachable(string $workspaceKey, string $conversationKey, string $command, int $timeoutSeconds, int $detachWindowSeconds, ?string $reservedExecId = null): SandboxCommandRun
+    {
+        $sandboxSessionRulesService = $this->getSandboxSessionRulesService();
+        if (!$sandboxSessionRulesService->findRulesOfWorkspace($workspaceKey)->allowsBackgroundJobs) {
+            throw new BadRequestException('Background jobs are not allowed in this workspace; run the command in the foreground. Nothing was run.');
+        }
+        $cappedTimeoutSeconds = $sandboxSessionRulesService->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, true);
+        $sandboxSession = $this->ensureSession($workspaceKey);
+        $this->flushBeforeCall($workspaceKey, $conversationKey);
+        $sandboxCommandRun = $this->runOnSession(
+            $workspaceKey,
+            $sandboxSession,
+            fn(SandboxSession $session): SandboxCommandRun => $this->runDetachableCommandInConversationShell($session, $conversationKey, $command, $cappedTimeoutSeconds, $detachWindowSeconds, $reservedExecId)
+        );
+        $sandboxSession = $this->lastSessionOfCall ?? $sandboxSession;
+        $sandboxCommandRun->syncResult = $sandboxCommandRun->isDetached() ? null : $this->syncWorkspace($sandboxSession, $conversationKey);
+        return $sandboxCommandRun;
+    }
+
+    /**
+     * The detached commands of the workspace's current session whose deadline lies ahead.
+     *
+     * @param string $workspaceKey
+     * @return SandboxDetachedExecs
+     */
+    public function findDetachedExecs(string $workspaceKey): SandboxDetachedExecs
+    {
+        $sandboxSession = $this->findSession($workspaceKey);
+        if ($sandboxSession === null) {
+            return new SandboxDetachedExecs();
+        }
+        return $this->readDetachedExecsOfSession($sandboxSession)->filterBeforeDeadline(time());
+    }
+
+    /**
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @return SandboxDetachedExecs the detached commands of one conversation (deadline ahead)
+     */
+    public function findDetachedExecsOfConversation(string $workspaceKey, string $conversationKey): SandboxDetachedExecs
+    {
+        return $this->findDetachedExecs($workspaceKey)->filterOfConversation($conversationKey);
+    }
+
+    /**
+     * The count against the limit "shells minus one" ({@see SandboxSession::CONVERSATION_SHELL_NAMES}).
+     *
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @return int
+     */
+    public function countDetachedExecsOfConversation(string $workspaceKey, string $conversationKey): int
+    {
+        return $this->findDetachedExecsOfConversation($workspaceKey, $conversationKey)->count();
+    }
+
+    /**
+     * Keeps the mark of a command that runs on in the workspace's current session (a detached exec; over the direct
+     * transport an observed background job). Ignored when the session is gone or is another one.
+     *
+     * @param string $workspaceKey
+     * @param SandboxDetachedExec $sandboxDetachedExec
+     * @param string|null $replacedExecId a reserved place ({@see reserveDetachedExecPlace()}) the mark takes over
+     * @return void
+     * @throws ConflictException the marks stayed locked too long
+     */
+    public function rememberDetachedExec(string $workspaceKey, SandboxDetachedExec $sandboxDetachedExec, ?string $replacedExecId = null): void
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxDetachedExec->sandboxId);
+        if ($sandboxSession === null) {
+            return;
+        }
+        $this->changeDetachedExecsOfSession($sandboxSession, static fn(SandboxDetachedExecs $sandboxDetachedExecs): bool => static::putDetachedExecIntoMarks($sandboxDetachedExecs, $sandboxDetachedExec, $replacedExecId));
+    }
+
+    /**
+     * Pure on the marks: puts a mark in place of an earlier one of the same exec id and of the reserved place it takes over.
+     *
+     * @param SandboxDetachedExecs $sandboxDetachedExecs the marks, changed in place
+     * @param SandboxDetachedExec $sandboxDetachedExec
+     * @param string|null $replacedExecId
+     * @return bool always true
+     */
+    protected static function putDetachedExecIntoMarks(SandboxDetachedExecs $sandboxDetachedExecs, SandboxDetachedExec $sandboxDetachedExec, ?string $replacedExecId): bool
+    {
+        if ($replacedExecId !== null) {
+            $sandboxDetachedExecs->removeExecId($replacedExecId);
+        }
+        $sandboxDetachedExecs->removeExecId($sandboxDetachedExec->execId);
+        $sandboxDetachedExecs->add($sandboxDetachedExec);
+        return true;
+    }
+
+    /**
+     * Reserves one place of the workspace's limit of commands in the background before a command that may detach starts,
+     * counted and written under the lock of the marks: two conversations that start long commands at the same moment
+     * can no longer both take the last place. Marks `$isMarkInUse` answers false for are dropped in the same write; the
+     * others (the reserved places included) count. The place is a mark without a shell ({@see RESERVED_EXEC_ID_PREFIX})
+     * that the mark of the detached command replaces ({@see rememberDetachedExec()}), that the caller drops when the
+     * command ended in its window, and that goes by itself after `$holdSeconds`. Without a session the session is
+     * claimed first (the command claims it right after anyway): a place answered without being kept let the first
+     * commands of a fresh workspace all detach and take every shell.
+     *
+     * @param string $workspaceKey
+     * @param string $conversationKey
+     * @param int $limit the most marks of the workspace
+     * @param int $holdSeconds how long the place holds without being replaced (the window plus a margin)
+     * @param callable(SandboxDetachedExec): bool $isMarkInUse whether a mark still counts
+     * @return SandboxDetachedExec|null the reserved place; null when `$limit` marks stand already
+     * @throws ConflictException the marks stayed locked too long, or no runner pod is free
+     * @throws BadRequestException
+     * @throws InternalErrorException
+     */
+    public function reserveDetachedExecPlace(string $workspaceKey, string $conversationKey, int $limit, int $holdSeconds, callable $isMarkInUse): ?SandboxDetachedExec
+    {
+        $now = time();
+        // a place answered without a session was neither counted nor kept: conversations that start long commands
+        // before the first session exists could otherwise take every shell of the workspace
+        $sandboxSession = $this->findSession($workspaceKey) ?? $this->ensureSession($workspaceKey);
+        $reservedPlace = SandboxDetachedExec::create(static::RESERVED_EXEC_ID_PREFIX . bin2hex(random_bytes(6)), $sandboxSession->sessionId, '', $conversationKey, $now, $now + max(1, $holdSeconds));
+        $isReserved = $this->changeDetachedExecsOfSession($sandboxSession, static fn(SandboxDetachedExecs $sandboxDetachedExecs): bool => static::addReservedPlaceToMarks($sandboxDetachedExecs, $reservedPlace, $limit, $isMarkInUse));
+        return $isReserved ? $reservedPlace : null;
+    }
+
+    /**
+     * Pure on the marks: drops the marks `$isMarkInUse` answers false for and adds the reserved place when fewer than
+     * `$limit` marks are left.
+     *
+     * @param SandboxDetachedExecs $sandboxDetachedExecs the marks, changed in place
+     * @param SandboxDetachedExec $reservedPlace
+     * @param int $limit
+     * @param callable(SandboxDetachedExec): bool $isMarkInUse
+     * @return bool whether the place was added
+     */
+    protected static function addReservedPlaceToMarks(SandboxDetachedExecs $sandboxDetachedExecs, SandboxDetachedExec $reservedPlace, int $limit, callable $isMarkInUse): bool
+    {
+        $countInUse = 0;
+        foreach ($sandboxDetachedExecs->getElements() as $sandboxDetachedExec) {
+            if (!$isMarkInUse($sandboxDetachedExec)) {
+                $sandboxDetachedExecs->remove($sandboxDetachedExec);
+                continue;
+            }
+            $countInUse++;
+        }
+        if ($countInUse >= $limit) {
+            return false;
+        }
+        $sandboxDetachedExecs->add($reservedPlace);
+        return true;
+    }
+
+    /**
+     * Drops the mark of a detached command (it ended and was saved, or it was stopped).
+     *
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @param string $execId
+     * @return void
+     * @throws ConflictException the marks stayed locked too long
+     */
+    public function forgetDetachedExec(string $workspaceKey, string $sandboxId, string $execId): void
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxId);
+        if ($sandboxSession === null) {
+            return;
+        }
+        $this->changeDetachedExecsOfSession($sandboxSession, static fn(SandboxDetachedExecs $sandboxDetachedExecs) => $sandboxDetachedExecs->removeExecId($execId));
+    }
+
+    /**
+     * One read of a detached command through the session the cache holds: no claim, no restore, no new session. Over
+     * the direct transport the background job is read ({@see SandboxExecView::fromDirectJobView()}).
+     *
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @param string $execId
+     * @return SandboxExecView|null null when the session is gone or is another one, the sandbox ended (410) or the
+     *     runner no longer keeps the command
+     * @throws SandboxRunnerException any other failure (the service is unreachable: read again later)
+     */
+    public function readDetachedExec(string $workspaceKey, string $sandboxId, string $execId): ?SandboxExecView
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxId);
+        if ($sandboxSession === null) {
+            return null;
+        }
+        $sandboxRunnerHandle = $sandboxSession->getRunnerHandle();
+        $sandboxRunnerTransport = $this->getSandboxRunnerClientService()->getTransport($sandboxRunnerHandle->transport);
+        try {
+            if ($sandboxRunnerTransport instanceof SandboxDetachableExecTransport) {
+                return $sandboxRunnerTransport->readExec($sandboxRunnerHandle, $execId);
+            }
+            return SandboxExecView::fromDirectJobView($sandboxRunnerTransport->readJob($sandboxRunnerHandle, $execId, false), $execId);
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            if ($sandboxRunnerException->hasSessionEnded() || in_array($sandboxRunnerException->runnerErrorCode, [SandboxRunnerException::EXEC_NOT_FOUND, SandboxRunnerException::JOB_NOT_FOUND], true)) {
+                return null;
+            }
+            throw $sandboxRunnerException;
+        }
+    }
+
+    /**
+     * Answers the drive requests of a detached command that paused with a refusal each (the form of the live store's
+     * answers: `{requestId, ok: false, message}`) and does not follow it: the command goes on without the verb.
+     *
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @param string $execId
+     * @param SandboxExecDriveRequests $sandboxExecDriveRequests
+     * @param string $refusalText
+     * @return void
+     * @throws SandboxRunnerException
+     */
+    public function refuseDriveRequestsOfDetachedExec(string $workspaceKey, string $sandboxId, string $execId, SandboxExecDriveRequests $sandboxExecDriveRequests, string $refusalText): void
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxId);
+        if ($sandboxSession === null || $sandboxExecDriveRequests->isEmpty()) {
+            return;
+        }
+        $sandboxRunnerHandle = $sandboxSession->getRunnerHandle();
+        $sandboxRunnerTransport = $this->getSandboxRunnerClientService()->getTransport($sandboxRunnerHandle->transport);
+        if (!$sandboxRunnerTransport instanceof SandboxDetachableExecTransport) {
+            return;
+        }
+        $responses = [];
+        foreach ($sandboxExecDriveRequests->getRequestIds() as $requestId) {
+            $responses[] = ['requestId' => $requestId, 'ok' => false, 'message' => $refusalText];
+        }
+        $sandboxRunnerTransport->continueExecWithinWindow($sandboxRunnerHandle, $execId, $responses, 0, 0);
+    }
+
+    /**
+     * Ends a detached command through the session the cache holds and drops its mark; without that session nothing
+     * happens. A command the runner no longer keeps, or a sandbox that ended, is no error.
+     *
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @param string $execId
+     * @return void
+     * @throws SandboxRunnerException
+     * @throws ConflictException
+     */
+    public function killDetachedExec(string $workspaceKey, string $sandboxId, string $execId): void
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxId);
+        if ($sandboxSession === null) {
+            return;
+        }
+        $sandboxRunnerHandle = $sandboxSession->getRunnerHandle();
+        $sandboxRunnerTransport = $this->getSandboxRunnerClientService()->getTransport($sandboxRunnerHandle->transport);
+        try {
+            if ($sandboxRunnerTransport instanceof SandboxDetachableExecTransport) {
+                $sandboxRunnerTransport->killExec($sandboxRunnerHandle, $execId);
+            } else {
+                $sandboxRunnerTransport->readJob($sandboxRunnerHandle, $execId, true);
+            }
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            if (!$sandboxRunnerException->hasSessionEnded() && !in_array($sandboxRunnerException->runnerErrorCode, [SandboxRunnerException::EXEC_NOT_FOUND, SandboxRunnerException::JOB_NOT_FOUND], true)) {
+                throw $sandboxRunnerException;
+            }
+        }
+        $this->forgetDetachedExec($workspaceKey, $sandboxId, $execId);
+    }
+
+    /**
+     * Saves what a detached command changed, right now and in this process (not left to a flush process): the save
+     * step of a call ({@see syncWorkspace()}) without upload in the background, under the workspace's save lock
+     * `sync.<workspaceKey>`. Then drops the mark and counts the session as used. The caller sets the call context
+     * first (the live store saves as its operator).
+     *
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @param string $execId
+     * @param string $conversationKey the conversation whose command it was
+     * @return SandboxWorkspaceSyncResult|null null when the session is gone or is another one (nothing saved)
+     * @throws SandboxRunnerException
+     * @throws ConflictException the save lock was not free in time
+     * @throws InternalErrorException
+     */
+    public function saveAfterDetachedExec(string $workspaceKey, string $sandboxId, string $execId, string $conversationKey): ?SandboxWorkspaceSyncResult
+    {
+        $sandboxSession = $this->findSessionOfSandbox($workspaceKey, $sandboxId);
+        if ($sandboxSession === null) {
+            return null;
+        }
+        $uploadInBackgroundBefore = $this->uploadInBackgroundOverride;
+        $this->setUploadInBackground(false);
+        try {
+            $sandboxWorkspaceSyncResult = $this->syncWorkspace($sandboxSession, $conversationKey);
+        } finally {
+            $this->setUploadInBackground($uploadInBackgroundBefore);
+        }
+        $this->forgetDetachedExec($workspaceKey, $sandboxId, $execId);
+        $this->touchSession($sandboxSession);
+        return $sandboxWorkspaceSyncResult;
     }
 
     /**
@@ -1286,6 +1630,10 @@ class SandboxWorkspacesService extends Service
             if ($sandboxSession->lastUsedAt > time() - $idleReleaseSeconds) {
                 continue;
             }
+            if ($this->readDetachedExecsOfSession($sandboxSession)->filterBeforeDeadline(time())->count() > 0) {
+                // a detached command still runs: the session is not idle (a forgotten mark holds it until its deadline)
+                continue;
+            }
             $workspaceKey = $sandboxSession->workspaceKey;
             $lockToken = $this->getCache()->acquireLock($this->buildCacheKey('lock', 'claim.' . $workspaceKey), static::LOCK_SECONDS);
             if ($lockToken === null) {
@@ -1844,12 +2192,14 @@ class SandboxWorkspacesService extends Service
     {
         $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
         $cwd = $sandboxSession->cwdsByConversation[$conversationKey] ?? $this->prepareWorkDirectory($sandboxSession, $conversationKey);
+        $busyShellNames = [];
         foreach ($sandboxSession->getShellNamesToTryFor($conversationKey) as $shellName) {
             $startedAt = hrtime(true);
             try {
                 $execAnswer = $sandboxRunnerClientService->execute($sandboxSession->getRunnerHandle(), $command, $shellName, $cwd, $timeoutSeconds, $background);
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::SHELL_BUSY) {
+                    $busyShellNames[] = $shellName;
                     continue;
                 }
                 throw $sandboxRunnerException;
@@ -1864,6 +2214,8 @@ class SandboxWorkspacesService extends Service
             $sandboxCommandRun = new SandboxCommandRun();
             $sandboxCommandRun->execAnswer = $execAnswer;
             $sandboxCommandRun->runnerMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
+            $sandboxCommandRun->shellName = $shellName;
+            $sandboxCommandRun->busyShellNames = $busyShellNames;
             $this->addCallTiming('runnerMs', $startedAt);
             $sandboxSession->shellNamesByConversation[$conversationKey] = $shellName;
             if (!$background && is_string($execAnswer['cwd'] ?? null) && $execAnswer['cwd'] !== '') {
@@ -1873,6 +2225,148 @@ class SandboxWorkspacesService extends Service
             return $sandboxCommandRun;
         }
         throw new ConflictException('Every shell of this workspace is busy with another command. Wait for it, or start this one with background: true.');
+    }
+
+    /**
+     * The window variant of {@see runCommandInConversationShell()} ({@see runShellCommandDetachable()}).
+     *
+     * @param SandboxSession $sandboxSession
+     * @param string $conversationKey
+     * @param string $command
+     * @param int $timeoutSeconds
+     * @param int $windowSeconds
+     * @param string|null $reservedExecId the reserved place the mark of a detached command replaces
+     * @return SandboxCommandRun without its sync result
+     * @throws SandboxRunnerException
+     * @throws ConflictException every shell of the workspace is busy
+     * @throws InternalErrorException the session's transport cannot detach
+     */
+    protected function runDetachableCommandInConversationShell(SandboxSession $sandboxSession, string $conversationKey, string $command, int $timeoutSeconds, int $windowSeconds, ?string $reservedExecId = null): SandboxCommandRun
+    {
+        $sandboxRunnerHandle = $sandboxSession->getRunnerHandle();
+        $sandboxRunnerTransport = $this->getSandboxRunnerClientService()->getTransport($sandboxRunnerHandle->transport);
+        if (!$sandboxRunnerTransport instanceof SandboxDetachableExecTransport) {
+            throw new InternalErrorException(sprintf('The sandbox session of %s runs over the transport %s, which cannot detach a command.', $sandboxSession->workspaceKey, $sandboxRunnerHandle->transport));
+        }
+        $cwd = $sandboxSession->cwdsByConversation[$conversationKey] ?? $this->prepareWorkDirectory($sandboxSession, $conversationKey);
+        $busyShellNames = [];
+        foreach ($sandboxSession->getShellNamesToTryFor($conversationKey) as $shellName) {
+            $startedAt = hrtime(true);
+            $startedAtSeconds = time();
+            try {
+                $sandboxExecWindowResult = $sandboxRunnerTransport->executeWithinWindow($sandboxRunnerHandle, $command, $shellName, $cwd, $timeoutSeconds, $windowSeconds);
+            } catch (SandboxRunnerException $sandboxRunnerException) {
+                if ($sandboxRunnerException->runnerErrorCode === SandboxRunnerException::SHELL_BUSY) {
+                    $busyShellNames[] = $shellName;
+                    continue;
+                }
+                throw $sandboxRunnerException;
+            }
+            if ($sandboxExecWindowResult->isPaused()) {
+                // the in-session CLI waits for the host within the window: the live store answers it, each round
+                // followed only for the rest of the window
+                $sandboxLiveWorkspaceStore = $this->findLiveStoreOfWorkspace($sandboxSession->workspaceKey);
+                if ($sandboxLiveWorkspaceStore !== null) {
+                    $sandboxExecWindowResult = $this->answerPausedCommandWithinWindow($sandboxLiveWorkspaceStore, $sandboxRunnerTransport, $sandboxSession, $sandboxExecWindowResult, $conversationKey, $timeoutSeconds);
+                }
+            }
+            $sandboxCommandRun = new SandboxCommandRun();
+            $sandboxCommandRun->runnerMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
+            $sandboxCommandRun->shellName = $shellName;
+            $sandboxCommandRun->busyShellNames = $busyShellNames;
+            $this->addCallTiming('runnerMs', $startedAt);
+            $sandboxSession->shellNamesByConversation[$conversationKey] = $shellName;
+            // only an end is answered in the foreground: a command that still waits for the host (no live store, or more
+            // drive rounds than the store answers) runs on like one still running, and its job refuses the requests
+            if ($sandboxExecWindowResult->isStillRunning() || $sandboxExecWindowResult->isPaused()) {
+                $sandboxDetachedExec = SandboxDetachedExec::create(
+                    $sandboxExecWindowResult->execId,
+                    $sandboxSession->sessionId,
+                    $shellName,
+                    $conversationKey,
+                    $startedAtSeconds,
+                    $startedAtSeconds + $timeoutSeconds + static::DETACHED_EXEC_DEADLINE_MARGIN_SECONDS
+                );
+                $sandboxCommandRun->detachedExec = $sandboxDetachedExec;
+                $sandboxCommandRun->outputSoFar = $sandboxExecWindowResult->outputSoFar;
+                // the cwd the command started in: the next command of the conversation starts there as well
+                $sandboxCommandRun->execAnswer = ['status' => SandboxExecWindowResult::STATUS_STILL_RUNNING, 'execId' => $sandboxExecWindowResult->execId, 'cwd' => $cwd];
+                $this->touchSession($sandboxSession);
+                try {
+                    $this->rememberDetachedExec($sandboxSession->workspaceKey, $sandboxDetachedExec, $reservedExecId);
+                } catch (Throwable $rememberFailure) {
+                    // without its mark nobody follows the command: it is ended, the failure goes on
+                    $this->killExecAfterFailedHandOver($sandboxRunnerTransport, $sandboxSession, $sandboxExecWindowResult->execId, $rememberFailure);
+                    throw $rememberFailure;
+                }
+                return $sandboxCommandRun;
+            }
+            $execAnswer = (array)$sandboxExecWindowResult->execAnswer;
+            $sandboxCommandRun->execAnswer = $execAnswer;
+            if (is_string($execAnswer['cwd'] ?? null) && $execAnswer['cwd'] !== '') {
+                $sandboxSession->cwdsByConversation[$conversationKey] = $execAnswer['cwd'];
+            }
+            $this->touchSession($sandboxSession);
+            return $sandboxCommandRun;
+        }
+        throw new ConflictException('Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.');
+    }
+
+    /**
+     * Ends a command whose hand-over failed (its mark could not be kept), so nothing runs on unobserved. A failure of the
+     * kill is logged and does not replace the failure of the hand-over; the runner then ends the command at its limit.
+     *
+     * @param SandboxDetachableExecTransport $sandboxDetachableExecTransport
+     * @param SandboxSession $sandboxSession
+     * @param string $execId
+     * @param Throwable $handOverFailure
+     * @return void
+     */
+    protected function killExecAfterFailedHandOver(SandboxDetachableExecTransport $sandboxDetachableExecTransport, SandboxSession $sandboxSession, string $execId, Throwable $handOverFailure): void
+    {
+        try {
+            $sandboxDetachableExecTransport->killExec($sandboxSession->getRunnerHandle(), $execId);
+        } catch (Throwable $killFailure) {
+            $this->getTimingLogger()->warning(sprintf(
+                'sandboxWorkspace.detach workspace=%s exec=%s: the hand-over failed (%s) and ending the command failed too (%s); the runner ends it at its limit',
+                $sandboxSession->workspaceKey,
+                $execId,
+                $handOverFailure->getMessage(),
+                $killFailure->getMessage()
+            ));
+        }
+    }
+
+    /**
+     * The live store answers the drive pauses of a command within its window; each `continue` follows only for what is
+     * left of the window ({@see SandboxDetachableExecTransport::continueExecWithinWindow()}).
+     *
+     * @param SandboxLiveWorkspaceStore $sandboxLiveWorkspaceStore
+     * @param SandboxDetachableExecTransport $sandboxDetachableExecTransport
+     * @param SandboxSession $sandboxSession
+     * @param SandboxExecWindowResult $sandboxExecWindowResult a paused result
+     * @param string $conversationKey
+     * @param int $timeoutSeconds
+     * @return SandboxExecWindowResult ended, still running, or paused again (more rounds than the store answers)
+     * @throws SandboxRunnerException
+     */
+    protected function answerPausedCommandWithinWindow(
+        SandboxLiveWorkspaceStore $sandboxLiveWorkspaceStore,
+        SandboxDetachableExecTransport $sandboxDetachableExecTransport,
+        SandboxSession $sandboxSession,
+        SandboxExecWindowResult $sandboxExecWindowResult,
+        string $conversationKey,
+        int $timeoutSeconds
+    ): SandboxExecWindowResult {
+        $sandboxExecWindowContinuation = SandboxExecWindowContinuation::create(
+            $sandboxDetachableExecTransport,
+            $sandboxSession->getRunnerHandle(),
+            $timeoutSeconds,
+            microtime(true) + $sandboxExecWindowResult->secondsLeftInWindow,
+            $sandboxExecWindowResult
+        );
+        $sandboxLiveWorkspaceStore->answerPausedCommand($sandboxSession, (array)$sandboxExecWindowResult->execAnswer, $conversationKey, $timeoutSeconds, $sandboxExecWindowContinuation->continueExec(...));
+        return $sandboxExecWindowContinuation->lastWindowResult;
     }
 
     /**
@@ -2591,6 +3085,7 @@ class SandboxWorkspacesService extends Service
     protected function forgetSession(string $workspaceKey): void
     {
         $this->getCache()->delete($this->buildCacheKey('session', $workspaceKey));
+        $this->getCache()->delete($this->buildCacheKey('detachedExecs', $workspaceKey));
         try {
             $sandboxWorkspaceStore = $this->getWorkspaceStore();
         } catch (Throwable) {
@@ -2610,6 +3105,50 @@ class SandboxWorkspacesService extends Service
     {
         $sessionIndex = $this->getCache()->get($this->buildCacheKey('sessionIndex', 'all'));
         return is_array($sessionIndex) ? array_values(array_map('strval', $sessionIndex)) : [];
+    }
+
+    /**
+     * @param string $workspaceKey
+     * @param string $sandboxId
+     * @return SandboxSession|null the session the cache holds for the workspace, when it is the one of `$sandboxId`
+     */
+    protected function findSessionOfSandbox(string $workspaceKey, string $sandboxId): ?SandboxSession
+    {
+        $sandboxSession = $this->findSession($workspaceKey);
+        return $sandboxSession !== null && $sandboxId !== '' && $sandboxSession->sessionId === $sandboxId ? $sandboxSession : null;
+    }
+
+    /**
+     * @param SandboxSession $sandboxSession
+     * @return SandboxDetachedExecs the marks the cache keeps for the session (any deadline)
+     */
+    protected function readDetachedExecsOfSession(SandboxSession $sandboxSession): SandboxDetachedExecs
+    {
+        return SandboxDetachedExecs::fromCachedValue($this->getCache()->get($this->buildCacheKey('detachedExecs', $sandboxSession->workspaceKey)), $sandboxSession->sessionId);
+    }
+
+    /**
+     * Changes the marks of a session under their own short lock (the session entry itself is written by every call
+     * without a lock; the marks are kept apart so such a write never drops one). Marks past their deadline go.
+     *
+     * @template T
+     * @param SandboxSession $sandboxSession
+     * @param callable(SandboxDetachedExecs): T $change changes the marks in place
+     * @return T what `$change` answers
+     * @throws ConflictException the lock was not free in time
+     */
+    protected function changeDetachedExecsOfSession(SandboxSession $sandboxSession, callable $change): mixed
+    {
+        $lockName = 'detachedExecs.' . $sandboxSession->workspaceKey;
+        $lockToken = $this->waitForLock($lockName);
+        try {
+            $sandboxDetachedExecs = $this->readDetachedExecsOfSession($sandboxSession)->filterBeforeDeadline(time());
+            $changeAnswer = $change($sandboxDetachedExecs);
+            $this->getCache()->set($this->buildCacheKey('detachedExecs', $sandboxSession->workspaceKey), $sandboxDetachedExecs->toCachedValue($sandboxSession->sessionId), static::SESSION_CACHE_SECONDS);
+            return $changeAnswer;
+        } finally {
+            $this->getCache()->releaseLock($this->buildCacheKey('lock', $lockName), $lockToken);
+        }
     }
 
     /**

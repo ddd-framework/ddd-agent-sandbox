@@ -158,7 +158,71 @@ The session handle (`SandboxRunnerHandle`: transport, url, sandbox id, token and
 session in the shared cache. A session keeps the transport it was claimed over until it ends: switching the setting
 (also back to `direct`) never breaks a live session. `waitSeconds` bounds every call that waits on the service (8
 behind a gateway that cuts after 10 s); `extraHeaders` are sent with every call (e.g. `X-Gateway-Token`). The agent's
-tools are the same on both transports (foreground default 180 s).
+tools are the same on both transports (foreground default 180 s), except for long commands (next section).
+
+## Long commands as background jobs
+
+Beside ddd-agents with background jobs (`AgentBackgroundJobProviderInterface`), the `shell` tool lets a long command go on in
+the background instead of holding the turn:
+
+| Where | What happens |
+|---|---|
+| transport `service`, a root conversation the core admits (`AgentBackgroundJobsService::decideAdmission()`), rules allow background jobs, fewer than "shells minus one" (2) commands of the conversation in the background | the command starts as a foreground exec with the job limits (default 600 s, at most 1800 s; an explicit `timeoutSeconds` stays the limit) and is followed for `AI.backgroundJobs.detachWindowSeconds` (30). Ended within it: the answer of today. Still running: a background job of kind `sandbox.exec` (reference `<sandboxId>:<execId>`, `workspaceKey`) is registered, the answer says `Still running in the background as job #N` with the output so far (its last 2,000 characters); nothing is saved yet. A refused job or a stopped turn kills the command |
+| same, `background: true` | the same, followed only `AI.Sandbox.shell.backgroundStartWindowSeconds` (5) |
+| transport `direct`, `background: true` | the runner's background job; after 5 s it is read once: ended → its result; still running and admitted → registered as `sandbox.exec` (`<sessionId>:<jobId>`) |
+| a sub-agent, an eval or console call (the core admits no job there: a sub-agent, a synchronous drive, no stored conversation) | as before: foreground limits (default 60 s, at most 180 s), `background: true` starts the runner's background job and answers a jobId to ask with |
+| a limit of the conversation in the core (`AgentBackgroundJobAdmission::isRefusedByALimit()`: jobs since the owner's newest message `OWNER_TURN_JOBS`, unreported jobs `TOO_MANY_JOBS`, a scheduled run that started its maximum `SCHEDULE_RUN`, `AI.backgroundJobs.scheduledRun.maxJobsPerRun`, 20) | without `background` the command runs with the foreground limits; `background: true` starts nothing, on both transports, and answers the core's refusal followed by `Nothing was run.` |
+| two commands of the conversation already in the background | foreground limits; `background: true` is refused, nothing runs |
+| the conversations that share the workspace hold both background places (`WORKSPACE_BACKGROUND_LIMIT`) | the command runs in the foreground for at most `WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS` (30 s), so the last shell stays free for commands that end quickly; `background: true` is refused with "… or run it in the foreground only if it ends within 30 s.", nothing runs; a command that times out there is not advised to use `background: true` (the answer says it could not run in the background either). The places are counted and reserved under the lock of the marks before the start, also for a workspace without a session yet (`SandboxWorkspacesService::reserveDetachedExecPlace()` claims the session first) |
+
+A scheduled run (beside ddd-agents with scheduled runs that wait for their jobs) detaches like a chat: the run waits
+for the notification of its background commands before it reports and books itself as done.
+
+`SandboxExecBackgroundJobProviderService` (namespace registered only beside the port) reads the command through the
+session the cache holds (`SandboxWorkspacesService::readDetachedExec()`: no claim, no restore; a missing or other
+session or a gone sandbox ends the job `LOST`), refuses a `drive` verb the command calls after it was detached
+(`continue` with `ok: false`; the job waits for the host once), and after the end collects exit code, duration, the
+start and end of the output as a marked passage, the spill file, and saves the workspace in its own process under the
+workspace's save lock (`saveAfterDetachedExec()`, the job's owner as operator). `cancel()` kills the command,
+`describeLive()` reads only the mark (`shell default · running 95 s`).
+
+The marks of detached commands (`SandboxDetachedExec`) live beside the session in the shared cache
+(`sandboxWorkspace.detachedExecs.<workspaceKey>`, bound to the session id): the idle release leaves a session with a
+mark alone until the mark's deadline (start + limit + 60 s); the conversation's next commands move to another shell
+(`Ran in shell2: shell default is busy with background job #12 …`). Transport port: `SandboxDetachableExecTransport`
+(window, read the exec view, kill), served by the service transport.
+
+The port answers with two value objects; hosts read them, only the transport builds them:
+
+- `SandboxExecWindowResult` — what a foreground command did within its window (`executeWithinWindow()`,
+  `continueExecWithinWindow()`), built by the transport through `ended()`, `paused()` or `stillRunning()`. `hasEnded`
+  with `execAnswer` = the exec result; `isPaused()`: `execAnswer` is the `DRIVE_REQUESTS` answer of the in-session
+  `drive` CLI, and `secondsLeftInWindow` is what the drive loop may still spend before the command counts as still
+  running; `isStillRunning()`: no answer, the exec is left untouched and may be detached. `outputSoFar` is the end of
+  what the command printed in the window (at most `OUTPUT_SO_FAR_MAX_CHARACTERS`, 2,000; `cutToOutputSoFar()`), the
+  text the `Still running in the background` answer shows. `toLoopAnswer()` gives the live store's loop
+  (`SandboxLiveWorkspaceStore::answerPausedCommand()`) the result, the next pause or the mark
+  `{status: STILL_RUNNING, execId}` (`STATUS_STILL_RUNNING`), which ends that loop. A command still running or still
+  paused after the window is detached by `SandboxWorkspacesService` (mark `SandboxDetachedExec`), and the shell tool
+  registers its job. The window never kills a command and never reports `NO_ANSWER`.
+- `SandboxExecView` — one read of a detached command without following it: `readExec()` on the service transport
+  (`fromServiceExecView()` over `GET …/execs/{execId}`), on the direct transport the runner's background job mapped onto
+  the same form (`fromDirectJobView()`, job state → result status by `RESULT_STATUSES_BY_JOB_STATE`); both are what
+  `readDetachedExec()` returns. `state` is `running`, `paused` (with the `driveRequests` it waits on, a
+  `SandboxExecDriveRequests` set of `SandboxExecDriveRequest`: request id, verb, the runner's payload; the provider
+  refuses them by `refuseDriveRequestsOfDetachedExec()`) or `finished` (with `result`: `status`, `exitCode`, `timedOut`, `durationMs`, `cwd`, the head and tail
+  of `stdout`/`stderr`, `spillPath`); `shellName` and `startedAt` feed the live mark. The provider maps a finished
+  view to the job's end (`SandboxExecBackgroundJobProviderService::mapEndState()`: OK with exit 0 SUCCEEDED,
+  TIMED_OUT TIMED_OUT, KILLED CANCELLED, everything else FAILED), its note (`buildEndNote()`) and outcome text
+  (`buildOutcomeText()`).
+
+Smaller pieces: `SandboxDetachedExecReference` (workspace key, sandbox id, exec id) is what
+`SandboxDetachedExec::parseReference()` and `SandboxExecBackgroundJobProviderService::parseJobReference()` read from
+`<sandboxId>:<execId>` (and the job's `workspaceKey`); `SandboxDetachingDecision` is the answer of
+`SandboxShellMCPPackage::decideDetaching()` (the `DETACHING_REFUSAL_*` refusal or null, the conversation's job numbers,
+the reserved place, the core's refused admission). Inside the window `SandboxExecWindowContinuation` is the `continue`
+the live store calls for each drive round (it keeps the last window result) and `SandboxExecOutputCollector` keeps the
+output so far while the service transport follows a command; neither is a service.
 
 **PHP API of the client (breaking in 0.7):** every per-session method of `SandboxRunnerClientService` (`execute()`,
 `continueExec()`, `readJob()`, the file, manifest, drive, release and admin reads) takes a `SandboxRunnerHandle` instead
@@ -197,6 +261,13 @@ reach the transfer only by that address), plus `driveUpstreams`. The command pri
 An upgrade of an installation that runs the service already goes runner first, then the broker (Recreate: a short gap
 the client waits through), then the PHP: the broker reads `restoreState` from the runner (and falls back to the older
 `restored`), the PHP needs `restoreState` from the broker.
+
+**Operation:** a change of the tenant file (a new or revoked key, quotas, pools, drives) needs no rollout: every broker
+role reloads it within `BROKER_TENANTS_RELOAD_INTERVAL` (default `3s`) or at once on `SIGHUP`; an invalid file is
+refused and the previous one stays (`broker/README.md` "Reload"; the base keeps the ConfigMap's name fixed for this).
+Behind an ingress, `BROKER_INGRESS_LISTEN` gives the ingress a port of its own, the only one whose `X-Forwarded-For`
+counts (`broker/README.md` "Ingress listener"). The runner's `/healthz` names its `apiMode` (`direct` | `service` |
+`both`).
 
 **What the client relies on (API v1, 0.7):**
 
@@ -238,7 +309,11 @@ cd web && pnpm install && pnpm typecheck && pnpm test && pnpm build
 Compose test of the service (`deploy/compose/`, Docker with compose v2 and python3): `deploy/compose/up.sh` builds the
 images, generates throwaway keys outside the repository and starts broker (`api,edge`), transfer, two runners (one
 `service`, one `both`), a fake drive and a toolbox (test kit `deploy/compose/testkit`: `fakedrive`, `sbxtool`);
-`runner/test/service-e2e.sh` runs the end-to-end and negative checks against it (starts and stops the stack itself);
+`runner/test/service-e2e.sh` runs the end-to-end and negative checks against it (starts and stops the stack itself),
+including the broker's ingress listener (`BROKER_INGRESS_LISTEN`: a key with `sourceRanges` and the create answer's
+`url` behind `X-Forwarded-*`, believed only on that port) and the reload of the tenant file (a removed key, a removed
+tenant and a refused file reach api+edge and transfer within `BROKER_TENANTS_RELOAD_INTERVAL`, 2 s in the stack, and at
+once on SIGHUP; data tokens minted before stay valid);
 `deploy/compose/down.sh` removes containers, networks and the keys. CI runs the PHP, runner, broker, test kit and web
 jobs.
 

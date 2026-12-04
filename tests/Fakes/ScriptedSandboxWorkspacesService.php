@@ -6,6 +6,7 @@ namespace DDD\Tests\AgentSandbox\Fakes;
 
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 
 /**
  * A workspaces service whose runner answers are scripted: the shell tool runs its own code over them, so a test reads
@@ -27,6 +28,14 @@ class ScriptedSandboxWorkspacesService extends TestableSandboxWorkspacesService
 
     /** @var bool Whether the call restarted the session */
     public bool $scriptedSessionRestart = false;
+
+    /** @var SandboxSession|null The session the cache holds for every workspace; null = none */
+    public ?SandboxSession $scriptedSession = null;
+
+    public function findSession(string $workspaceKey): ?SandboxSession
+    {
+        return $this->scriptedSession;
+    }
 
     public function startCallTimings(): void
     {

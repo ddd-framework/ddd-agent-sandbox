@@ -76,13 +76,18 @@ interface SandboxLiveWorkspaceStore extends SandboxWorkspaceStore
     public function saveSessionChanges(SandboxSession $sandboxSession, ?string $conversationKey): SandboxWorkspaceSyncResult;
 
     /**
-     * An exec that paused for the host (the in-session CLI): answered and continued until it ends.
+     * An exec that paused for the host (the in-session CLI): answered and continued until it ends. With
+     * `$continueExec` the store hands each round's answers to it instead of the runner client's `continueExec()`
+     * (the detach window: it follows only the rest of the window); an answer that is neither a result nor a new
+     * pause (e.g. {@see \DDD\Domain\AI\Entities\Sandboxes\SandboxExecWindowResult::STATUS_STILL_RUNNING}) ends the
+     * loop and is answered as it is.
      *
      * @param array<string, mixed> $execAnswer
+     * @param (callable(int|string, array<int, array<string, mixed>>): array<string, mixed>)|null $continueExec exec reference and responses → the next answer
      * @return array<string, mixed> the final exec answer
      * @throws SandboxRunnerException
      */
-    public function answerPausedCommand(SandboxSession $sandboxSession, array $execAnswer, ?string $conversationKey, int $timeoutSeconds): array;
+    public function answerPausedCommand(SandboxSession $sandboxSession, array $execAnswer, ?string $conversationKey, int $timeoutSeconds, ?callable $continueExec = null): array;
 
     /**
      * Lines the answer of a command adds (e.g. files the command named that are not local).

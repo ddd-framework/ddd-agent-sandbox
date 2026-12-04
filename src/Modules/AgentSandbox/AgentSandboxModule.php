@@ -30,6 +30,9 @@ class AgentSandboxModule extends DDDModule
     /** @var string The trace step port of ddd-agents: the terminal block of the shell tool registers only beside it */
     public const string TRACE_STEP_ENRICHER_CLASS = 'DDD\\Domain\\AI\\Services\\Conversations\\Trace\\AgentTraceStepEnricher';
 
+    /** @var string The background job port of ddd-agents: the provider of `sandbox.exec` jobs registers only beside it */
+    public const string BACKGROUND_JOB_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Conversations\\BackgroundJobs\\AgentBackgroundJobProviderInterface';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -64,6 +67,7 @@ class AgentSandboxModule extends DDDModule
             'DDD\\Symfony\\Commands\\Sandbox\\Agents\\Drive\\' => self::CLOUDDRIVE_PACKAGE_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Installation\\' => self::FEATURE_TABLE_CONDITION_PROVIDER_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Trace\\' => self::TRACE_STEP_ENRICHER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\BackgroundJobs\\' => self::BACKGROUND_JOB_PROVIDER_CLASS,
         ];
     }
 }

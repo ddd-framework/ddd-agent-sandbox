@@ -6,12 +6,15 @@ namespace DDD\Domain\AI\Services\Sandboxes\Transports;
 
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryListing;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDiskUsage;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxExecView;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxExecWindowResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerPool;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxServiceContract;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxServiceSettings;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
+use DDD\Domain\AI\Services\Sandboxes\SandboxDetachableExecTransport;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerTransport;
 use DDD\Infrastructure\Libs\Config;
@@ -50,8 +53,12 @@ use Throwable;
  * followed until `exit`. A `request` event (the in-session `drive` CLI waits for the host) is answered as
  * `{status: DRIVE_REQUESTS, execId, driveRequests}` — the shape the drive store's loop answers; `continueExec()` posts
  * the answers and follows on from the same cursor.
+ *
+ * Detaching ({@see SandboxDetachableExecTransport}): a foreground command may be followed for a window only
+ * ({@see executeWithinWindow()}, {@see continueExecWithinWindow()}); one that still runs after it stays untouched in the
+ * sandbox and is read later by {@see readExec()} (`paused` stays `paused`) or ended by {@see killExec()}.
  */
-class SandboxServiceRunnerTransportService extends SandboxHttpTransportService implements SandboxRunnerTransport
+class SandboxServiceRunnerTransportService extends SandboxHttpTransportService implements SandboxRunnerTransport, SandboxDetachableExecTransport
 {
     /** @var string The restore of a sandbox someone restored already (409): attach instead */
     public const string ALREADY_RESTORED = 'ALREADY_RESTORED';
@@ -682,17 +689,20 @@ class SandboxServiceRunnerTransportService extends SandboxHttpTransportService i
     }
 
     /**
-     * The loop of {@see followExec()}.
+     * The loop of {@see followExec()} and of the window follow ({@see followExecWithinWindow()}). With a window end the
+     * loop stops at it and answers null (the command still runs; nothing is asked of it), and an events call waits at
+     * most the rest of the window.
      *
      * @param SandboxRunnerHandle $runnerHandle
      * @param string $execId
      * @param int $timeoutSeconds
      * @param callable(string, string): void|null $outputListener
      * @param int $cursor
-     * @return array<string, mixed>
+     * @param float|null $windowEndsAt clock seconds of the end of the window; null = follow until the end
+     * @return array<string, mixed>|null the exec result or the DRIVE_REQUESTS answer; null only when the window ended
      * @throws SandboxRunnerException
      */
-    protected function followExecFromCursor(SandboxRunnerHandle $runnerHandle, string $execId, int $timeoutSeconds, ?callable $outputListener, int $cursor): array
+    protected function followExecFromCursor(SandboxRunnerHandle $runnerHandle, string $execId, int $timeoutSeconds, ?callable $outputListener, int $cursor, ?float $windowEndsAt = null): ?array
     {
         $waitSeconds = $this->getSettings()->getEffectiveWaitSeconds();
         $deadline = $this->readClockSeconds() + $timeoutSeconds + static::CALL_TIMEOUT_MARGIN_SECONDS + $waitSeconds;
@@ -700,9 +710,13 @@ class SandboxServiceRunnerTransportService extends SandboxHttpTransportService i
         $outageStartedAt = null;
         $needsResult = false;
         while (true) {
+            if (!$needsResult && $windowEndsAt !== null && $this->readClockSeconds() >= $windowEndsAt) {
+                return null;
+            }
             if ($this->readClockSeconds() > $deadline) {
                 throw SandboxRunnerException::fromRunner(0, SandboxRunnerException::NO_ANSWER, 'the command ' . $execId . ' did not end within its timeout (it may still run)');
             }
+            $callWaitSeconds = $windowEndsAt === null || $waitSeconds === 0 ? $waitSeconds : min($waitSeconds, max(1, (int)ceil($windowEndsAt - $this->readClockSeconds())));
             try {
                 if ($needsResult) {
                     return $this->readFinishedExecResult($runnerHandle, $execId);
@@ -711,8 +725,8 @@ class SandboxServiceRunnerTransportService extends SandboxHttpTransportService i
                     $runnerHandle,
                     'GET',
                     '/execs/' . rawurlencode($execId) . '/events',
-                    [RequestOptions::QUERY => ['after' => $cursor, 'waitSeconds' => $waitSeconds], RequestOptions::STREAM => true, RequestOptions::HEADERS => ['Accept' => 'application/x-ndjson']],
-                    $waitSeconds + static::EVENTS_CALL_MARGIN_SECONDS
+                    [RequestOptions::QUERY => ['after' => $cursor, 'waitSeconds' => $callWaitSeconds], RequestOptions::STREAM => true, RequestOptions::HEADERS => ['Accept' => 'application/x-ndjson']],
+                    $callWaitSeconds + static::EVENTS_CALL_MARGIN_SECONDS
                 );
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if ($sandboxRunnerException->hasSessionEnded()) {
@@ -859,6 +873,123 @@ class SandboxServiceRunnerTransportService extends SandboxHttpTransportService i
             throw $sandboxRunnerException;
         }
         return static::buildJobView($execView, $jobId);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Detaching (SandboxDetachableExecTransport)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Like {@see execute()} in the foreground (the same start with a `clientExecId`, `waitSeconds` at most the
+     * window), but the follow ends at the window: a command that still runs then is left as it is (no NO_ANSWER, no
+     * kill) and answered as still running.
+     */
+    public function executeWithinWindow(SandboxRunnerHandle $runnerHandle, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, int $windowSeconds, ?callable $outputListener = null): SandboxExecWindowResult
+    {
+        $windowEndsAt = $this->readClockSeconds() + max(0, $windowSeconds);
+        $waitSeconds = min($this->getSettings()->getEffectiveWaitSeconds(), max(0, $timeoutSeconds), max(0, $windowSeconds));
+        $body = ['command' => $command, 'shell' => $shellName, 'timeoutSeconds' => $timeoutSeconds, 'waitSeconds' => $waitSeconds];
+        if ($cwd !== null && $cwd !== '') {
+            $body['cwd'] = $cwd;
+        }
+        $body['clientExecId'] = $this->buildClientExecId();
+        $startAnswer = $this->requestExecStart($runnerHandle, $body, $waitSeconds + static::CALL_TIMEOUT_MARGIN_SECONDS);
+        $execId = (string)($startAnswer['execId'] ?? '');
+        if ($execId === '') {
+            throw SandboxRunnerException::fromRunner(201, 'INVALID_ANSWER', 'the exec answer carries no execId');
+        }
+        if ($outputListener === null && static::isFinishedView($startAnswer) && is_array($startAnswer['result'] ?? null)) {
+            return SandboxExecWindowResult::ended($execId, static::buildExecResult($startAnswer['result'], $execId), null, $windowEndsAt - $this->readClockSeconds());
+        }
+        return $this->followExecWithinWindow($runnerHandle, $execId, $timeoutSeconds, $windowEndsAt, $outputListener);
+    }
+
+    /**
+     * Posts the answers of a paused command (repeated over the outage window like {@see continueExec()}) and follows
+     * on from the kept cursor until the window ends; with a window of 0 nothing is followed.
+     */
+    public function continueExecWithinWindow(SandboxRunnerHandle $runnerHandle, string $execId, array $responses, int $timeoutSeconds, int $windowSeconds, ?callable $outputListener = null): SandboxExecWindowResult
+    {
+        try {
+            $this->requestContinue($runnerHandle, $execId, $responses);
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            $this->forgetExecState($execId);
+            throw $sandboxRunnerException;
+        }
+        if ($windowSeconds <= 0) {
+            // no follow in this process: neither the cursor nor the answered requests are needed here any more
+            $this->forgetExecState($execId);
+            return SandboxExecWindowResult::stillRunning($execId, null);
+        }
+        foreach ($responses as $response) {
+            $requestId = (string)($response['requestId'] ?? '');
+            if ($requestId !== '') {
+                $this->answeredRequestIdsByExecId[$execId][$requestId] = true;
+            }
+        }
+        return $this->followExecWithinWindow($runnerHandle, $execId, $timeoutSeconds, $this->readClockSeconds() + $windowSeconds, $outputListener);
+    }
+
+    public function readExec(SandboxRunnerHandle $runnerHandle, string $execId): SandboxExecView
+    {
+        $sandboxExecView = SandboxExecView::fromServiceExecView($this->readExecView($runnerHandle, $execId));
+        if ($sandboxExecView->execId === '') {
+            $sandboxExecView->execId = $execId;
+        }
+        return $sandboxExecView;
+    }
+
+    public function killExec(SandboxRunnerHandle $runnerHandle, string $execId): void
+    {
+        try {
+            $this->requestData($runnerHandle, 'POST', '/execs/' . rawurlencode($execId) . '/kill', [RequestOptions::JSON => ['signal' => 'KILL']], static::DEFAULT_CALL_TIMEOUT_SECONDS);
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            if ($sandboxRunnerException->runnerErrorCode !== SandboxRunnerException::EXEC_NOT_FOUND) {
+                throw $sandboxRunnerException;
+            }
+        } finally {
+            $this->forgetExecState($execId);
+        }
+    }
+
+    /**
+     * Follows a command from the kept cursor until it ends, pauses or the window ends. The output it prints meanwhile
+     * goes to the listener and its end is kept for the answer ({@see SandboxExecWindowResult::$outputSoFar}). A paused
+     * command keeps its cursor (the continue follows on from it); otherwise the exec's state here is forgotten.
+     *
+     * @param SandboxRunnerHandle $runnerHandle
+     * @param string $execId
+     * @param int $timeoutSeconds
+     * @param float $windowEndsAt clock seconds
+     * @param callable(string, string): void|null $outputListener
+     * @return SandboxExecWindowResult
+     * @throws SandboxRunnerException
+     */
+    protected function followExecWithinWindow(SandboxRunnerHandle $runnerHandle, string $execId, int $timeoutSeconds, float $windowEndsAt, ?callable $outputListener): SandboxExecWindowResult
+    {
+        $cursor = $this->eventCursorsByExecId[$execId] ?? 0;
+        unset($this->eventCursorsByExecId[$execId]);
+        $sandboxExecOutputCollector = SandboxExecOutputCollector::create($outputListener);
+        $isPaused = false;
+        try {
+            $followAnswer = $this->followExecFromCursor($runnerHandle, $execId, $timeoutSeconds, $sandboxExecOutputCollector->collectOutput(...), $cursor, $windowEndsAt);
+            $secondsLeftInWindow = $windowEndsAt - $this->readClockSeconds();
+            $outputText = $sandboxExecOutputCollector->findOutputSoFar();
+            if ($followAnswer === null) {
+                return SandboxExecWindowResult::stillRunning($execId, $outputText);
+            }
+            if (($followAnswer['status'] ?? null) === 'DRIVE_REQUESTS') {
+                $isPaused = true;
+                return SandboxExecWindowResult::paused($execId, $followAnswer, $outputText, $secondsLeftInWindow);
+            }
+            return SandboxExecWindowResult::ended($execId, $followAnswer, $outputText, $secondsLeftInWindow);
+        } finally {
+            if ($isPaused) {
+                $this->trimExecStates();
+            } else {
+                $this->forgetExecState($execId);
+            }
+        }
     }
 
     public function callDrive(SandboxRunnerHandle $runnerHandle, string $method, string $driveCall, ?array $body = null): array

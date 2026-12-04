@@ -4,8 +4,16 @@
          bootstrap="tests/bootstrap.php"
          colors="true">
     <testsuites>
+        <!-- unit: no database (the minimal container of tests/bootstrap.php) -->
         <testsuite name="unit">
             <directory>tests</directory>
+            <exclude>tests/Integration</exclude>
+        </testsuite>
+        <!-- integration: a run of its own on the throwaway databases of ddd-agents
+             (vendor/mgamadeus/ddd-agents/tests/Integration/docker-compose.yml), on BOTH engines:
+             DDD_AGENTS_TEST_DRIVER=pdo_mysql|pdo_pgsql vendor/bin/phpunit -testsuite integration -->
+        <testsuite name="integration">
+            <directory>tests/Integration</directory>
         </testsuite>
     </testsuites>
 </phpunit>

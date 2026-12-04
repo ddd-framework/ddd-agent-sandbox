@@ -14,7 +14,9 @@ namespace DDD\Domain\AI\Entities\Sandboxes;
  * - an optional note about the workspace in front of the first answer of a conversation, between two marker lines;
  * - the status line of a command (`exit 0 · 1.2 s · cwd /workspace`, with ` · TIMED OUT after N s: …` and
  *   ` · a new shell started (…)` when they apply), of a started background job (`started background job <id> …`) or
- *   of a job that was asked for (`job <id> · <state> · exit N · 1.2 s`);
+ *   of a job that was asked for (`job <id> · <state> · exit N · 1.2 s`), or of a command that runs on in the background
+ *   as a job of the conversation (`still running after 30 s · job #12 · cwd …`, `started in the background · job #12 · cwd …`:
+ *   the output so far, then the tool's lines from `Still running in the background as job #12` on);
  * - the output: what was printed, the line `stderr:` in front of the error output, `(no output)` for none, and a line
  *   `…[N bytes left out; …]…` where a long output was cut;
  * - what follows the output is no output: the line of the changed files (`changed: …`) and the lines after it.
@@ -45,6 +47,12 @@ class SandboxShellResultReader
     /** @var string The line after the output of a call that restarted the shell session */
     public const string SESSION_RESTARTED_LINE = 'Session restarted, shell state reset: the files are back from the last save; the shell is back in this conversation\'s work/ folder and background jobs of before are gone.';
 
+    /** @var string The start of the first line after the output of a command that runs on in the background */
+    public const string DETACHED_ANSWER_LINE_PREFIX = 'Still running in the background as job #';
+
+    /** @var string The output line of a command that runs on in the background and printed nothing yet */
+    public const string NO_OUTPUT_YET_LINE = '(no output yet)';
+
     /** @var string[] The tool's own lines after the output of an answer that names no changed files */
     public const array CLOSING_LINES = [self::JOB_STILL_RUNNING_LINE, self::SESSION_RESTARTED_LINE];
 
@@ -56,6 +64,9 @@ class SandboxShellResultReader
 
     /** @var string The kind of the answer of a background job that was asked for */
     public const string KIND_JOB_READ = 'JOB_READ';
+
+    /** @var string The kind of the answer of a command that runs on in the background as a job of the conversation */
+    public const string KIND_JOB_DETACHED = 'JOB_DETACHED';
 
     /** @var string|null One of the KIND_* constants; null for an answer this reader does not know (an error text) */
     public ?string $kind = null;
@@ -118,6 +129,15 @@ class SandboxShellResultReader
             $reader->noteLines = array_values($lines);
             return $reader;
         }
+        if ($reader->kind === static::KIND_JOB_DETACHED) {
+            $outputLines = [];
+            while ($lines !== [] && !str_starts_with((string)$lines[array_key_first($lines)], static::DETACHED_ANSWER_LINE_PREFIX)) {
+                $outputLines[] = (string)array_shift($lines);
+            }
+            $reader->noteLines = array_values($lines);
+            $reader->output = $outputLines === [static::NO_OUTPUT_YET_LINE] ? '' : implode("\n", $outputLines);
+            return $reader;
+        }
         // what follows the line of the changed files is no output; without such a line everything is output
         $changedFilesLinePosition = null;
         foreach ($lines as $linePosition => $line) {
@@ -176,6 +196,14 @@ class SandboxShellResultReader
                 $remainder = substr($remainder, 0, $timedOutPosition);
             }
             $this->cwd = $remainder;
+            return true;
+        }
+        if (preg_match('/^(?:still running after (\d+) s|started in the background) · job (#\d+) · cwd (.*)$/u', $statusLine, $detachedParts) === 1) {
+            $this->kind = static::KIND_JOB_DETACHED;
+            $this->jobId = $detachedParts[2];
+            $this->jobState = 'running';
+            $this->durationMs = $detachedParts[1] !== '' ? (int)$detachedParts[1] * 1000 : null;
+            $this->cwd = $detachedParts[3];
             return true;
         }
         if (preg_match('/^started background job (\S+) \(killed after \d+ s\)\./u', $statusLine, $jobStartParts) === 1) {

@@ -2096,7 +2096,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     // The in-session CLI
     // ---------------------------------------------------------------------------------------------------------------
 
-    public function answerPausedCommand(SandboxSession $sandboxSession, array $execAnswer, ?string $conversationKey, int $timeoutSeconds): array
+    public function answerPausedCommand(SandboxSession $sandboxSession, array $execAnswer, ?string $conversationKey, int $timeoutSeconds, ?callable $continueExec = null): array
     {
         $sandboxDriveSessionState = $this->findSessionState($sandboxSession);
         $maxRounds = (int)(Config::get('AI.Sandbox.drive.maxRequestRounds') ?? 20);
@@ -2115,7 +2115,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                 $hasStoredCommit = $hasStoredCommit || ((((array)$driveRequest)['verb'] ?? '') === 'commit' && ($answer['response']['ok'] ?? false) === true);
             }
             try {
-                $execAnswer = $this->getSandboxRunnerClientService()->continueExec($sandboxSession->getRunnerHandle(), static::findExecReference($execAnswer), $responses, $timeoutSeconds);
+                $execAnswer = $continueExec !== null
+                    ? $continueExec(static::findExecReference($execAnswer), $responses)
+                    : $this->getSandboxRunnerClientService()->continueExec($sandboxSession->getRunnerHandle(), static::findExecReference($execAnswer), $responses, $timeoutSeconds);
             } catch (SandboxRunnerException $sandboxRunnerException) {
                 if (!$hasStoredCommit) {
                     throw $sandboxRunnerException;

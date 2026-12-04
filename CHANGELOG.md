@@ -1,5 +1,113 @@
 # Changelog
 
+## Unreleased
+
+Two independent strands: long shell commands as background jobs (PHP, beside ddd-agents with background jobs) and the
+operation of the sandbox service (broker, runner, deploy). The first needs no new broker or runner; the second needs
+new broker and runner images.
+
+### Long shell commands as background jobs
+
+- **Added (beside ddd-agents with background jobs):** over the `service` transport a `shell` command of a root
+  conversation the core admits runs with the job limits (default 600 s, at most 1800 s) and is followed for the detach
+  window of the core (`AI.backgroundJobs.detachWindowSeconds`, 30 s, shared by the calls of one model step: `shell`
+  waits only what the calls before it in the same step left, at least 3 s;
+  `AgentBackgroundJobsService::findDetachWindowSecondsOfCall()`). Still running then, it goes on as a background job of
+  kind `sandbox.exec` (reference `<sandboxId>:<execId>`) and the answer says `Still running in the background as job #N`
+  with the last 2,000 characters of its output. A command that still waits for the host after its window (no live
+  store, or more drive rounds than it answers) runs on as a job as well. The end comes as the core's one notification
+  with exit code, run time and the output as a marked third-party passage, and the lines of the changed files and the
+  reason of a failed save are marked too (`CHANGED_FILES_SOURCE`, `SAVE_FAILURE_SOURCE`), so the screening reads them;
+  the workspace is saved before the report. `background: true` is followed only
+  `AI.Sandbox.shell.backgroundStartWindowSeconds` (new config file `config/app/AI/Sandbox/shell.php`, 5 s, at most the
+  remaining window of the step); over the `direct` transport it is read once after those seconds and registered when
+  still running. A scheduled run detaches like a chat and waits for the notification before it reports (it is capped by
+  `AI.backgroundJobs.scheduledRun.maxJobsPerRun` of the core); sub-agents, eval and console calls keep the foreground
+  limits. A refused job or a stopped turn (`AgentRunClaimLostException`) kills the command.
+- **Workspace limits:** at most "shells minus one" (2) commands run in the background per conversation and per
+  workspace (the conversations of an account or space share its three shells); beyond that a long command runs in the
+  foreground (`DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT`, `WORKSPACE_BACKGROUND_LIMIT_TEXT`; with `background: true`
+  refused, nothing run) for at most `WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS` (30 s), so the last shell stays free for
+  commands that end quickly; its timeout names the limit instead of advising `background: true`. The count and the reservation are one write under the lock of the marks before the command
+  starts (`SandboxWorkspacesService::reserveDetachedExecPlace()`: a place `reserved-…` that the mark takes over, given back
+  when the command ends in its window, gone by itself after the window plus a minute; without a session it claims the
+  session first, so the first commands of a fresh workspace count too), so conversations that start long
+  commands at the same moment cannot take every shell; a mark younger than
+  `SandboxDetachedExec::REGISTRATION_GRACE_SECONDS` (120 s) without a job is never dropped by another conversation. A
+  limit of the conversation in the core (jobs since the owner's message, unreported jobs, a scheduled run's maximum;
+  `AgentBackgroundJobAdmission::isRefusedByALimit()`) refuses an explicit background start on both transports: nothing
+  runs, not even a plain runner job, and the answer is the core's refusal followed by "Nothing was run.". The text of a call that finds every shell busy names the shared
+  workspace and does not suggest `stop_background_job` for other conversations' commands. A hand-over that fails after
+  the exec id is known ends the command and drops its mark, keeping the original failure (a job the core stored already
+  is stopped as by the agent).
+- **`shell {jobId}`** accepts the job number the answers print (`12` or `#12`) and the exec id of a command that runs as
+  a background job of the conversation: it answers where the job stands without asking the runner; with `killJob` it
+  stops the job as the agent (`stopJobByAgent()`, no notification). A job of another conversation that shares the
+  workspace is refused ("Background job %s belongs to another conversation that shares this workspace: only that
+  conversation can read or stop it. Nothing was done.") and never stopped. New wording of `ShellRequestDto::$timeoutSeconds`
+  (leave it out for long work; 600 s in the background; only in a sub-agent nothing moves to the background) and
+  `$jobId` (job number or jobId; never to poll). The skill `Agent.Sandbox.Shell` describes the background rules, the
+  workspace limit and scheduled runs ("In a scheduled run the run waits for its background commands; report only after
+  their notification.").
+- **New:** port `SandboxDetachableExecTransport` (served by `SandboxServiceRunnerTransportService`:
+  `executeWithinWindow()`, `continueExecWithinWindow()`, `readExec()` with `paused` kept, `killExec()`),
+  `SandboxExecWindowResult`, `SandboxExecView`, `SandboxDetachedExec` / `SandboxDetachedExecs` (marks beside the session
+  in `sandboxWorkspace.detachedExecs.<key>`, own lock, bound to the session id; the idle release keeps a session with a
+  mark until its deadline), `SandboxWorkspacesService::runShellCommandDetachable()`, `readDetachedExec()` (no claim),
+  `refuseDriveRequestsOfDetachedExec()`, `killDetachedExec()`, `saveAfterDetachedExec()`, the provider
+  `SandboxExecBackgroundJobProviderService` (reading from the remembered session only, 410 or a missing session →
+  `LOST`; drive verbs after detaching refused with "run `drive commit` as a command of its own"; outcome with marked
+  output and the save under the `sync.<key>` lock; cancel kills the exec; live line from the mark);
+  `SandboxShellResultReader` reads the new answers (`KIND_JOB_DETACHED`). Value objects: `SandboxDetachedExecReference`
+  (`SandboxDetachedExec::parseReference()`, `SandboxExecBackgroundJobProviderService::parseJobReference()`),
+  `SandboxExecDriveRequest` / `SandboxExecDriveRequests` (`SandboxExecView::$driveRequests`, the argument of
+  `refuseDriveRequestsOfDetachedExec()`), `SandboxDetachingDecision` (`SandboxShellMCPPackage::decideDetaching()`);
+  helpers `SandboxExecWindowContinuation` and `SandboxExecOutputCollector` (no services).
+- **Breaking (port):** `SandboxLiveWorkspaceStore::answerPausedCommand()` takes an optional `?callable $continueExec`
+  (the window's continue); an implementation of the port adds the parameter.
+- **Host duties:** the transports, workers and the reaper cron of ddd-agents' background jobs (`ai_background_jobs`
+  carries the checks and the end of a sandbox job, which saves files: allow up to about 90 s per message). For
+  hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds` and the runner's
+  per-tenant `limits.maxExecSeconds` together. A host that overrides the skill file `Agent.Sandbox.Shell` copies the new
+  wording (a stale copy teaches the model to poll and to set wake-ups for a running command). Needs the ddd-agents
+  release with background jobs (port `AgentBackgroundJobProviderInterface`) including `AgentBackgroundJobAdmission::isRefusedByALimit()`. Without ddd-agents the
+  package behaves as before (no provider registered).
+- test: database suite `integration` (`tests/Integration`, a run of its own on ddd-agents' throwaway databases and test
+  support, MariaDB and PostgreSQL): the provider on the real background jobs of ddd-agents (registered through the core
+  tag, admission, start under the claim, end with the provider's outcome, the one notification with the marked output
+  and the screening of a flagged output).
+
+### Sandbox service operation (broker, runner, deploy)
+
+- **Added (broker): reload of the tenant file without a restart.** Every role compares its content (the `transfer` role
+  also the drive credential files) every `BROKER_TENANTS_RELOAD_INTERVAL` (default `3s`; `0`/`off`: only on `SIGHUP`)
+  and at once on `SIGHUP`, robust for the symlink swap of ConfigMap and Secret volumes (a directory mount, never
+  `subPath`). Only a valid file replaces the one in force, atomically; an invalid one (or another `issuer`, or an
+  unreadable drive credential) keeps it, logs once per change and counts in
+  `sandbox_broker_tenant_reloads_total{result="error"}` / `sandbox_broker_tenant_file_invalid`. A revoked key answers
+  `401` from the reload on; tokens already minted run until they expire; a removed tenant's sandboxes are not released
+  (they end by idle timeout or lifetime).
+- **Changed (deploy):** the base `deploy/k8s/broker` keeps the tenant ConfigMap's name fixed (`disableNameSuffixHash`),
+  so a change of the tenant file updates it in place and no longer rolls the Deployments (with `Recreate` a 503 window).
+  The first apply after the update renames the ConfigMap from its hashed name to the fixed one and rolls the broker and
+  transfer Deployments once. An overlay with `behavior: replace` keeps the option.
+- **Added (broker): ingress listener `BROKER_INGRESS_LISTEN`** (optional): a second api+edge listener for the ingress
+  only; once set, `X-Forwarded-For` / `X-Forwarded-Proto` count only there (and from `BROKER_TRUSTED_PROXIES`, if set),
+  never on the main listener, so a pod in the trusted range can no longer pass a key's `sourceRanges` with a forged
+  header. The port goes into the container and the Service, the Ingress points at it, and a NetworkPolicy admits only the
+  ingress controller to it (example in `broker/README.md` "Ingress listener"). Without it nothing changes.
+- **Added (runner):** `/healthz` names `apiMode` (`direct` | `service` | `both`) on the data and on the internal port
+  (additive).
+- **Update order:** the runner image first, then the broker; both images are rebuilt for this release.
+- test: the end-to-end run of the service (`runner/test/service-e2e.py` on the compose stack of `deploy/compose`) gains
+  the sections `ingress` (only the second listener believes `X-Forwarded-For` / `-Proto`: a key with `sourceRanges`, the
+  create answer's url) and `reload` (a removed key, a removed tenant and a refused file reach the api+edge and the
+  transfer role within the interval and at once on `SIGHUP`; data tokens minted before stay valid), and `health` checks
+  `apiMode`. The compose stack serves the ingress port (`SBX_IT_INGRESS_PORT`, default 18490), checks the tenant file
+  every 2 s and mounts it as a folder; `sbxtool gen` writes six API keys of two tenants (one limited to a documentation
+  source range, one spare key the reload section removes). Go tests of the broker for the reload and the ingress
+  listener (`broker/operations_test.go`).
+
 ## 0.7.0
 
 - **Contract 0.7 (breaking for mixed versions):** `SandboxRunnerContract::CONTRACT_VERSION` and

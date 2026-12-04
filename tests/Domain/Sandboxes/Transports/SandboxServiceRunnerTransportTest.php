@@ -930,6 +930,140 @@ class SandboxServiceRunnerTransportTest extends TestCase
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // detaching: the window, reading and killing an exec (SandboxDetachableExecTransport)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    public function testAWindowThatEndsLeavesTheCommandRunningWithoutNoAnswerOrKill(): void
+    {
+        $this->transport->secondsPerCall = 10.0;
+        $this->queueJson(201, ['execId' => 'x_20', 'state' => 'running']);
+        $this->queueEvents([['type' => 'stdout', 'seq' => 1, 'data' => "compiling 1\n"], ['type' => 'end', 'reason' => 'waitElapsed', 'next' => 1]]);
+        $this->queueEvents([['type' => 'stdout', 'seq' => 2, 'data' => "compiling 2\n"], ['type' => 'end', 'reason' => 'waitElapsed', 'next' => 2]]);
+        $outputLines = [];
+
+        $windowResult = $this->transport->executeWithinWindow($this->buildHandle(), 'npm run build', 'default', 'work/c1', 1800, 25, static function (string $stream, string $text) use (&$outputLines): void {
+            $outputLines[] = $text;
+        });
+
+        self::assertTrue($windowResult->isStillRunning());
+        self::assertFalse($windowResult->hasEnded);
+        self::assertNull($windowResult->execAnswer);
+        self::assertSame('x_20', $windowResult->execId);
+        self::assertSame("compiling 1\ncompiling 2\n", $windowResult->outputSoFar);
+        self::assertSame(["compiling 1\n", "compiling 2\n"], $outputLines, 'the caller\'s listener sees the lines too');
+        self::assertSame(['POST /v1/sandboxes/sbx_one/execs', 'GET /v1/sandboxes/sbx_one/execs/x_20/events', 'GET /v1/sandboxes/sbx_one/execs/x_20/events'], $this->findRequestLines(), 'no kill, no result read, no further call');
+        $startBody = $this->jsonBodyAt(0);
+        self::assertSame(1800, $startBody['timeoutSeconds'], 'the runner\'s limit is the job limit');
+        self::assertSame(8, $startBody['waitSeconds']);
+        self::assertArrayNotHasKey('background', $startBody, 'a foreground exec');
+        self::assertSame('after=0&waitSeconds=8', $this->requestAt(1)->getUri()->getQuery());
+        self::assertSame('after=1&waitSeconds=5', $this->requestAt(2)->getUri()->getQuery(), 'the last events call waits only the rest of the window');
+        self::assertSame(0, $this->transport->countKeptExecStates());
+    }
+
+    public function testACommandThatEndsWithinTheWindowAnswersItsResult(): void
+    {
+        $this->queueJson(201, ['execId' => 'x_21', 'state' => 'running']);
+        $this->queueEvents([['type' => 'stdout', 'seq' => 1, 'data' => 'ok'], ['type' => 'exit', 'seq' => 2, 'result' => ['status' => 'OK', 'exitCode' => 0, 'cwd' => '/workspace/app']]]);
+
+        $windowResult = $this->transport->executeWithinWindow($this->buildHandle(), 'make', 'default', null, 600, 30);
+
+        self::assertTrue($windowResult->hasEnded);
+        self::assertSame(0, $windowResult->execAnswer['exitCode']);
+        self::assertSame('/workspace/app', $windowResult->execAnswer['cwd']);
+        self::assertSame('ok', $windowResult->outputSoFar);
+        self::assertGreaterThan(0.0, $windowResult->secondsLeftInWindow);
+    }
+
+    public function testAWindowOfFiveSecondsStartsWithAWaitOfFive(): void
+    {
+        $this->queueJson(201, ['execId' => 'x_22', 'state' => 'finished', 'result' => ['status' => 'OK', 'exitCode' => 0]]);
+
+        $windowResult = $this->transport->executeWithinWindow($this->buildHandle(), 'true', 'default', null, 600, 5);
+
+        self::assertTrue($windowResult->hasEnded);
+        self::assertSame(5, $this->jsonBodyAt(0)['waitSeconds']);
+    }
+
+    public function testAPauseWithinTheWindowIsHandedBackAndTheContinueFollowsOnFromTheCursor(): void
+    {
+        $driveRequest = ['requestId' => 'r1', 'verb' => 'commit', 'payload' => []];
+        $this->queueJson(201, ['execId' => 'x_23', 'state' => 'running']);
+        $this->queueEvents([['type' => 'stdout', 'seq' => 1, 'data' => 'saving'], ['type' => 'request', 'seq' => 2, 'kind' => 'drive', 'requests' => [$driveRequest]]]);
+
+        $pausedResult = $this->transport->executeWithinWindow($this->buildHandle(), 'drive commit -m x && sleep 100', 'default', null, 600, 30);
+
+        self::assertTrue($pausedResult->isPaused());
+        self::assertSame([$driveRequest], $pausedResult->execAnswer['driveRequests']);
+        self::assertSame(1, $this->transport->countKeptExecStates(), 'the cursor of a paused exec is kept');
+
+        $this->queueJson(202, ['state' => 'running']);
+        $this->queueEvents([['type' => 'resumed', 'seq' => 3], ['type' => 'exit', 'seq' => 4, 'result' => ['status' => 'OK', 'exitCode' => 0]]]);
+        $endedResult = $this->transport->continueExecWithinWindow($this->buildHandle(), 'x_23', [['requestId' => 'r1', 'ok' => true]], 600, 20);
+
+        self::assertTrue($endedResult->hasEnded);
+        self::assertSame('after=2&waitSeconds=8', $this->requestAt(3)->getUri()->getQuery());
+        self::assertSame(0, $this->transport->countKeptExecStates());
+    }
+
+    public function testAContinueWithoutWindowAnswersAndDoesNotFollow(): void
+    {
+        $this->queueJson(202, ['state' => 'running']);
+
+        $windowResult = $this->transport->continueExecWithinWindow($this->buildHandle(), 'x_24', [['requestId' => 'r2', 'ok' => false, 'message' => 'refused']], 0, 0);
+
+        self::assertTrue($windowResult->isStillRunning());
+        self::assertSame(['POST /v1/sandboxes/sbx_one/execs/x_24/continue'], $this->findRequestLines());
+        self::assertSame(['responses' => [['requestId' => 'r2', 'ok' => false, 'message' => 'refused']]], $this->jsonBodyAt(0));
+        self::assertSame(0, $this->transport->countKeptExecStates());
+    }
+
+    public function testReadExecShowsPausedAsPausedAndAFinishedExecWithItsResult(): void
+    {
+        $driveRequest = ['requestId' => 'r3', 'verb' => 'commit', 'payload' => []];
+        $this->queueJson(200, ['execId' => 'x_25', 'state' => 'paused', 'shell' => 'default', 'startedAt' => '2026-12-04T10:00:00Z', 'requests' => [$driveRequest]]);
+        $pausedView = $this->transport->readExec($this->buildHandle(), 'x_25');
+
+        self::assertTrue($pausedView->isPaused(), 'not turned into running as the job view does');
+        self::assertSame(1, $pausedView->driveRequests->count());
+        self::assertSame('r3', $pausedView->driveRequests->first()->requestId);
+        self::assertSame('commit', $pausedView->driveRequests->first()->verb);
+        self::assertSame([], $pausedView->driveRequests->first()->payload);
+        self::assertSame('default', $pausedView->shellName);
+        self::assertSame(strtotime('2026-12-04T10:00:00Z'), $pausedView->startedAt);
+
+        $this->queueJson(200, ['execId' => 'x_25', 'state' => 'finished', 'result' => ['status' => 'OK', 'exitCode' => 3, 'durationMs' => 41000]]);
+        $finishedView = $this->transport->readExec($this->buildHandle(), 'x_25');
+
+        self::assertTrue($finishedView->isFinished());
+        self::assertSame(3, $finishedView->findExitCode());
+        self::assertSame('OK', $finishedView->findResultStatus());
+
+        $this->queueError(404, SandboxRunnerException::EXEC_NOT_FOUND);
+        try {
+            $this->transport->readExec($this->buildHandle(), 'x_404');
+            self::fail('no exception');
+        } catch (SandboxRunnerException $sandboxRunnerException) {
+            self::assertSame(SandboxRunnerException::EXEC_NOT_FOUND, $sandboxRunnerException->runnerErrorCode);
+        }
+    }
+
+    public function testKillExecPostsKillAndAMissingExecIsNoError(): void
+    {
+        $this->queueJson(200, ['execId' => 'x_26', 'state' => 'finished', 'result' => ['status' => 'KILLED']]);
+        $this->transport->killExec($this->buildHandle(), 'x_26');
+        self::assertSame(self::SANDBOX_URL . '/execs/x_26/kill', (string)$this->requestAt(0)->getUri());
+        self::assertSame(['signal' => 'KILL'], $this->jsonBodyAt(0));
+
+        $this->queueError(404, SandboxRunnerException::EXEC_NOT_FOUND);
+        $this->transport->killExec($this->buildHandle(), 'x_27');
+
+        $this->queueError(410, SandboxRunnerException::SANDBOX_GONE);
+        $this->expectException(SandboxRunnerException::class);
+        $this->transport->killExec($this->buildHandle(), 'x_28');
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------------------------------------------------------
 

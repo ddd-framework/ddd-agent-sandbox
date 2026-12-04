@@ -59,6 +59,88 @@ class FakeSandboxServiceHandler
     public array $restoreStatesToReport = [];
 
     /**
+     * @var array<string, array{sandboxId: string, state: string, shell: string, startedAt: string, seq: int, events: array<int, array<string, mixed>>, requests: array<int, array<string, mixed>>, result: array<string, mixed>|null}>
+     *     the execs of commands that run on (`sleep N …`), by exec id: they stay running until {@see finishExec()}
+     */
+    public array $longExecsById = [];
+
+    /** @var array<int, array{execId: string, responses: array<int, array<string, mixed>>}> every continue, in order */
+    public array $continues = [];
+
+    /** @var string[] the exec ids of every kill, in order */
+    public array $killedExecIds = [];
+
+    /** @var string A command matching this runs on (no result in the start answer) */
+    public string $longCommandPattern = '/^sleep \\d+/';
+
+    /** @var string A command whose in-session CLI waits for the host at once (a long exec, paused with {@see $driveRequestsOfPausingCommand}) */
+    public string $pausingCommandPattern = '/^drive-wait /';
+
+    /** @var string Commands that end at once as killed at their timeout (the runner's TIMED_OUT answer) */
+    public string $timingOutCommandPattern = '/^timeout-probe/';
+
+    /** @var array<int, array<string, mixed>> The drive requests a pausing command waits with */
+    public array $driveRequestsOfPausingCommand = [['requestId' => 'r1', 'verb' => 'commit', 'payload' => []]];
+
+    /** A long exec printed `$text` (delivered by the next events call) */
+    public function addOutput(string $execId, string $text, string $stream = 'stdout'): void
+    {
+        $this->appendExecEvent($execId, ['type' => $stream, 'data' => $text]);
+    }
+
+    /**
+     * A long exec ended with `$result` (exit event, later reads see `finished`).
+     *
+     * @param array<string, mixed> $result
+     */
+    public function finishExec(string $execId, array $result): void
+    {
+        $result += ['status' => 'OK', 'exitCode' => 0, 'durationMs' => 40000, 'cwd' => '/workspace', 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
+        $this->longExecsById[$execId]['state'] = 'finished';
+        $this->longExecsById[$execId]['result'] = $result;
+        $this->longExecsById[$execId]['requests'] = [];
+        $this->appendExecEvent($execId, ['type' => 'exit', 'result' => $result]);
+    }
+
+    /**
+     * A long exec's in-session CLI waits for the host with `$requests` ({requestId, verb, payload}).
+     *
+     * @param array<int, array<string, mixed>> $requests
+     */
+    public function pauseExec(string $execId, array $requests): void
+    {
+        $this->longExecsById[$execId]['state'] = 'paused';
+        $this->longExecsById[$execId]['requests'] = $requests;
+        $this->appendExecEvent($execId, ['type' => 'request', 'kind' => 'drive', 'requests' => $requests]);
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     */
+    protected function appendExecEvent(string $execId, array $event): void
+    {
+        $this->longExecsById[$execId]['seq']++;
+        $event['seq'] = $this->longExecsById[$execId]['seq'];
+        $this->longExecsById[$execId]['events'][] = $event;
+    }
+
+    /**
+     * @return array<string, mixed> the exec view of a long exec
+     */
+    protected function buildLongExecView(string $execId): array
+    {
+        $longExec = $this->longExecsById[$execId];
+        $view = ['execId' => $execId, 'state' => $longExec['state'], 'background' => false, 'shell' => $longExec['shell'], 'startedAt' => $longExec['startedAt'], 'lastSeq' => $longExec['seq']];
+        if ($longExec['requests'] !== []) {
+            $view['requests'] = $longExec['requests'];
+        }
+        if ($longExec['result'] !== null) {
+            $view['result'] = $longExec['result'];
+        }
+        return $view;
+    }
+
+    /**
      * A sandbox of the key whose creator ended before its restore (bound, never restored).
      *
      * @return string the sandbox id
@@ -284,6 +366,12 @@ class FakeSandboxServiceHandler
                 return $this->json(200, $sandbox['startsByClientExecId'][$clientExecId]);
             }
             $command = (string)($body['command'] ?? '');
+            $shellName = (string)($body['shell'] ?? 'default');
+            foreach ($this->longExecsById as $longExec) {
+                if ($longExec['sandboxId'] === $sandboxId && $longExec['shell'] === $shellName && $longExec['state'] !== 'finished' && ($body['background'] ?? false) !== true) {
+                    return $this->error(409, 'SHELL_BUSY');
+                }
+            }
             $this->executedCommands[] = $command;
             if (str_starts_with($command, 'rm -f -- ')) {
                 foreach (str_getcsv(substr($command, strlen('rm -f -- ')), ' ', "'", '\\') as $removedPath) {
@@ -296,6 +384,16 @@ class FakeSandboxServiceHandler
             $execId = 'x_' . count($this->executedCommands);
             if (($body['background'] ?? false) === true) {
                 $startView = ['execId' => $execId, 'state' => 'running'];
+            } elseif (preg_match($this->longCommandPattern, $command) === 1) {
+                $this->longExecsById[$execId] = ['sandboxId' => $sandboxId, 'state' => 'running', 'shell' => $shellName, 'startedAt' => '2026-12-04T10:00:00Z', 'seq' => 0, 'events' => [], 'requests' => [], 'result' => null];
+                $startView = ['execId' => $execId, 'state' => 'running'];
+            } elseif (preg_match($this->pausingCommandPattern, $command) === 1) {
+                $this->longExecsById[$execId] = ['sandboxId' => $sandboxId, 'state' => 'running', 'shell' => $shellName, 'startedAt' => '2026-12-04T10:00:00Z', 'seq' => 0, 'events' => [], 'requests' => [], 'result' => null];
+                $this->pauseExec($execId, $this->driveRequestsOfPausingCommand);
+                $startView = ['execId' => $execId, 'state' => 'paused', 'requests' => $this->driveRequestsOfPausingCommand];
+            } elseif (preg_match($this->timingOutCommandPattern, $command) === 1) {
+                $result = ['status' => 'TIMED_OUT', 'exitCode' => 137, 'timedOut' => true, 'durationMs' => 30000, 'cwd' => (string)($body['cwd'] ?? '/workspace'), 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
+                $startView = ['execId' => $execId, 'state' => 'finished', 'result' => $result];
             } else {
                 $result = ['status' => 'OK', 'exitCode' => 0, 'durationMs' => 4, 'cwd' => (string)($body['cwd'] ?? '/workspace'), 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
                 $startView = ['execId' => $execId, 'state' => 'finished', 'result' => $result];
@@ -306,7 +404,44 @@ class FakeSandboxServiceHandler
             return $this->json(201, $startView);
         }
         if (str_starts_with($rest, 'execs/') && str_ends_with($rest, '/continue')) {
+            $execId = rawurldecode(substr($rest, strlen('execs/'), -strlen('/continue')));
+            $this->continues[] = ['execId' => $execId, 'responses' => (array)($body['responses'] ?? [])];
+            if (isset($this->longExecsById[$execId]) && $this->longExecsById[$execId]['state'] === 'paused') {
+                $this->longExecsById[$execId]['state'] = 'running';
+                $this->longExecsById[$execId]['requests'] = [];
+                $this->appendExecEvent($execId, ['type' => 'resumed']);
+            }
             return $this->json(202, ['state' => 'running']);
+        }
+        $isExecRoute = preg_match('#^execs/([^/]+)(/kill|/events)?$#', $rest, $execMatches) === 1;
+        if ($isExecRoute && ($method === 'GET' || ($execMatches[2] ?? '') === '/kill')) {
+            $execId = rawurldecode($execMatches[1]);
+            if (!isset($this->longExecsById[$execId]) || $this->longExecsById[$execId]['sandboxId'] !== $sandboxId) {
+                return $this->error(404, 'EXEC_NOT_FOUND');
+            }
+            $route = $execMatches[2] ?? '';
+            if ($route === '/kill') {
+                $this->killedExecIds[] = $execId;
+                if ($this->longExecsById[$execId]['state'] !== 'finished') {
+                    $this->finishExec($execId, ['status' => 'KILLED', 'exitCode' => null]);
+                }
+                return $this->json(200, $this->buildLongExecView($execId));
+            }
+            if ($route === '/events') {
+                $after = (int)($query['after'] ?? 0);
+                $lines = [];
+                foreach ($this->longExecsById[$execId]['events'] as $event) {
+                    if ((int)$event['seq'] > $after) {
+                        $lines[] = (string)json_encode($event);
+                    }
+                }
+                if ($lines === []) {
+                    $lines[] = (string)json_encode(['type' => 'heartbeat', 't' => '2026-12-04T10:00:10Z']);
+                }
+                $lines[] = (string)json_encode(['type' => 'end', 'reason' => 'waitElapsed', 'next' => $this->longExecsById[$execId]['seq']]);
+                return new Response(200, ['Content-Type' => 'application/x-ndjson'], implode("\n", $lines) . "\n");
+            }
+            return $this->json(200, $this->buildLongExecView($execId));
         }
         if (str_starts_with($rest, 'files/')) {
             $relativePath = implode('/', array_map('rawurldecode', explode('/', substr($rest, strlen('files/')))));

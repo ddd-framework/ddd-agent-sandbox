@@ -14,15 +14,15 @@ class ShellRequestDto extends RequestDto
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $command = null;
 
-    /** @var int|null Seconds before the command is killed: default 60, at most 180; background default 600, at most 1800 */
+    /** @var int|null Seconds before the command is killed. Leave it out for long work: a command still running after 30 seconds moves to the background by itself with a limit of 600 s (give more only when it needs more, at most 1800). Where nothing moves to the background (a sub-agent): default 60, at most 180 */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?int $timeoutSeconds = null;
 
-    /** @var bool|null true = start as a background job and answer its jobId at once (for work longer than a minute) */
+    /** @var bool|null true = you expect a long run: the answer comes after a few seconds while the command runs on in the background */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?bool $background = null;
 
-    /** @var string|null A background job: answers its state and output so far (no command) */
+    /** @var string|null A command that runs in the background: its job number (`12` for job #12) or the jobId of an answer. Answers its state (no command); the end of a background job is notified by itself, so never use it to poll */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $jobId = null;
 
