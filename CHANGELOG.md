@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - **Contract 0.7 (breaking for mixed versions):** `SandboxRunnerContract::CONTRACT_VERSION` and
   `MINIMUM_CONTRACT_VERSION` are 0.7.0; the runner built without the release flag reports `0.7.0-dev` (`runner/version.go`,
