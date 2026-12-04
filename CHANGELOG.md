@@ -1,5 +1,64 @@
 # Changelog
 
+## Unreleased
+
+Needs `mgamadeus/ddd-agents` 0.17.0 (`AgentToolCallRefusedTemporarilyException`; Composer `conflict` with ddd-agents
+< 0.17.0 and >= 0.18.0). No runner change: the runner contract stays compatible with 0.8.0 runners
+(`MINIMUM_CONTRACT_VERSION` 0.8.0). After the deploy run `app:mcp:clear-cache --onlyPackageCaches` (the `shell` tool
+description changed; tool documentation is cached for a day under a key the text does not change).
+
+- **Fixed: a command that ended its shell showed and kept the wrong cwd.** A command that ends with `exit` (e.g.
+  `test -f a.txt || { echo "MISSING: a.txt"; exit 1; }`) leaves no status, so the runner answers the dead shell's start
+  directory (`/workspace`) as cwd, although the command ran in `work/<conversation>/`. The answer said `cwd /workspace`
+  while the relative paths had been looked up in the work directory, and the next command of the conversation ran in
+  `/workspace`: the same relative command failed once and passed on the next call. A foreground answer with
+  `shellExited` now carries the cwd the command was started in, and the conversation keeps it
+  (`SandboxWorkspacesService::takeOverCwdOfAnswer()`, both the plain and the windowed exec). No runner change.
+- **Changed: the `shell` tool says where the shell starts.** Its description said "Runs a bash command in the
+  workspace (/workspace)", and its examples used workspace paths relative to the cwd (`ls -la out`). The shell
+  starts in `work/<conversation>/`, so such a first command found nothing. The description now says: the shell starts
+  in the conversation's work folder below /workspace/work/, not in /workspace; name workspace files with absolute paths
+  or `cd /workspace` first. The examples use `/workspace/out`. The skill Agent.Sandbox.Shell has the same line. A host
+  that overrides the skill adds it as well.
+- **Fixed: a file holding only JSON failed its drive save.** The runner's uploads to the drive service (I16 / I17)
+  carried no `Content-Type` (the runner sends PHP's headers as they are), so the service read the file as a JSON body:
+  a file holding only `12345` or `true` answered HTTP 500 (`UPSTREAM_REFUSED HTTP 500`), every save of the workspace
+  retried it. `SandboxDriveWorkspaceStoreService::buildRunnerUploadsOfStagedBlob()` now sends
+  `Content-Type: application/octet-stream` (`HEADER_CONTENT_TYPE`, `UPLOAD_CONTENT_TYPE`). No runner change.
+- **Fixed: one workspace that cannot be saved no longer stops the sweep.** `SandboxWorkspacesService::sweepWorkspaces()`
+  ended at the first failing flush (the worker `app:agent-sandbox:sessions --sweep` exited 1 every run, no other
+  workspace was flushed or released). Each workspace is now swept on its own: a failure is logged as an error and
+  listed in `SandboxSweepResult::$failedLines`, the rest is flushed and released, the failed one is tried again by the
+  next sweep; the command prints the failed lines and still exits 1 when there are any. `releaseIdleSessions()` (also
+  used before a claim) releases the others when one fails (new optional argument `?SandboxSweepResult`).
+- **Fixed: a release whose save failed forgot the session.** `releaseSession()` dropped the session from the cache
+  even when the save threw, so the next claim restored the workspace without the unsaved files (they were only in the
+  runner). A session is now forgotten only once it is saved, or when the runner no longer holds it; otherwise the
+  error is thrown and the session stays for the next release or sweep.
+- **Fixed: one file whose save fails no longer stops the commit of the others.** `commitDriveChanges()` (turn end,
+  release, the CLI's `drive commit`) saved first and ran no commit at all when one path failed. The save now throws
+  `SandboxDriveSaveIncompleteException` (an `InternalErrorException`, same message as before) with `failedPaths` and
+  `failedLines` after every other change is saved; the commit then runs with the paths it would have taken minus the
+  failed ones, and each failed path comes back in `DriveCommitResult::$refusedLines` as `<path>: not saved (<reason>);
+  the file stays in the workspace and is saved again by the next call or the turn end`
+  (`SandboxDriveWorkspaceStoreService::buildNotSavedLine()`): in the summary line, in the CLI's answer and in the
+  turn-end note, which now names refused files with their reason. The failure is in the error log
+  (`sandboxWorkspace.drive.commit … not saved, committing the other …`). When nothing is left to commit (every file
+  failed) the save's error stands as before. `SandboxWorkspacesService::commitAtTurnEnd()` no longer ends at a flush
+  that left paths unsaved: its commit saves again and reports them. A flush, the sweep and the release keep failing on
+  such a save (the unsaved mark and the session stay), as before.
+
+- **Changed: refusals that pass are refused for now.** The limit of running background jobs of a conversation, the
+  workspace limit, the admission limit `REFUSAL_REASON_TOO_MANY_JOBS` (both transports,
+  `SandboxShellMCPPackage::buildAdmissionLimitRefusal()`) and "Every shell of this workspace is busy"
+  (`SandboxWorkspacesService`, before a `ConflictException`, HTTP 409, now 400) throw ddd-agents'
+  `AgentToolCallRefusedTemporarilyException`: the model reads the message without the failure prefix, and the call is
+  marked as refused for now. The admission refusals for the owner turn's job count and for a scheduled run stay plain
+  `BadRequestException`, since they do not pass within the turn. **Requires the ddd-agents release that ships
+  `AgentToolCallRefusedTemporarilyException`** (the Composer constraint is unchanged in this change). The busy text
+  names no waiting time of its own any more ("run it again in a minute" is gone): the plan note of ddd-agents says
+  when to run the call again.
+
 ## 0.8.0
 
 Two independent strands: long shell commands as background jobs (PHP, beside ddd-agents 0.16) and the operation of the

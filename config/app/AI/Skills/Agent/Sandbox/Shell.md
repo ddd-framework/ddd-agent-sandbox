@@ -17,6 +17,7 @@ Your workspace is a Linux computer at `/workspace`: short steps, look at results
 - Commands: `shell` (bash; cd and export persist). Python 3 (pandas, openpyxl, python-docx, python-pptx,
   matplotlib), pdftotext, pdfinfo, rg, jq; the full image adds soffice, Node and typst. No network unless the
   installation allows hosts; nothing can be installed.
+- The shell starts in your `work/<conversation>/`, not in /workspace: name workspace files `/workspace/<path>` or `cd /workspace` first.
 - Read: `readWorkspaceFile` (numbered lines; xlsx, docx, pptx and pdf as text). Look at a picture: `viewWorkspaceImages` (up
   to 4 paths). Find: `searchWorkspaceFiles` (text or paths).
 - Write: `writeWorkspaceFile` for a whole text file or script, `editWorkspaceFile` for one exact passage of a text file (read it first;

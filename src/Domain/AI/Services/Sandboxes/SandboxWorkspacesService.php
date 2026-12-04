@@ -33,9 +33,11 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFiles;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
+use DDD\Domain\AI\Exceptions\Sandboxes\SandboxDriveSaveIncompleteException;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Exceptions\BadRequestException;
+use DDD\Domain\AI\Exceptions\Conversations\AgentToolCallRefusedTemporarilyException;
 use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Libs\Config;
@@ -388,7 +390,13 @@ class SandboxWorkspacesService extends Service
         }
         // what the write-behind holds of this or another conversation is saved first
         if ($this->findDirtyMark($workspaceKey) !== null) {
-            $this->flushPendingChanges($workspaceKey);
+            try {
+                $this->flushPendingChanges($workspaceKey);
+            } catch (SandboxDriveSaveIncompleteException $sandboxDriveSaveIncompleteException) {
+                // some paths were not saved, the rest is: the turn-end commit below saves again, commits everything
+                // else and reports the failed paths (error log, note of the next call); the unsaved mark stays
+                $this->getTimingLogger()->info(sprintf('sandboxWorkspace.turnEnd workspace=%s conversation=%s: the flush left %d path(s) unsaved, the commit reports them', $workspaceKey, $conversationKey, count($sandboxDriveSaveIncompleteException->failedPaths)));
+            }
         }
         try {
             return $this->runUnderSaveLock($workspaceKey, fn(): ?string => $sandboxLiveWorkspaceStore->commitAtTurnEnd(
@@ -628,7 +636,8 @@ class SandboxWorkspacesService extends Service
      *     the detached command replaces it in one write
      * @return SandboxCommandRun
      * @throws BadRequestException the rules allow no background work in this workspace
-     * @throws ConflictException every shell is busy, or no slot is free
+     * @throws AgentToolCallRefusedTemporarilyException every shell is busy
+     * @throws ConflictException no slot is free
      * @throws InternalErrorException the session's transport cannot detach
      */
     public function runShellCommandDetachable(string $workspaceKey, string $conversationKey, string $command, int $timeoutSeconds, int $detachWindowSeconds, ?string $reservedExecId = null): SandboxCommandRun
@@ -1365,7 +1374,8 @@ class SandboxWorkspacesService extends Service
 
     /**
      * Saves the workspace and releases its session (kills its processes, wipes the slot). A session that already
-     * ended on its runner is only forgotten.
+     * ended on its runner is only forgotten. A session whose save fails is kept (it is the only copy of what is not
+     * saved yet): the error is thrown, and the next release or sweep saves it again.
      *
      * @param string $workspaceKey
      * @return bool whether a session was released
@@ -1378,9 +1388,11 @@ class SandboxWorkspacesService extends Service
         if ($sandboxSession === null) {
             return false;
         }
+        $mayForgetSession = false;
         try {
             // the store first, then the runner: the session is the only copy of what is not saved yet
             $this->flushWorkspace($sandboxSession);
+            $mayForgetSession = true;
             $sandboxLiveWorkspaceStore = $this->findLiveStoreOfWorkspace($workspaceKey);
             if ($sandboxLiveWorkspaceStore !== null) {
                 // a live store makes every conversation's saved changes visible before the session goes
@@ -1392,8 +1404,12 @@ class SandboxWorkspacesService extends Service
             if (!$sandboxRunnerException->isSessionGone()) {
                 throw $sandboxRunnerException;
             }
+            // the runner no longer holds the session: nothing is left to save
+            $mayForgetSession = true;
         } finally {
-            $this->forgetSession($workspaceKey);
+            if ($mayForgetSession) {
+                $this->forgetSession($workspaceKey);
+            }
         }
         return true;
     }
@@ -1597,7 +1613,9 @@ class SandboxWorkspacesService extends Service
     /**
      * The sweep of the worker loop (`app:agent-sandbox:sessions --sweep`, every minute): saves every session whose
      * unsaved mark is overdue (its flush process died), then saves and releases the idle ones. It runs far inside the
-     * runner's own idle release, so a change whose PHP process died is saved even when no call follows.
+     * runner's own idle release, so a change whose PHP process died is saved even when no call follows. One workspace
+     * that cannot be saved never stops the others: its failure is logged as an error and listed in the result
+     * (`failedLines`), its session and unsaved mark stay, and the next sweep tries it again.
      *
      * @return SandboxSweepResult
      * @throws InternalErrorException
@@ -1608,21 +1626,42 @@ class SandboxWorkspacesService extends Service
         foreach ($this->findSessions() as $sandboxSession) {
             $dirtyMark = $this->findDirtyMark($sandboxSession->workspaceKey);
             if ($dirtyMark !== null && $dirtyMark->isOlderThan(static::FLUSH_OVERDUE_SECONDS)) {
-                $this->flushPendingChanges($sandboxSession->workspaceKey);
+                try {
+                    $this->flushPendingChanges($sandboxSession->workspaceKey);
+                } catch (Throwable $throwable) {
+                    $sandboxSweepResult->failedLines[] = $this->reportSweepFailure('flush', $sandboxSession->workspaceKey, $throwable);
+                    continue;
+                }
                 $sandboxSweepResult->flushedWorkspaceKeys[] = $sandboxSession->workspaceKey;
             }
         }
-        $sandboxSweepResult->releasedWorkspaceKeys = $this->releaseIdleSessions();
+        $sandboxSweepResult->releasedWorkspaceKeys = $this->releaseIdleSessions($sandboxSweepResult);
         return $sandboxSweepResult;
     }
 
     /**
-     * Saves and releases every session idle for longer than `AI.Sandbox.workspaces.idleReleaseSeconds`.
+     * One workspace the sweep or an idle release could not save: an error in the main log and the sandbox log (with
+     * the exception), and its line for the result
+     */
+    protected function reportSweepFailure(string $step, string $workspaceKey, Throwable $throwable): string
+    {
+        $failureMessage = sprintf('sandboxWorkspace.%s workspace=%s failed, kept for the next sweep: %s', $step, $workspaceKey, $throwable->getMessage());
+        DDDService::instance()->getLogger()->error($failureMessage, ['exception' => $throwable]);
+        if ($this->getTimingLogger() !== DDDService::instance()->getLogger()) {
+            $this->getTimingLogger()->error($failureMessage, ['exception' => $throwable]);
+        }
+        return $workspaceKey . ': ' . $throwable->getMessage();
+    }
+
+    /**
+     * Saves and releases every session idle for longer than `AI.Sandbox.workspaces.idleReleaseSeconds`. A session
+     * whose save fails stays (logged as an error, listed in `$sandboxSweepResult->failedLines` when given); the others
+     * are released.
      *
      * @return string[] the released workspace keys
      * @throws InternalErrorException
      */
-    public function releaseIdleSessions(): array
+    public function releaseIdleSessions(?SandboxSweepResult $sandboxSweepResult = null): array
     {
         $idleReleaseSeconds = (int)(Config::get('AI.Sandbox.workspaces.idleReleaseSeconds') ?? 900);
         $releasedWorkspaceKeys = [];
@@ -1642,6 +1681,11 @@ class SandboxWorkspacesService extends Service
             try {
                 if ($this->releaseSession($workspaceKey)) {
                     $releasedWorkspaceKeys[] = $workspaceKey;
+                }
+            } catch (Throwable $throwable) {
+                $failedLine = $this->reportSweepFailure('releaseIdle', $workspaceKey, $throwable);
+                if ($sandboxSweepResult !== null) {
+                    $sandboxSweepResult->failedLines[] = $failedLine;
                 }
             } finally {
                 $this->getCache()->releaseLock($this->buildCacheKey('lock', 'claim.' . $workspaceKey), $lockToken);
@@ -2212,15 +2256,12 @@ class SandboxWorkspacesService extends Service
                 }
             }
             $sandboxCommandRun = new SandboxCommandRun();
-            $sandboxCommandRun->execAnswer = $execAnswer;
+            $sandboxCommandRun->execAnswer = $background ? $execAnswer : $this->takeOverCwdOfAnswer($sandboxSession, $conversationKey, $execAnswer, $cwd);
             $sandboxCommandRun->runnerMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
             $sandboxCommandRun->shellName = $shellName;
             $sandboxCommandRun->busyShellNames = $busyShellNames;
             $this->addCallTiming('runnerMs', $startedAt);
             $sandboxSession->shellNamesByConversation[$conversationKey] = $shellName;
-            if (!$background && is_string($execAnswer['cwd'] ?? null) && $execAnswer['cwd'] !== '') {
-                $sandboxSession->cwdsByConversation[$conversationKey] = $execAnswer['cwd'];
-            }
             $this->touchSession($sandboxSession);
             return $sandboxCommandRun;
         }
@@ -2238,7 +2279,7 @@ class SandboxWorkspacesService extends Service
      * @param string|null $reservedExecId the reserved place the mark of a detached command replaces
      * @return SandboxCommandRun without its sync result
      * @throws SandboxRunnerException
-     * @throws ConflictException every shell of the workspace is busy
+     * @throws AgentToolCallRefusedTemporarilyException every shell of the workspace is busy
      * @throws InternalErrorException the session's transport cannot detach
      */
     protected function runDetachableCommandInConversationShell(SandboxSession $sandboxSession, string $conversationKey, string $command, int $timeoutSeconds, int $windowSeconds, ?string $reservedExecId = null): SandboxCommandRun
@@ -2301,15 +2342,12 @@ class SandboxWorkspacesService extends Service
                 }
                 return $sandboxCommandRun;
             }
-            $execAnswer = (array)$sandboxExecWindowResult->execAnswer;
-            $sandboxCommandRun->execAnswer = $execAnswer;
-            if (is_string($execAnswer['cwd'] ?? null) && $execAnswer['cwd'] !== '') {
-                $sandboxSession->cwdsByConversation[$conversationKey] = $execAnswer['cwd'];
-            }
+            $sandboxCommandRun->execAnswer = $this->takeOverCwdOfAnswer($sandboxSession, $conversationKey, (array)$sandboxExecWindowResult->execAnswer, $cwd);
             $this->touchSession($sandboxSession);
             return $sandboxCommandRun;
         }
-        throw new ConflictException('Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run: run it again in a minute; check_delegations lists the background jobs of this conversation.');
+        // the shells free up when their commands end: refused for now, never an error of the input
+        throw new AgentToolCallRefusedTemporarilyException('Every shell of this workspace is busy (commands of this conversation or of others that share the workspace). Nothing was run; check_delegations lists the background jobs of this conversation.');
     }
 
     /**
@@ -2547,6 +2585,29 @@ class SandboxWorkspacesService extends Service
     protected function getStoredWorkspaceQuotaBytes(): int
     {
         return (int)(Config::get('AI.Sandbox.workspaces.storedWorkspaceQuotaBytes') ?? static::DEFAULT_STORED_WORKSPACE_QUOTA_BYTES);
+    }
+
+    /**
+     * The cwd of a finished foreground command, taken over for the conversation's next command. A command that ended
+     * its shell (`exit`, `exec`, a kill) left no cwd: the runner then reports the dead shell's start directory, not
+     * the directory the command ran in. Its answer carries the cwd the command was started in instead (the status
+     * line and the relative-path hint name where relative paths were looked up), and the conversation keeps that cwd.
+     *
+     * @param SandboxSession $sandboxSession
+     * @param string $conversationKey
+     * @param array<string, mixed> $execAnswer the runner's answer
+     * @param string $startedInCwd the cwd the command was started in
+     * @return array<string, mixed> the answer with the cwd the conversation goes on in
+     */
+    protected function takeOverCwdOfAnswer(SandboxSession $sandboxSession, string $conversationKey, array $execAnswer, string $startedInCwd): array
+    {
+        if (($execAnswer['shellExited'] ?? false) === true) {
+            $execAnswer['cwd'] = $startedInCwd;
+        }
+        if (is_string($execAnswer['cwd'] ?? null) && $execAnswer['cwd'] !== '') {
+            $sandboxSession->cwdsByConversation[$conversationKey] = $execAnswer['cwd'];
+        }
+        return $execAnswer;
     }
 
     /**

@@ -90,7 +90,11 @@ class SandboxSessions extends Command
                     $sandboxSweepResult->flushedWorkspaceKeys === [] ? 'none' : implode(', ', $sandboxSweepResult->flushedWorkspaceKeys),
                     $sandboxSweepResult->releasedWorkspaceKeys === [] ? 'none' : implode(', ', $sandboxSweepResult->releasedWorkspaceKeys)
                 ));
-                return Command::SUCCESS;
+                // every other workspace was swept; the failed ones keep their session and are tried again next time
+                foreach ($sandboxSweepResult->failedLines as $failedLine) {
+                    $symfonyStyle->error('not saved, kept for the next sweep: ' . $failedLine);
+                }
+                return $sandboxSweepResult->failedLines === [] ? Command::SUCCESS : Command::FAILURE;
             }
             if ($input->getOption('expire')) {
                 $this->printExpiry($symfonyStyle, $sandboxWorkspacesService, (bool)$input->getOption('dryRun'));

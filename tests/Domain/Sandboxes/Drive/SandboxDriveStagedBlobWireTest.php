@@ -26,7 +26,8 @@ class SandboxDriveStagedBlobWireTest extends TestCase
         self::assertSame('http://drive.test/drive-content/workingCopies/blobs/9/parts/3', $runnerUploads[2]['url']);
         self::assertSame(20, $runnerUploads[2]['offset']);
         self::assertSame(5, $runnerUploads[2]['length']);
-        self::assertSame(['X-Drive-Token' => 'token-9'], (array)$runnerUploads[0]['headers']);
+        self::assertSame(['X-Drive-Token' => 'token-9', 'Content-Type' => 'application/octet-stream'], (array)$runnerUploads[0]['headers']);
+        self::assertSame((array)$runnerUploads[0]['headers'], (array)$runnerUploads[2]['headers']);
     }
 
     public function testASingleBlobIsOnePutToTheContentRoute(): void
@@ -38,6 +39,8 @@ class SandboxDriveStagedBlobWireTest extends TestCase
         self::assertCount(1, $runnerUploads);
         self::assertSame('http://drive.test/drive-content/workingCopies/blobs/9/content', $runnerUploads[0]['url']);
         self::assertArrayNotHasKey('offset', $runnerUploads[0]);
+        // the bytes of a file: the service never reads them as a JSON body (a file holding only `12345` answered 500)
+        self::assertSame('application/octet-stream', ((array)$runnerUploads[0]['headers'])['Content-Type']);
     }
 
     public function testTheEtagListGoesToCompletionOnlyWhenEveryPartReportedOne(): void

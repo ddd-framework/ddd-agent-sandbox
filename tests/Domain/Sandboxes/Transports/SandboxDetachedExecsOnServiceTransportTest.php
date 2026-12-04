@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Domain\Sandboxes\Transports;
 
+use DDD\Domain\AI\Exceptions\Conversations\AgentToolCallRefusedTemporarilyException;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDetachedExec;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxExecWindowResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
@@ -64,6 +65,28 @@ class SandboxDetachedExecsOnServiceTransportTest extends TestCase
         self::assertNotSame($busyShellName, $sandboxCommandRun->shellName);
         self::assertSame([$busyShellName], $sandboxCommandRun->busyShellNames);
         self::assertSame($busyShellName, $this->sandboxWorkspacesService->findDetachedExecsOfConversation('space-3', 'conversation-1')->findByShellName($busyShellName)->shellName);
+    }
+
+    /**
+     * Every shell of the workspace busy with a command that runs on: the next command runs nothing and is refused for
+     * now (a shell frees up when its command ends), never as an error of its input.
+     */
+    public function testACommandWhileEveryShellIsBusyIsRefusedForNow(): void
+    {
+        foreach (['conversation-1', 'conversation-2', 'conversation-3'] as $conversationKey) {
+            self::assertNotNull($this->sandboxWorkspacesService->runShellCommandDetachable('space-3', $conversationKey, 'sleep 40', 600, 30)->detachedExec);
+        }
+        $executedCommandCount = count($this->sandboxWorkspacesService->fakeSandboxServiceHandler->executedCommands);
+
+        try {
+            $this->sandboxWorkspacesService->runShellCommandDetachable('space-3', 'conversation-4', 'ls', 600, 30);
+            self::fail('no refusal');
+        } catch (AgentToolCallRefusedTemporarilyException $agentToolCallRefusedTemporarilyException) {
+            self::assertStringStartsWith('Every shell of this workspace is busy', $agentToolCallRefusedTemporarilyException->getMessage());
+            self::assertStringContainsString('Nothing was run', $agentToolCallRefusedTemporarilyException->getMessage());
+            self::assertStringNotContainsString('again in', $agentToolCallRefusedTemporarilyException->getMessage(), 'no waiting time of its own: the plan note says when to run it again');
+        }
+        self::assertNotContains('ls', array_slice($this->sandboxWorkspacesService->fakeSandboxServiceHandler->executedCommands, $executedCommandCount), 'the command did not run (only the scratch folder of the conversation was made)');
     }
 
     public function testACommandThatEndsWithinItsWindowIsAnsweredAndSavedAsToday(): void

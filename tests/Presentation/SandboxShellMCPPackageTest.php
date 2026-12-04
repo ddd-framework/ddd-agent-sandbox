@@ -7,6 +7,7 @@ namespace DDD\Tests\AgentSandbox\Presentation;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Presentation\Mcp\Client\Sandbox\SandboxShellMCPPackage;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 
 /** The pure parts of the shell tools */
 class SandboxShellMCPPackageTest extends TestCase
@@ -14,6 +15,19 @@ class SandboxShellMCPPackageTest extends TestCase
     public function testThePackageIdIsTheSkillNameInLowerCase(): void
     {
         self::assertSame('agent.sandbox.shell', SandboxShellMCPPackage::$name);
+    }
+
+    /**
+     * The model writes its first command from the tool description: it must know that the shell starts in the work
+     * folder, not in /workspace (before, relative workspace paths failed on the first call and passed after `exit`).
+     */
+    public function testTheShellDescriptionNamesTheStartFolderAndAbsolutePaths(): void
+    {
+        $docComment = preg_replace('/\s*\n\s*\*\s*/', ' ', (string)(new ReflectionMethod(SandboxShellMCPPackage::class, 'shell'))->getDocComment());
+        self::assertStringContainsString('The shell starts in the conversation\'s work folder below /workspace/work/, not in /workspace: name the files of the workspace with absolute paths (/workspace/<path>) or cd /workspace first.', $docComment);
+        foreach (['python3 out/', '"ls -la out"'] as $relativeExample) {
+            self::assertStringNotContainsString($relativeExample, $docComment, 'no example with a workspace path relative to the start folder');
+        }
     }
 
     public function testTheLeftOutLineNamesTheSpillFile(): void

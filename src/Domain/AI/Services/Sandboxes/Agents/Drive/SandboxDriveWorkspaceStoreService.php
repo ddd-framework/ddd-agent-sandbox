@@ -29,6 +29,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifest;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
+use DDD\Domain\AI\Exceptions\Sandboxes\SandboxDriveSaveIncompleteException;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
@@ -133,6 +134,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     /** @var string The header of the working-copy token on the service's byte routes */
     public const string HEADER_DRIVE_TOKEN = 'X-Drive-Token';
+
+    /** @var string The type header of an upload the runner sends to the service's byte routes */
+    public const string HEADER_CONTENT_TYPE = 'Content-Type';
+
+    /** @var string The bytes of a file: the service streams them and never reads them as a JSON body */
+    public const string UPLOAD_CONTENT_TYPE = 'application/octet-stream';
 
     /** @var string The runner's claim mode */
     public const string CLAIM_MODE_DRIVE = 'drive';
@@ -1675,9 +1682,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         // the saved paths are not staged again; a failed one is, by the next call or the turn end
         $this->getCache()->set($savedKey, array_diff_key($currentSignatures, $failedLinesByPath), SandboxWorkspacesService::SESSION_CACHE_SECONDS);
         if ($failedLinesByPath !== []) {
-            throw new InternalErrorException('The drive save failed for ' . implode('; ', array_slice(array_values($failedLinesByPath), 0, 5))
-                . (count($failedLinesByPath) > 5 ? sprintf(' (and %d more)', count($failedLinesByPath) - 5) : '')
-                . '. Those changes stay in the workspace and are saved again by the next call or the turn end; every other change is saved.');
+            // after every other change is saved: the failed paths, each with its reason, for the caller (a commit
+            // commits the rest without them, a flush keeps its unsaved mark)
+            throw SandboxDriveSaveIncompleteException::fromFailedLines($failedLinesByPath);
         }
         return $sandboxWorkspaceSyncResult;
     }
@@ -1730,13 +1737,18 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /**
      * The runner's upload items of one staged blob (I8): one PUT to I16, or one PUT per part to I17 (offset and length
      * into the snapshot); each carries the working-copy token as `X-Drive-Token` (the transfer proxy adds the host's
-     * credential). `path` and `driveBlobId` stay with PHP.
+     * credential) and `Content-Type: application/octet-stream` (the runner sends PHP's headers as they are and sets
+     * no type of its own: without it the service read a file holding only JSON as a JSON body). `path` and
+     * `driveBlobId` stay with PHP.
      *
      * @return array<int, array<string, mixed>>
      */
     public static function buildRunnerUploadsOfStagedBlob(DriveStagedBlobUpload $driveStagedBlobUpload, string $sha256, string $path): array
     {
-        $headers = (object)[static::HEADER_DRIVE_TOKEN => (string)$driveStagedBlobUpload->workingCopyToken];
+        $headers = (object)[
+            static::HEADER_DRIVE_TOKEN => (string)$driveStagedBlobUpload->workingCopyToken,
+            static::HEADER_CONTENT_TYPE => static::UPLOAD_CONTENT_TYPE,
+        ];
         if (!$driveStagedBlobUpload->isMultipart || $driveStagedBlobUpload->partCount <= 1) {
             return [[
                 'sha256' => $sha256,
@@ -1890,6 +1902,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      * Saves, commits and moves the runner's base: the given paths, or every saved change (of one conversation when
      * `$conversationKey` is given). Conflicts stay saved and uncommitted.
      *
+     * A path whose save fails never stops the commit of the others: the commit runs with the paths it would have
+     * committed minus the failed ones, each failed path comes back in the result's `refusedLines` as
+     * `<path>: not saved, …` (the summary line, the turn-end note and the CLI print them) and in the error log; the path
+     * stays unsaved in the workspace and the next save sends it again. When nothing is left to commit (every change
+     * failed), the save's {@see SandboxDriveSaveIncompleteException} is thrown as before.
+     *
      * @param string[]|null $paths
      * @param array<string, mixed>|null $stagedStatus a stage answer the runner already made
      * @param bool $appliesToRunner false: the CLI pause, whose commit the runner applies from the continue response
@@ -1915,23 +1933,79 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $this->workingCopyIdsWithRunnerCommitInResponse[$driveWorkingCopyId] = true;
         }
         try {
+            $sandboxDriveSaveIncompleteException = null;
             if ($sandboxSession !== null && $sandboxDriveSessionState !== null) {
-                $this->saveDriveChanges($sandboxSession, $sandboxDriveSessionState, $conversationKey, $stagedStatus);
+                try {
+                    $this->saveDriveChanges($sandboxSession, $sandboxDriveSessionState, $conversationKey, $stagedStatus);
+                } catch (SandboxDriveSaveIncompleteException $saveIncompleteException) {
+                    $sandboxDriveSaveIncompleteException = $saveIncompleteException;
+                    $paths = $this->findCommitPathsWithout($driveWorkingCopy, $paths, $conversationKey, $saveIncompleteException->failedPaths);
+                    if ($paths === []) {
+                        // nothing is left to commit: every change failed, the save's error stands
+                        throw $saveIncompleteException;
+                    }
+                    $this->logError(sprintf(
+                        'sandboxWorkspace.drive.commit workspace=%s: %d path(s) not saved, committing the other %d, kept for the next save: %s',
+                        $sandboxSession->workspaceKey,
+                        count($saveIncompleteException->failedPaths),
+                        count($paths),
+                        implode('; ', $saveIncompleteException->failedLines)
+                    ), $saveIncompleteException);
+                }
             }
             // the runner's base moves in the drive's after-commit hook (SandboxDriveWorkingCopyListener)
-            return $this->getDriveWorkingCopiesService()->commitChanges(
+            $driveCommitResult = $this->getDriveWorkingCopiesService()->commitChanges(
                 $driveWorkingCopy,
                 $message,
                 $paths,
                 $driveCommitResolutions,
                 static::toDriveConversationKey($conversationKey)
             );
+            foreach ($sandboxDriveSaveIncompleteException?->failedLines ?? [] as $failedLine) {
+                $driveCommitResult->refusedLines[] = static::buildNotSavedLine($failedLine);
+            }
+            return $driveCommitResult;
         } finally {
             unset($this->workingCopyIdsWithRunnerCommitInResponse[$driveWorkingCopyId]);
             if (--$this->workingCopyIdsInOwnOperation[$driveWorkingCopyId] <= 0) {
                 unset($this->workingCopyIdsInOwnOperation[$driveWorkingCopyId]);
             }
         }
+    }
+
+    /**
+     * The paths a commit takes when some paths failed their save: the given paths, or (none given) the saved entries
+     * the drive would commit — every entry, or of one conversation the entries of that conversation and those of none,
+     * as the drive's commit chooses them — each without the failed paths.
+     *
+     * @param string[]|null $paths the paths the caller asked for (null: every saved change)
+     * @param string[] $failedPaths
+     * @return string[]
+     */
+    protected function findCommitPathsWithout(DriveWorkingCopy $driveWorkingCopy, ?array $paths, ?string $conversationKey, array $failedPaths): array
+    {
+        if ($paths === null) {
+            $driveConversationKey = static::toDriveConversationKey($conversationKey);
+            $paths = [];
+            foreach ($this->getDriveWorkingCopiesService()->findEntries($driveWorkingCopy)->getElements() as $driveWorkingCopyEntry) {
+                if ($driveConversationKey !== null && $driveWorkingCopyEntry->conversationKey !== null && $driveWorkingCopyEntry->conversationKey !== $driveConversationKey) {
+                    continue;
+                }
+                $paths[] = (string)$driveWorkingCopyEntry->path;
+            }
+        }
+        return array_values(array_diff($paths, $failedPaths));
+    }
+
+    /**
+     * A path the save could not send, as the commit result reports it: never committed, kept in the workspace
+     *
+     * @param string $failedLine `<path>: <reason>` of the save
+     */
+    public static function buildNotSavedLine(string $failedLine): string
+    {
+        [$path, $reason] = array_pad(explode(': ', $failedLine, 2), 2, 'the save failed');
+        return $path . ': not saved (' . $reason . '); the file stays in the workspace and is saved again by the next call or the turn end';
     }
 
     /**
@@ -2076,10 +2150,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                         $conflictPaths[] = $conflictedFile->path;
                     }
                     $this->addPendingNote($workspaceKey, $conversationKey, sprintf(
-                        'drive: the save at the end of the last turn left %d file(s) uncommitted%s; %s',
+                        'drive: the save at the end of the last turn left %d file(s) uncommitted%s%s; %s',
                         count($conflictPaths) + count($driveCommitResult->refusedLines),
                         $conflictPaths !== [] ? ' (conflict: ' . implode(', ', array_slice($conflictPaths, 0, 5)) . ')' : '',
-                        static::CONFLICT_HINT
+                        // a file the save could not send (or the drive refused) is named with its reason: never silent
+                        $driveCommitResult->refusedLines !== [] ? ' (' . implode('; ', array_slice($driveCommitResult->refusedLines, 0, 5)) . (count($driveCommitResult->refusedLines) > 5 ? sprintf('; and %d more', count($driveCommitResult->refusedLines) - 5) : '') . ')' : '',
+                        $conflictPaths !== [] ? static::CONFLICT_HINT : 'everything else is committed'
                     ));
                 }
                 return $summaryLine;

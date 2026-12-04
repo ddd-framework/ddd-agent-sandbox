@@ -7,6 +7,7 @@ namespace DDD\Presentation\Mcp\Client\Sandbox;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Entities\Conversations\AIConversation;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJob;
+use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobAdmission;
 use DDD\Domain\AI\Entities\Conversations\BackgroundJobs\AgentBackgroundJobStart;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxAccountRights;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
@@ -17,6 +18,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxShellResultReader;
 use DDD\Domain\AI\Exceptions\Conversations\AgentBackgroundJobRefusedException;
 use DDD\Domain\AI\Exceptions\Conversations\AgentRunClaimLostException;
+use DDD\Domain\AI\Exceptions\Conversations\AgentToolCallRefusedTemporarilyException;
 use DDD\Domain\AI\Services\Conversations\AIConversationsService;
 use DDD\Domain\AI\Services\Conversations\BackgroundJobs\AgentBackgroundJobsService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\BackgroundJobs\SandboxExecBackgroundJobProviderService;
@@ -191,14 +193,16 @@ class SandboxShellMCPPackage extends MCPPackage
     /**
      * Runs a bash command in the workspace (/workspace) and answers the exit code, duration, cwd, the output (first
      * and last 2,000 characters per stream; the whole output stays in the spill file the answer names) and the
-     * changed files, which are saved. cd and export persist between calls of this conversation. Python 3 with pandas,
+     * changed files, which are saved. The shell starts in the conversation's work folder below /workspace/work/, not
+     * in /workspace: name the files of the workspace with absolute paths (/workspace/<path>) or cd /workspace
+     * first. cd and export persist between calls of this conversation. Python 3 with pandas,
      * openpyxl, python-docx, python-pptx and matplotlib, pdftotext, ripgrep and jq are installed (the full image adds
      * LibreOffice, Node and Typst); there is no network unless the installation allows hosts, and nothing can be
      * installed. A command that takes longer than 30 seconds keeps running in the background by itself: the answer
      * says "Still running in the background as job #N" and you are notified in this conversation when it ends.
      *
-     * @example {"command": "python3 out/make_report.py"}
-     * @example {"command": "ls -la out"}
+     * @example {"command": "python3 /workspace/out/make_report.py"}
+     * @example {"command": "ls -la /workspace/out"}
      * @example {"command": "npm run build", "background": true}
      * @example {"jobId": "j3"}
      */
@@ -255,22 +259,23 @@ class SandboxShellMCPPackage extends MCPPackage
             // explicit background start runs nothing, never a plain runner job around the limit (otherwise the
             // command started without a notification and the refusal never reached the model)
             if ($background && $refusedAdmission?->isRefusedByALimit()) {
-                throw new BadRequestException((string)$refusedAdmission->refusalText . ' Nothing was run.');
+                throw static::buildAdmissionLimitRefusal($refusedAdmission);
             }
             $isBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_BACKGROUND_LIMIT;
+            // the places of running commands free up when one of them ends: refused for now, never an error of the input
             if ($isBackgroundLimitReached && $background) {
-                throw new BadRequestException(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs) . ' Nothing was run.');
+                throw new AgentToolCallRefusedTemporarilyException(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs) . ' Nothing was run.');
             }
             $isWorkspaceBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT;
             if ($isWorkspaceBackgroundLimitReached && $background) {
-                throw new BadRequestException(static::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run: start it again when one of them ended, or run it in the foreground only if it ends within ' . static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS . ' s.');
+                throw new AgentToolCallRefusedTemporarilyException(static::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run: start it again when one of them ended, or run it in the foreground only if it ends within ' . static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS . ' s.');
             }
         }
         if ($background && !$sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
             // the direct transport asks the core only after the start: a limit refuses before anything runs
             $directAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, false);
             if ($directAdmission->isRefusedByALimit()) {
-                throw new BadRequestException((string)$directAdmission->refusalText . ' Nothing was run.');
+                throw static::buildAdmissionLimitRefusal($directAdmission);
             }
         }
         $defaultTimeoutSeconds = $background ? static::DEFAULT_JOB_TIMEOUT_SECONDS : static::DEFAULT_TIMEOUT_SECONDS;
@@ -867,6 +872,19 @@ class SandboxShellMCPPackage extends MCPPackage
                 return;
             }
         }
+    }
+
+    /**
+     * Pure: the refusal of an explicit background start that a limit of the conversation refused. Only the limit of the
+     * unreported jobs frees up within the turn (when one of them ends): a temporary refusal. The jobs since the owner's
+     * message and a scheduled run's jobs stay used for the rest of the turn or run: a plain refusal.
+     */
+    public static function buildAdmissionLimitRefusal(AgentBackgroundJobAdmission $refusedAdmission): BadRequestException
+    {
+        $refusalText = (string)$refusedAdmission->refusalText . ' Nothing was run.';
+        return $refusedAdmission->refusalReason === AgentBackgroundJobAdmission::REFUSAL_REASON_TOO_MANY_JOBS
+            ? new AgentToolCallRefusedTemporarilyException($refusalText)
+            : new BadRequestException($refusalText);
     }
 
     /**

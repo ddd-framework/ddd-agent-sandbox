@@ -14,6 +14,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxShellResultReader;
 use DDD\Domain\AI\Exceptions\Conversations\AgentRunClaimLostException;
 use DDD\Domain\AI\Services\Sandboxes\Agents\BackgroundJobs\SandboxExecBackgroundJobProviderService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
+use DDD\Domain\AI\Exceptions\Conversations\AgentToolCallRefusedTemporarilyException;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ShellRequestDto;
@@ -142,6 +143,7 @@ class SandboxShellDetachingTest extends TestCase
             self::fail('no refusal');
         } catch (BadRequestException $badRequestException) {
             self::assertSame('Two commands already run in the background (#12, #13): wait for one or stop one before another long command. Nothing was run.', $badRequestException->getMessage());
+            self::assertInstanceOf(AgentToolCallRefusedTemporarilyException::class, $badRequestException, 'refused for now: a place frees up when one ends');
         }
 
         // without background true it runs in the foreground, in the third shell
@@ -169,6 +171,7 @@ class SandboxShellDetachingTest extends TestCase
         } catch (BadRequestException $badRequestException) {
             self::assertStringStartsWith(SandboxShellMCPPackage::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run', $badRequestException->getMessage());
             self::assertStringEndsWith('only if it ends within 30 s.', $badRequestException->getMessage());
+            self::assertInstanceOf(AgentToolCallRefusedTemporarilyException::class, $badRequestException, 'refused for now: a shell frees up when its command ends');
         }
         $answer = $this->runShell(['command' => 'ls', 'timeoutSeconds' => 180])->toLlmMarkdown();
         self::assertMatchesRegularExpression('/^exit 0 · /m', $answer);
@@ -542,6 +545,7 @@ class SandboxShellDetachingTest extends TestCase
             self::fail('no refusal on the service transport');
         } catch (BadRequestException $badRequestException) {
             self::assertSame($refusal->refusalText . ' Nothing was run.', $badRequestException->getMessage());
+            self::assertNotInstanceOf(AgentToolCallRefusedTemporarilyException::class, $badRequestException, 'the jobs since the owner\'s message stay used for the turn');
         }
         self::assertSame([], $this->findLastExecStartBody(), 'nothing started');
 
@@ -555,6 +559,22 @@ class SandboxShellDetachingTest extends TestCase
             self::assertStringEndsWith('Nothing was run.', $badRequestException->getMessage());
         }
         self::assertSame([], $this->sandboxShellMCPPackage->fakeAgentBackgroundJobsService->starts);
+    }
+
+    /**
+     * Of the limits of the conversation only the unreported jobs free up within the turn (when one of them ends): that
+     * refusal is temporary; the jobs since the owner's message and a scheduled run's jobs stay used, a plain refusal.
+     */
+    public function testOnlyTheLimitOfTheUnreportedJobsRefusesTemporarily(): void
+    {
+        $temporaryRefusal = SandboxShellMCPPackage::buildAdmissionLimitRefusal(AgentBackgroundJobAdmission::refused(AgentBackgroundJobAdmission::REFUSAL_REASON_TOO_MANY_JOBS, 'Not started: two background jobs of this conversation still run.'));
+        self::assertInstanceOf(AgentToolCallRefusedTemporarilyException::class, $temporaryRefusal);
+        self::assertSame('Not started: two background jobs of this conversation still run. Nothing was run.', $temporaryRefusal->getMessage());
+        foreach ([AgentBackgroundJobAdmission::REFUSAL_REASON_OWNER_TURN_JOBS, AgentBackgroundJobAdmission::REFUSAL_REASON_SCHEDULE_RUN] as $refusalReason) {
+            $plainRefusal = SandboxShellMCPPackage::buildAdmissionLimitRefusal(AgentBackgroundJobAdmission::refused($refusalReason, 'Not started.'));
+            self::assertNotInstanceOf(AgentToolCallRefusedTemporarilyException::class, $plainRefusal, $refusalReason);
+            self::assertInstanceOf(BadRequestException::class, $plainRefusal, $refusalReason);
+        }
     }
 
     public function testTheLimitTextAndTheJobLabelArePure(): void

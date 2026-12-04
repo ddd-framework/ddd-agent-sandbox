@@ -7,6 +7,7 @@ namespace DDD\Tests\AgentSandbox\Fakes;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
+use DDD\Infrastructure\Exceptions\InternalErrorException;
 
 /**
  * A runner pool in memory: one session per address, files per session, `true`, `mkdir -p` and `rm -f --` as commands;
@@ -44,6 +45,12 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     /** @var string[] the sha256 of every drive blob read, in order */
     public array $driveBlobsRead = [];
 
+    /** @var string[] session ids whose save fails (their manifest read throws a non-runner error) */
+    public array $failingSaveSessionIds = [];
+
+    /** @var string[] cwd of every executed command, in order */
+    public array $executedCwds = [];
+
     public function resolveRunnerAddresses(?string $poolName = null): array
     {
         return $this->runnerAddresses;
@@ -69,6 +76,12 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     {
         [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->executedCommands[] = $command;
+        $this->executedCwds[] = (string)$cwd;
+        if (preg_match('/\bexit (\d+)$/', $command, $matches) === 1) {
+            // like the runner: the command ended its shell, so no status reports where it ran; the dead shell's start
+            // directory is answered as cwd
+            return ['status' => 'OK', 'exitCode' => (int)$matches[1], 'durationMs' => 5, 'cwd' => '/workspace', 'shellExited' => true, 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
+        }
         if (str_starts_with($command, 'rm -f -- ')) {
             foreach (str_getcsv(substr($command, strlen('rm -f -- ')), ' ', "'") as $removedPath) {
                 unset($this->filesBySessionId[$sessionId][$removedPath]);
@@ -115,6 +128,9 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     public function readManifest(SandboxRunnerHandle $runnerHandle): array
     {
         [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
+        if (in_array($sessionId, $this->failingSaveSessionIds, true)) {
+            throw new InternalErrorException('The save of session ' . $sessionId . ' failed (test)');
+        }
         $manifestFiles = [];
         foreach ($this->filesBySessionId[$sessionId] as $path => $bytes) {
             $manifestFiles[] = ['path' => $path, 'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes), 'mtime' => '2026-11-24T11:00:00Z', 'mode' => '0644'];
