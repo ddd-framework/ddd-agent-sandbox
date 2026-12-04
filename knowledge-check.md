@@ -1,81 +1,57 @@
-# Knowledge check 0.8.0
+# Knowledge check 0.8.1
 
-Version: 0.8.0
-Since: v0.7.0
+Version: 0.8.1
+Since: v0.8.0
 
 ## Changelog entries
 
-- **Added (beside ddd-agents with background jobs):** over the `service` transport a `shell` command of a root conversation the core admits runs with the job limits (default 600 s, at most 1800 s) and is followed for the detach window of the core (`AI.backgroundJobs.detachWindowSeconds`, 30 s, shared by the calls of one model step: `shell` waits only what the calls before it in the same step left, at least 3 s; `AgentBackgroundJobsService::findDetachWindowSecondsOfCall()`). Still running then, it goes on as a background job of kind `sandbox.exec` (reference `<sandboxId>:<execId>`) and the answer says `Still running in the background as job #N` with the last 2,000 characters of its output. A command that still waits for the host after its window (no live store, or more drive rounds than it answers) runs on as a job as well. The end comes as the core's one notification with exit code, run time and the output as a marked third-party passage, and the lines of the changed files and the reason of a failed save are marked too (`CHANGED_FILES_SOURCE`, `SAVE_FAILURE_SOURCE`), so the screening reads them; the workspace is saved before the report. `background: true` is followed only `AI.Sandbox.shell.backgroundStartWindowSeconds` (new config file `config/app/AI/Sandbox/shell.php`, 5 s, at most the remaining window of the step); over the `direct` transport it is read once after those seconds and registered when still running. A scheduled run detaches like a chat and waits for the notification before it reports (it is capped by `AI.backgroundJobs.scheduledRun.maxJobsPerRun` of the core); sub-agents, eval and console calls keep the foreground limits. A refused job or a stopped turn (`AgentRunClaimLostException`) kills the command. — README › "Long commands as background jobs" (table: service / `background: true` / direct / sub-agent / limits; scheduled runs; provider); `config/app/AI/Sandbox/shell.php`; skill `ddd-module-agent-sandbox-specialist` row "Long commands", Rules "Long commands 0.8", Troubleshooting rows "answers `TIMED OUT` instead of going on in the background", "`sandbox.exec` job ends LOST"; agent skill `config/app/AI/Skills/Agent/Sandbox/Shell.md`.
-- **Workspace limits:** at most "shells minus one" (2) commands run in the background per conversation and per workspace (the conversations of an account or space share its three shells); beyond that a long command runs in the foreground (`DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT`, `WORKSPACE_BACKGROUND_LIMIT_TEXT`; with `background: true` refused, nothing run) for at most `WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS` (30 s), so the last shell stays free for commands that end quickly; its timeout names the limit instead of advising `background: true`. The count and the reservation are one write under the lock of the marks before the command starts (`SandboxWorkspacesService::reserveDetachedExecPlace()`: a place `reserved-…` that the mark takes over, given back when the command ends in its window, gone by itself after the window plus a minute; without a session it claims the session first, so the first commands of a fresh workspace count too), so conversations that start long commands at the same moment cannot take every shell; a mark younger than `SandboxDetachedExec::REGISTRATION_GRACE_SECONDS` (120 s) without a job is never dropped by another conversation. A limit of the conversation in the core (jobs since the owner's message, unreported jobs, a scheduled run's maximum; `AgentBackgroundJobAdmission::isRefusedByALimit()`) refuses an explicit background start on both transports: nothing runs, not even a plain runner job, and the answer is the core's refusal followed by "Nothing was run.". The text of a call that finds every shell busy names the shared workspace and does not suggest `stop_background_job` for other conversations' commands. A hand-over that fails after the exec id is known ends the command and drops its mark, keeping the original failure (a job the core stored already is stopped as by the agent). — README › "Long commands as background jobs" (rows "two commands of the conversation", `WORKSPACE_BACKGROUND_LIMIT`, `reserveDetachedExecPlace()`); skill Troubleshooting rows `TIMED OUT` and "`background: true` answers a refusal and Nothing was run.".
-- **`shell {jobId}`** accepts the job number the answers print (`12` or `#12`) and the exec id of a command that runs as a background job of the conversation: it answers where the job stands without asking the runner; with `killJob` it stops the job as the agent (`stopJobByAgent()`, no notification). A job of another conversation that shares the workspace is refused ("Background job %s belongs to another conversation that shares this workspace: only that conversation can read or stop it. Nothing was done.") and never stopped. New wording of `ShellRequestDto::$timeoutSeconds` (leave it out for long work; 600 s in the background; only in a sub-agent nothing moves to the background) and `$jobId` (job number or jobId; never to poll). The skill `Agent.Sandbox.Shell` describes the background rules, the workspace limit and scheduled runs ("In a scheduled run the run waits for its background commands; report only after their notification."). — README › "Long commands as background jobs" (paragraph `shell {jobId}`, added in this pass); `ShellRequestDto` field docs; agent skill `Agent.Sandbox.Shell` (background rules, `stop_background_job`, scheduled runs).
-- **New:** port `SandboxDetachableExecTransport` (served by `SandboxServiceRunnerTransportService`: `executeWithinWindow()`, `continueExecWithinWindow()`, `readExec()` with `paused` kept, `killExec()`), `SandboxExecWindowResult`, `SandboxExecView`, `SandboxDetachedExec` / `SandboxDetachedExecs` (marks beside the session in `sandboxWorkspace.detachedExecs.<key>`, own lock, bound to the session id; the idle release keeps a session with a mark until its deadline), `SandboxWorkspacesService::runShellCommandDetachable()`, `readDetachedExec()` (no claim), `refuseDriveRequestsOfDetachedExec()`, `killDetachedExec()`, `saveAfterDetachedExec()`, the provider `SandboxExecBackgroundJobProviderService` (reading from the remembered session only, 410 or a missing session → `LOST`; drive verbs after detaching refused with "run `drive commit` as a command of its own"; outcome with marked output and the save under the `sync.<key>` lock; cancel kills the exec; live line from the mark); `SandboxShellResultReader` reads the new answers (`KIND_JOB_DETACHED`). Value objects: `SandboxDetachedExecReference` (`SandboxDetachedExec::parseReference()`, `SandboxExecBackgroundJobProviderService::parseJobReference()`), `SandboxExecDriveRequest` / `SandboxExecDriveRequests` (`SandboxExecView::$driveRequests`, the argument of `refuseDriveRequestsOfDetachedExec()`), `SandboxDetachingDecision` (`SandboxShellMCPPackage::decideDetaching()`); helpers `SandboxExecWindowContinuation` and `SandboxExecOutputCollector` (no services). — README › "Long commands as background jobs" (port, `SandboxExecWindowResult`, `SandboxExecView`, marks, smaller pieces); skill row "Long commands" names every new class.
-- **Breaking (port):** `SandboxLiveWorkspaceStore::answerPausedCommand()` takes an optional `?callable $continueExec` (the window's continue); an implementation of the port adds the parameter. — README › "Long commands as background jobs" › "Breaking (port, 0.8)" (added in this pass); skill row "Live store" and Troubleshooting row "an own `SandboxLiveWorkspaceStore` fails to load after 0.8" (added).
-- **Host duties:** the transports, workers and the reaper cron of ddd-agents' background jobs (`ai_background_jobs` carries the checks and the end of a sandbox job, which saves files: allow up to about 90 s per message). For hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds` and the runner's per-tenant `limits.maxExecSeconds` together. A host that overrides the skill file `Agent.Sandbox.Shell` copies the new wording (a stale copy teaches the model to poll and to set wake-ups for a running command). Needs the ddd-agents release with background jobs (port `AgentBackgroundJobProviderInterface`) including `AgentBackgroundJobAdmission::isRefusedByALimit()`. Without ddd-agents the package behaves as before (no provider registered). — README › "Long commands as background jobs" › "Host duties" (added in this pass: workers / reaper / 90 s, the three limits, override sync of `Agent.Sandbox.Shell`) and › intro "Agent part" (ddd-agents 0.16.x); skill Rules "Long commands 0.8" and Troubleshooting row "the agent polls a running background command" (added).
-- test: database suite `integration` (`tests/Integration`, a run of its own on ddd-agents' throwaway databases and test support, MariaDB and PostgreSQL): the provider on the real background jobs of ddd-agents (registered through the core tag, admission, start under the claim, end with the provider's outcome, the one notification with the marked output and the screening of a flagged output). — README › Development (the `integration` suite commands on both engines, added in this pass); `phpunit.xml.dist` comments.
-- **Added (broker): reload of the tenant file without a restart.** Every role compares its content (the `transfer` role also the drive credential files) every `BROKER_TENANTS_RELOAD_INTERVAL` (default `3s`; `0`/`off`: only on `SIGHUP`) and at once on `SIGHUP`, robust for the symlink swap of ConfigMap and Secret volumes (a directory mount, never `subPath`). Only a valid file replaces the one in force, atomically; an invalid one (or another `issuer`, or an unreadable drive credential) keeps it, logs once per change and counts in `sandbox_broker_tenant_reloads_total{result="error"}` / `sandbox_broker_tenant_file_invalid`. A revoked key answers `401` from the reload on; tokens already minted run until they expire; a removed tenant's sandboxes are not released (they end by idle timeout or lifetime). — `broker/README.md` › "Reload" and the environment table; README › "Service mode" › Operation; skill row "Sandbox service", Rules "Service operation 0.8", Troubleshooting row "a revoked key still answers …" (added).
-- **Changed (deploy):** the base `deploy/k8s/broker` keeps the tenant ConfigMap's name fixed (`disableNameSuffixHash`), so a change of the tenant file updates it in place and no longer rolls the Deployments (with `Recreate` a 503 window). The first apply after the update renames the ConfigMap from its hashed name to the fixed one and rolls the broker and transfer Deployments once. An overlay with `behavior: replace` keeps the option. — README › "Service mode" › "Update to 0.8" (added in this pass: fixed name, the one roll at the first apply, `behavior: replace`, no `subPath`); comments in `deploy/k8s/broker/kustomization.yaml`; skill Rules "Service operation 0.8".
-- **Added (broker): ingress listener `BROKER_INGRESS_LISTEN`** (optional): a second api+edge listener for the ingress only; once set, `X-Forwarded-For` / `X-Forwarded-Proto` count only there (and from `BROKER_TRUSTED_PROXIES`, if set), never on the main listener, so a pod in the trusted range can no longer pass a key's `sourceRanges` with a forged header. The port goes into the container and the Service, the Ingress points at it, and a NetworkPolicy admits only the ingress controller to it (example in `broker/README.md` "Ingress listener"). Without it nothing changes. — `broker/README.md` › "Ingress listener" (with the container / Service / NetworkPolicy example); README › "Service mode" › Operation (port, Service, Ingress, NetworkPolicy); comment in `deploy/k8s/broker/network-policy.yaml`; skill Rules "Service operation 0.8", Troubleshooting row "forged `X-Forwarded-For`" (added).
-- **Added (runner):** `/healthz` names `apiMode` (`direct` | `service` | `both`) on the data and on the internal port (additive). — `runner/README.md` (`/healthz` routes of direct and service mode); README › "Service mode" › Operation; skill row "Sandbox service".
-- **Update order:** the runner image first, then the broker; both images are rebuilt for this release. — README › Drive store › "Rollout order" (0.8.0, added) and › "Service mode" › "Update to 0.8"; skill Rules "Service operation 0.8".
-- test: the end-to-end run of the service (`runner/test/service-e2e.py` on the compose stack of `deploy/compose`) gains the sections `ingress` (only the second listener believes `X-Forwarded-For` / `-Proto`: a key with `sourceRanges`, the create answer's url) and `reload` (a removed key, a removed tenant and a refused file reach the api+edge and the transfer role within the interval and at once on `SIGHUP`; data tokens minted before stay valid), and `health` checks `apiMode`. The compose stack serves the ingress port (`SBX_IT_INGRESS_PORT`, default 18490), checks the tenant file every 2 s and mounts it as a folder; `sbxtool gen` writes six API keys of two tenants (one limited to a documentation source range, one spare key the reload section removes). Go tests of the broker for the reload and the ingress listener (`broker/operations_test.go`). — README › Development (compose test: ingress and reload sections); skill row "Service test"; AGENTS.md › Layout `deploy/compose/`.
+- Head of the entry: needs `mgamadeus/ddd-agents` 0.17.0 (Composer `conflict` `<0.17.0 || >=0.18.0`, require-dev and
+  suggest `^0.17.0`); no runner change, `MINIMUM_CONTRACT_VERSION` stays 0.8.0; operators clear the package tool caches
+  after the deploy (`app:mcp:clear-cache --onlyPackageCaches`). — CHANGELOG.md (dependency floor and operator step);
+  `composer.json`.
+- **Fixed: a command that ended its shell showed and kept the wrong cwd** (`SandboxWorkspacesService::takeOverCwdOfAnswer()`).
+  — SKILL.md › Troubleshooting ("a relative command fails once …").
+- **Changed: the `shell` tool says where the shell starts** (`work/<conversation>/`, absolute workspace paths). — agent
+  skill `Agent.Sandbox.Shell` (the line "The shell starts in your `work/<conversation>/` …"); the tool description
+  itself. A host that overrides the agent skill adds the line (CHANGELOG).
+- **Fixed: a file holding only JSON failed its drive save** (runner uploads carry `Content-Type:
+  application/octet-stream`, `SandboxDriveWorkspaceStoreService::HEADER_CONTENT_TYPE`, `UPLOAD_CONTENT_TYPE`). —
+  SKILL.md › Pieces (Drive save) and `runner/README.md` (octet-stream); the constants are wire details (CHANGELOG only).
+- **Fixed: one workspace that cannot be saved no longer stops the sweep** (`SandboxSweepResult::$failedLines`,
+  `releaseIdleSessions(?SandboxSweepResult)`). — SKILL.md › Pieces / Troubleshooting (`failedLines`); the optional
+  argument of `releaseIdleSessions()` is CHANGELOG only (no caller outside the package documented).
+- **Fixed: a release whose save failed forgot the session.** — SKILL.md › Troubleshooting (unsaved paths stay for the
+  next save).
+- **Fixed: one file whose save fails no longer stops the commit of the others** (`SandboxDriveSaveIncompleteException`
+  with `failedPaths` / `failedLines`, `buildNotSavedLine()`, `refusedLines`). — SKILL.md › Pieces (Drive save) and ›
+  Troubleshooting.
+- tests: `SandboxDriveCommitWithFailedSaveTest`, `SandboxShellExitCwdTest`, `SandboxSweepFailuresTest`, the wire test
+  of the upload header. — test files; CHANGELOG.md only.
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `SandboxDetachableExecTransport` | src/Domain/AI/Services/Sandboxes/SandboxDetachableExecTransport.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxDetachedExec` | src/Domain/AI/Entities/Sandboxes/SandboxDetachedExec.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxDetachedExecReference` | src/Domain/AI/Entities/Sandboxes/SandboxDetachedExecReference.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxDetachedExecs` | src/Domain/AI/Entities/Sandboxes/SandboxDetachedExecs.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxDetachingDecision` | src/Domain/AI/Entities/Sandboxes/SandboxDetachingDecision.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecBackgroundJobProviderService` | src/Domain/AI/Services/Sandboxes/Agents/BackgroundJobs/SandboxExecBackgroundJobProviderService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecDriveRequest` | src/Domain/AI/Entities/Sandboxes/SandboxExecDriveRequest.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecDriveRequests` | src/Domain/AI/Entities/Sandboxes/SandboxExecDriveRequests.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecOutputCollector` | src/Domain/AI/Services/Sandboxes/Transports/SandboxExecOutputCollector.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecView` | src/Domain/AI/Entities/Sandboxes/SandboxExecView.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecWindowContinuation` | src/Domain/AI/Services/Sandboxes/SandboxExecWindowContinuation.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxExecWindowResult` | src/Domain/AI/Entities/Sandboxes/SandboxExecWindowResult.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxDriveSaveIncompleteException` | src/Domain/AI/Exceptions/Sandboxes/SandboxDriveSaveIncompleteException.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
 
-## Knowledge pass (a fresh session, not the one that built the change)
+## Knowledge pass (a session that did not build the change)
 
-- Checked by: a fresh session that did not build the change; read `CHANGELOG.md` `## Unreleased`, `git diff v0.7.0`,
-  the uncommitted `composer.json` (ddd-agents conflict `<0.16.0 || >=0.17.0`, require-dev and suggest ^0.16.0), README,
-  `broker/README.md`, `runner/README.md`, `deploy/k8s/broker/`, `config/app/AI/Sandbox/shell.php`, the agent skill
-  `Agent.Sandbox.Shell` and the module skill, and checked statements against `SandboxLiveWorkspaceStore`,
-  `SandboxRunnerContract` and `phpunit.xml.dist`.
-- Skills new or updated, their `description` triggers: no new skill. `ddd-module-agent-sandbox-specialist`: the
-  description names the tenant-file reload, the ingress listener and background jobs (`sandbox.exec`, ddd-agents 0.16),
-  with the triggers "the broker must reload tenants", "an ingress listener", "a shell command runs in the background or
-  as a job" (1020 characters, double quoted, no `#`; dropped the weaker triggers "migrate-to-drive fails", "a workspace
-  change is lost", "drive pin is refused", "pools": the body keeps them). Row "Drive store" ddd-agents 0.15 → 0.16;
-  row "Sandbox service" names reload, ingress listener and `apiMode`; row "Live store" names the 0.8 port break; new
-  Rules "Service operation 0.8" and "Long commands 0.8" (host duties: ddd-agents 0.16, transports / workers / reaper,
-  the three limits, `Agent.Sandbox.Shell` override sync, new images runner → broker, the one roll of broker and
-  transfer at the first apply, NetworkPolicy of the ingress port); four new Troubleshooting rows (reload not taken,
-  forged `X-Forwarded-For`, a model that polls from a stale skill override, the port signature).
-- References and READMEs updated: README › intro "Agent part", › Drive store "Rollout order" (0.8.0), › "Long commands
-  as background jobs" (ddd-agents 0.16, `AI.Sandbox.shell`, `shell {jobId}`, "Host duties", "Breaking (port, 0.8)"),
-  › "Service mode" (ingress port wiring, "Update to 0.8"), › Development (`integration` suite). `broker/README.md` and
-  `runner/README.md` were complete for their strand.
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): README intro said the
-  agent part works only beside ddd-agents 0.3.x or 0.4.x (now 0.16.x); the skill named ddd-agents 0.15 for the drive
-  store. No "background: true — poll with the jobId" left: the agent skill and `ShellRequestDto` carry the new wording.
-- Findings for the release (not fixed here, they are version fields or code): (1) `SandboxRunnerContract::CONTRACT_VERSION`
-  and `MINIMUM_CONTRACT_VERSION` are still 0.7.0; the release sets 0.8.0 and, by the 0.x rule, a 0.7 runner is then
-  refused by `check-runner` on the direct transport, so the changelog sentence "the first [strand] needs no new broker
-  or runner" holds only if the minimum stays 0.7.0 (decide at release; README "Rollout order" now says runner 0.8
-  first). (2) The skill's `metadata.version` is still "0.7.0". (3) The changelog has no line for the composer.json
-  conflict move to ddd-agents 0.16 (the "Host duties" entry names "the ddd-agents release with background jobs" without
-  the number).
-- Trigger questions (1–2 per feature, a fresh session picks the right skill):
-  1. "A long shell command of our agent should go on as a job instead of timing out — what does the host need?" →
-     `ddd-module-agent-sandbox-specialist` ("a shell command runs in the background or as a job"); Rules "Long
-     commands 0.8" and README › "Host duties": ddd-agents 0.16, background-job workers and reaper, service transport.
-  2. "Our agent keeps polling a running command and setting wake-ups after the update." → same skill (background
-     jobs); Troubleshooting row: the host's override of `Agent.Sandbox.Shell` is stale, copy the new wording.
-  3. "How do I make the broker reload tenants after I revoke an API key?" → same skill ("the broker must reload
-     tenants"); `broker/README.md` › Reload: nothing to do within `BROKER_TENANTS_RELOAD_INTERVAL`, or `SIGHUP`;
-     directory mount, never `subPath`.
-  4. "Behind our ingress, how do I stop pods forging X-Forwarded-For past sourceRanges?" → same skill ("an ingress
-     listener"); `broker/README.md` › "Ingress listener": `BROKER_INGRESS_LISTEN`, port in container and Service,
-     Ingress backend, NetworkPolicy for the ingress controller only.
+- Checked by: the maintainer session, which did not build the change; read `git diff v0.8.0..HEAD` (the services,
+  `SandboxSweepResult`, `SandboxSessions`, `SandboxShellMCPPackage`, the agent skill, the tests) against the CHANGELOG,
+  SKILL.md, README and `runner/README.md`.
+- Skills new or updated, their `description` triggers: no new skill; SKILL.md rows Drive save and three
+  Troubleshooting rows (by the builder). The description is unchanged (drive store, shell and sweep are named).
+- Stale knowledge removed: the CHANGELOG head now names ddd-agents 0.17 (the 0.8.0 file is superseded).
+- Findings: none in code. Version: 0.8.1 (a dependency floor raise and fixes; no runner change, so the 0.x rule keeps
+  0.8 runners: `CONTRACT_VERSION` 0.8.1, `MINIMUM_CONTRACT_VERSION` 0.8.0).
+- Trigger questions:
+  1. "The agent's drive save fails with HTTP 500 for a file that only contains a number" →
+     `ddd-module-agent-sandbox-specialist`; fixed in 0.8.1 (octet-stream uploads), drive server 0.3.1 additionally
+     never reads byte routes as JSON.
+  2. "`app:agent-sandbox:sessions --sweep` exits 1 every minute and no workspace is released" →
+     `ddd-module-agent-sandbox-specialist`; SKILL.md Troubleshooting (`failedLines`, one workspace no longer stops the
+     sweep).
+
+## Open points
+
+None.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
 Needs `mgamadeus/ddd-agents` 0.17.0 (`AgentToolCallRefusedTemporarilyException`; Composer `conflict` with ddd-agents
 < 0.17.0 and >= 0.18.0). No runner change: the runner contract stays compatible with 0.8.0 runners
