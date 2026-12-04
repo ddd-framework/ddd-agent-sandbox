@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
-Two independent strands: long shell commands as background jobs (PHP, beside ddd-agents with background jobs) and the
-operation of the sandbox service (broker, runner, deploy). The first needs no new broker or runner; the second needs
-new broker and runner images.
+Two independent strands: long shell commands as background jobs (PHP, beside ddd-agents 0.16) and the operation of the
+sandbox service (broker, runner, deploy). The first uses the runner API as it is; the release still needs the new
+runner and broker images, because the runner contract follows the 0.x minor (`SandboxRunnerContract::CONTRACT_VERSION`
+and `MINIMUM_CONTRACT_VERSION` 0.8.0: `check-runner` refuses a 0.7 runner beside 0.8). Roll out runner 0.8 first, then
+the broker, then the PHP release.
+
+- **Requires `mgamadeus/ddd-agents` 0.16** for the agent part (Composer `conflict` `<0.16.0 || >=0.17.0`); without
+  ddd-agents the package works as before.
 
 ### Long shell commands as background jobs
 
