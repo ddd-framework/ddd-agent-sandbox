@@ -1,14 +1,14 @@
-# Knowledge check 0.8.2
+# Knowledge check 0.8.3
 
-Version: 0.8.2
-Since: v0.8.1
+Version: 0.8.3
+Since: v0.8.2
 
 ## Changelog entries
 
-- **Changed (Composer): works beside `mgamadeus/ddd-clouddrive` 0.12 too** (`conflict` `<0.11.0 || >=0.13.0`, was
-  `>=0.12.0`; require-dev `^0.12.0`; `suggest` `^0.11.0 || ^0.12.0`). No code change. — CHANGELOG.md; `composer.json`;
-  README.md (overview "Drive store" and section "Drive store": ^0.11 or ^0.12); SKILL.md (description and the row
-  Drive store: ddd-clouddrive 0.11 or 0.12).
+- **Changed (Composer): works beside `mgamadeus/ddd-agents` 0.18 and 0.19 too** (`conflict` `<0.17.0 || >=0.20.0`,
+  was `>=0.18.0`; require-dev `^0.19.0`; `suggest` `^0.17.0 || ^0.18.0 || ^0.19.0`). No code change. — CHANGELOG.md;
+  `composer.json`; README.md (Agent part: 0.17.x to 0.19.x; background jobs: 0.16 or later); SKILL.md (row Drive
+  store: ddd-agents 0.17 to 0.19; long commands: 0.16 or later, conflict outside 0.17.x to 0.19.x).
 
 ## New symbols
 
@@ -16,18 +16,19 @@ None.
 
 ## Knowledge pass (a session that did not build the change)
 
-- Checked by: the maintainer session, which did not build the change; read `git diff v0.8.1` (composer.json,
-  CHANGELOG.md) and grepped README.md, SKILL.md and its references for ddd-clouddrive version statements.
+- Checked by: the maintainer session, reading `git diff v0.8.2` (composer.json, CHANGELOG.md, version fields) and
+  grepping README.md, SKILL.md and its references for ddd-agents version statements.
 - CHANGELOG against composer.json: matches (conflict, require-dev, suggest).
-- Stale knowledge removed: README.md named only ddd-clouddrive ^0.11 (twice), SKILL.md only 0.11 (description, row
-  Drive store); all now name 0.11 and 0.12. The row Drive store named ddd-agents 0.16, now 0.17 (the 0.8.1 floor). The
-  description dropped "ddd-agents 0.16" after background jobs to stay within 1,024 characters. The Troubleshooting row
-  "after the move to ddd-clouddrive 0.11" describes the move to the drive store and stays.
+- Stale knowledge removed: README.md said the agent part works only beside ddd-agents 0.16.x (stale since 0.8.1);
+  SKILL.md said long commands need 0.16 with a conflict outside 0.16.x. Both now name the range of this release.
+- Verified: the full suite (264 tests) passes against ddd-agents 0.19.0; ddd-agents 0.18.0 and 0.19.0 only add
+  optional trailing parameters to methods the sandbox does not override (`injectSignal`, step confirmations) and
+  new MCP attributes it does not use.
 - Skills new or updated, their `description` triggers: no new skill; triggers unchanged.
-- Findings: none. Version: 0.8.2 (a widened dependency range, no code and no runner change).
+- Findings: none. Version: 0.8.3 (a widened dependency range, no code and no runner change).
 - Trigger questions:
-  1. "Composer refuses to install ddd-agent-sandbox beside ddd-clouddrive 0.12" → `ddd-module-agent-sandbox-specialist`
-     (drive store on ddd-clouddrive 0.11-0.12); fixed in 0.8.2, which allows 0.11 and 0.12.
+  1. "Composer refuses ddd-agents 0.18 beside ddd-agent-sandbox" → `ddd-module-agent-sandbox-specialist`; fixed in
+     0.8.3, which allows 0.17 to 0.19.
 
 ## Open points
 

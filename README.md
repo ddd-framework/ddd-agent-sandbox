@@ -16,7 +16,7 @@ libraries, file tools — without network and without access to anything but its
   the port `SandboxWorkspaceStore` with the built-in manifest store (manifest and contents by sha256 in an object
   store), `SandboxSessionRulesService` (pool, timeouts, background jobs, network per workspace), the image and deploy
   renderers, and the administration with its audit table and endpoints.
-- **Agent part** (only beside `mgamadeus/ddd-agents` 0.16.x; Composer `conflict` outside that range): the MCP package `agent.sandbox.shell`
+- **Agent part** (only beside `mgamadeus/ddd-agents` 0.17.x to 0.19.x; Composer `conflict` outside that range): the MCP package `agent.sandbox.shell`
   (`shell`, `readWorkspaceFile`, `writeWorkspaceFile`, `editWorkspaceFile`, `searchWorkspaceFiles`, `viewWorkspaceImages`), the skill
   `Agent.Sandbox.Shell` and the document skills `Agent.Sandbox.Documents` → `.Pptx`, `.Pdf`, `.Excel`, the workspace of
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
@@ -164,7 +164,7 @@ tools are the same on both transports (foreground default 180 s), except for lon
 
 ## Long commands as background jobs
 
-Beside ddd-agents 0.16 with background jobs (`AgentBackgroundJobProviderInterface`), the `shell` tool lets a long command go
+Beside ddd-agents 0.16 or later with background jobs (`AgentBackgroundJobProviderInterface`), the `shell` tool lets a long command go
 on in the background instead of holding the turn (settings in `config/app/AI/Sandbox/shell.php`, `AI.Sandbox.shell`):
 
 | Where | What happens |
