@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4
+
+- **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.20 too (`conflict` `<0.17.0 || >=0.21.0`, was
+  `>=0.20.0`; require-dev `^0.20.0`; `suggest` names 0.17 to 0.20). No code change; the suite runs against
+  ddd-agents 0.20.0. No runner change (`MINIMUM_CONTRACT_VERSION` stays 0.8.0).
+
 ## 0.8.3
 
 - **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.18 and 0.19 too (`conflict` `<0.17.0 || >=0.20.0`,
