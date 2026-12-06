@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.5
+
+- **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.21 too (`conflict` `<0.17.0 || >=0.22.0`, was
+  `>=0.21.0`; require-dev `^0.21.0`; `suggest` names 0.17 to 0.21). No code change: the sandbox calls none of the
+  connection APIs 0.21 changed. No runner change (`MINIMUM_CONTRACT_VERSION` stays 0.8.0).
+
 ## 0.8.4
 
 - **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.20 too (`conflict` `<0.17.0 || >=0.21.0`, was
