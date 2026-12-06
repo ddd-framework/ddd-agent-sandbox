@@ -96,7 +96,7 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
- * The drive store (`AI.Sandbox.workspaces.store` = drive; beside mgamadeus/ddd-clouddrive 0.11 to 0.13 and
+ * The drive store (`AI.Sandbox.workspaces.store` = drive; beside mgamadeus/ddd-clouddrive 0.11 to 0.14 and
  * mgamadeus/ddd-agents): the workspace of an agent space IS the working copy of its own drive
  * ({@see DriveSpaceMountResolverService::findOrCreateOwnDriveSpace()}); further spaces (the library) are mounted
  * read-only below drivespaces/. The runner's drive protocol is runner/README.md › "Protocol (drive mode)".

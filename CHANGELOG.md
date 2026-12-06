@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Changed:** works beside ddd-clouddrive 0.14 (conflict range `<0.11.0 || >=0.15.0`; require-dev on ^0.14.0). The sandbox reads no clouddrive content token, so the switch of clouddrive's links to Core's purpose tokens changes nothing here.
+
 ## 0.8.6
 
 - **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.22 and `mgamadeus/ddd-clouddrive` 0.13 too
