@@ -3,7 +3,7 @@ name: ddd-module-agent-sandbox-specialist
 description: "Installs, configures, extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, /healthz, images base/-full), the sandbox service (broker, tenant-file reload, ingress listener, RUNNER_API_MODE, transports, SandboxRunnerHandle, compose test), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.11-0.14 (working copy, X-Drive-Token, mounts, drive get/pin, pull mark, migrate-to-drive, seed), file changes (AI.fileChanges), session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs (sandbox.exec), Agent.Sandbox skills. Use when adding the sandbox, deploying the sandbox service, the broker must reload tenants, an ingress listener, porting to SandboxRunnerHandle, check-runner fails, picking image tag or rollout order, restores answer 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a shell command runs in the background or as a job, network, or drive changes miss the sandbox."
 metadata:
   author: mgamadeus
-  version: "0.8.7"
+  version: "0.8.8"
   framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 

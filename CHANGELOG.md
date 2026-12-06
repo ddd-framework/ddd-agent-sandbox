@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.8
 
 - **Changed (Composer):** works beside ddd-agents 0.23 (conflict `<0.17.0 || >=0.24.0`). ddd-agents 0.23.0 breaks only hosts that map every web icon name (new name `folder`); the sandbox maps no icons, so nothing changes here. require-dev ddd-agents moves to `^0.23.0`.
 
