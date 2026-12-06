@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Changed (Composer):** works beside ddd-agents 0.23 (conflict `<0.17.0 || >=0.24.0`). ddd-agents 0.23.0 breaks only hosts that map every web icon name (new name `folder`); the sandbox maps no icons, so nothing changes here. require-dev ddd-agents moves to `^0.23.0`.
+
 ## 0.8.7
 
 - **Changed:** works beside ddd-clouddrive 0.14 (conflict range `<0.11.0 || >=0.15.0`; require-dev on ^0.14.0). The sandbox reads no clouddrive content token, so the switch of clouddrive's links to Core's purpose tokens changes nothing here.

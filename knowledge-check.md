@@ -1,15 +1,15 @@
-# Knowledge check 0.8.7
+# Knowledge check 0.8.8
 
-Version: 0.8.7
-Since: v0.8.6
+Version: 0.8.8
+Since: v0.8.7
 
 ## Changelog entries
 
-- **Changed: works beside ddd-clouddrive 0.14** (`conflict` `<0.11.0 || >=0.15.0`, was `>=0.14.0`; `suggest`
-  `^0.11.0 || ^0.12.0 || ^0.13.0 || ^0.14.0`; require-dev ddd-clouddrive `^0.14.0`, was `^0.12.0`). No code change;
-  the sandbox reads no clouddrive content token. — CHANGELOG.md; `composer.json`; README.md (Drive store: ^0.11,
-  ^0.12, ^0.13 or ^0.14, twice); SKILL.md (description: drive store on ddd-clouddrive 0.11-0.14; row Drive store:
-  ddd-clouddrive 0.11 to 0.14); docblock of `SandboxDriveWorkspaceStoreService` (ddd-clouddrive 0.11 to 0.14).
+- **Changed (Composer): works beside ddd-agents 0.23** (`conflict` `<0.17.0 || >=0.24.0`, was `>=0.23.0`; `suggest`
+  `^0.17.0` to `^0.23.0`; require-dev ddd-agents `^0.23.0`, was `^0.22.0`). No code change; the sandbox maps no web
+  icon names, so the new icon name `folder` of ddd-agents 0.23.0 changes nothing here. — CHANGELOG.md;
+  `composer.json`; README.md (Agent part: 0.17.x to 0.23.x); SKILL.md (row Drive store: ddd-agents 0.17 to 0.23;
+  Long commands 0.8: conflict outside 0.17.x to 0.23.x).
 
 ## New symbols
 
@@ -17,36 +17,29 @@ None.
 
 ## Knowledge pass (a session that did not build the change)
 
-- Checked by: a session that did not build the change, reading `git diff` against v0.8.6 (composer.json,
-  CHANGELOG.md, SKILL.md) and grepping the repository outside vendor/ (README.md, AGENTS.md, broker/ runner/ web/
-  READMEs, `.claude/skills/` with its references, the agent skill files under `config/app/AI/Skills/`, docblocks) for
-  the former range ("0.13", ">=0.14.0", "0.11 to", "0.11-").
+- Checked by: a session that did not build the change, reading `git diff` against v0.8.7 (composer.json,
+  CHANGELOG.md, SKILL.md) and grepping the repository outside vendor/ (README.md, AGENTS.md, broker/ runner/ web/,
+  `.claude/skills/` with its references, the agent skill files under `config/app/AI/Skills/`, docblocks) for the
+  former range ("0.22", ">=0.23", "0.17 to", "0.17.x").
 - CHANGELOG against composer.json: matches (conflict, suggest, require-dev).
-- Stale knowledge: three fixed — README.md named ddd-clouddrive "^0.11, ^0.12 or ^0.13" twice (feature list and
-  "Drive store"), the SKILL.md row Drive store and the class docblock of `SandboxDriveWorkspaceStoreService` named
-  "0.11 to 0.13"; all now include 0.14 (docs and a comment only). Left as is on purpose: the troubleshooting row "after
-  the move to ddd-clouddrive 0.11" (an upgrade step), the `@mgamadeus/ddd-web` `^0.13.0` ranges of `web/package.json`
-  (another package) and the CHANGELOG history.
-- Verified: ddd-clouddrive 0.14.0 changes only `DriveContentTokensService` and `CloudDriveContentControllerTrait`
-  (`git diff --stat v0.13.1 v0.14.0 -- src`): content URLs become purpose JWTs of Core's `JWTPayload`, minted from
-  `JWT_HASH_KEY`. The sandbox uses neither (no `DriveContentTokensService`, `contentToken`,
-  `CLOUDDRIVE_CONTENT_TOKEN_SECRET` or `JWTPayload` in src/, config/, tests/, broker/, runner/, web/src); its
-  `DriveContentGrantsService`, `DriveWorkingCopiesService`, `CloudDriveAgentDriveStoreService` and
-  `DriveSpaceMountResolverService` calls are untouched. ddd-clouddrive 0.14.0 requires `mgamadeus/ddd` `^3.59.0`; the
-  sandbox's floor `^3.42.0` admits it, so a host moving to 0.14 updates Core with it (clouddrive's own host steps). The
-  suite passes against the installed vendor (ddd-clouddrive 0.14.0, ddd 3.59.0).
-- Skills new or updated, their `description` triggers: no new skill; the description names ddd-clouddrive 0.11-0.14,
+- Stale knowledge: two fixed — README.md › Agent part named ddd-agents "0.17.x to 0.22.x" and the SKILL.md line "Long
+  commands 0.8" named the conflict "outside 0.17.x to 0.22.x"; both now say 0.23.x (docs only). Left as is on
+  purpose: the CHANGELOG history.
+- Verified: ddd-agents 0.23.0 adds `AttachedFile.isFolder` (folder references attached to a message) and the web icon
+  name `folder` in `AGENTS_ICON_NAMES` / `AgentsIconName` (breaking only for a host `Icon` replacement that maps every
+  name exhaustively). The sandbox's `web/` has no dependency on `@mgamadeus/ddd-agents` (package.json names only
+  `@mgamadeus/ddd-admin-ui` and `@mgamadeus/ddd-web`) and no `AgentsIconName`, `AGENTS_ICON_NAMES` or `Icon`
+  replacement in `web/src`; the PHP side reads no `AttachedFile` and calls no `readAttachedFiles`. The suite passes
+  against the installed vendor (ddd-agents 0.23.0).
+- Skills new or updated, their `description` triggers: no new skill; the description names no ddd-agents range,
   triggers unchanged.
-- Findings: none. Version: 0.8.7 (a widened dependency range, no code and no runner change;
+- Findings: none. Version: 0.8.8 (a widened dependency range, no code and no runner change;
   `MINIMUM_CONTRACT_VERSION` stays 0.8.0).
 - Trigger questions:
-  1. "Composer refuses ddd-clouddrive 0.14 beside ddd-agent-sandbox" → `ddd-module-agent-sandbox-specialist`; fixed in
-     0.8.7, which allows 0.11 to 0.14.
-  2. "Does the sandbox need `JWT_HASH_KEY` or `CLOUDDRIVE_CONTENT_TOKEN_SECRET` after the clouddrive 0.14 update?" →
-     `ddd-module-agent-sandbox-specialist` (row Drive store, CHANGELOG 0.8.7); the sandbox reads no content token, the
-     key is a host step of ddd-clouddrive 0.14.0 for its content URLs.
-  3. "Can the sandbox's drive store run on ddd-clouddrive 0.14?" → `ddd-module-agent-sandbox-specialist` (row Drive
-     store); yes from 0.8.7.
+  1. "Composer refuses ddd-agents 0.23 beside ddd-agent-sandbox" → `ddd-module-agent-sandbox-specialist`; fixed in
+     0.8.8, which allows 0.17 to 0.23.
+  2. "Does the sandbox admin screen break on the new `folder` icon of ddd-agents 0.23?" →
+     `ddd-module-agent-sandbox-specialist` (CHANGELOG 0.8.8); no, the sandbox maps no agents icon names.
 
 ## Open points
 
