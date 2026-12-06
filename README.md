@@ -16,13 +16,13 @@ libraries, file tools — without network and without access to anything but its
   the port `SandboxWorkspaceStore` with the built-in manifest store (manifest and contents by sha256 in an object
   store), `SandboxSessionRulesService` (pool, timeouts, background jobs, network per workspace), the image and deploy
   renderers, and the administration with its audit table and endpoints.
-- **Agent part** (only beside `mgamadeus/ddd-agents` 0.17.x to 0.21.x; Composer `conflict` outside that range): the MCP package `agent.sandbox.shell`
+- **Agent part** (only beside `mgamadeus/ddd-agents` 0.17.x to 0.22.x; Composer `conflict` outside that range): the MCP package `agent.sandbox.shell`
   (`shell`, `readWorkspaceFile`, `writeWorkspaceFile`, `editWorkspaceFile`, `searchWorkspaceFiles`, `viewWorkspaceImages`), the skill
   `Agent.Sandbox.Shell` and the document skills `Agent.Sandbox.Documents` → `.Pptx`, `.Pdf`, `.Excel`, the workspace of
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
   note, the eval participant and the workspace activity of the admin screen. Gated by the account right `useSandbox`
   (`SandboxAccountRights::USE_SANDBOX`).
-- **Drive store** (only beside ddd-agents and `mgamadeus/ddd-clouddrive` ^0.11 or ^0.12;
+- **Drive store** (only beside ddd-agents and `mgamadeus/ddd-clouddrive` ^0.11, ^0.12 or ^0.13;
   `AI.Sandbox.workspaces.store` = `drive`): the workspace of an agent space IS the working copy of its own drive (see
   "Drive store" below).
 - **Frontend** (`web/`, npm `@mgamadeus/ddd-agent-sandbox`): the RTK Query client of the admin routes and the admin
@@ -88,7 +88,7 @@ libraries, file tools — without network and without access to anything but its
 
 ## Drive store
 
-Beside ddd-agents and ddd-clouddrive ^0.11 or ^0.12 (the client of the drive service ddd-clouddrive-server; Composer
+Beside ddd-agents and ddd-clouddrive ^0.11, ^0.12 or ^0.13 (the client of the drive service ddd-clouddrive-server; Composer
 `conflict` outside that range), `AI.Sandbox.workspaces.store` = `drive` selects `SandboxDriveWorkspaceStoreService`, a
 `SandboxLiveWorkspaceStore`: the workspace service hands every step of a key it serves to it, every other key stays in
 the manifest store.

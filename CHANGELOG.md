@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.6
+
+- **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.22 and `mgamadeus/ddd-clouddrive` 0.13 too
+  (`conflict` `<0.17.0 || >=0.23.0` and `<0.11.0 || >=0.14.0`, were `>=0.22.0` and `>=0.13.0`; `suggest` names
+  ddd-agents 0.17 to 0.22 and ddd-clouddrive 0.11 to 0.13; require-dev ddd-agents `^0.22.0`, was `^0.21.0`;
+  require-dev ddd-clouddrive stays `^0.12.0` until ddd-clouddrive 0.13.0 is released). No code change: the sandbox
+  overrides neither `AgentDriveStoresService::resolveDrivePath()` (new optional call parameter) nor
+  `CloudDriveAgentDriveStoreService::addSpaceMountsOfCall()` (its mode rules now in `buildSpaceMountOfCall()`), calls
+  no `ToolDefinitions::forPackages()`, and its skill files carry no `<!-- ifToolOffered -->` markers (rendered
+  unchanged). A space a call names by `drivespaces/<name>/` without a mount (ddd-agents' named mounts) reaches the
+  drive tools only; the shell's `drivespaces/` still holds the mounts of `findMountsOfCall()`. No runner change
+  (`MINIMUM_CONTRACT_VERSION` stays 0.8.0).
+
 ## 0.8.5
 
 - **Changed (Composer):** works beside `mgamadeus/ddd-agents` 0.21 too (`conflict` `<0.17.0 || >=0.22.0`, was
