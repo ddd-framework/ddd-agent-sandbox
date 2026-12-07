@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.13
+
+- **Changed (Composer):** works beside ddd-agents 0.27 (conflict `<0.17.0 || >=0.28.0`). ddd-agents 0.27.0 adds mail attachments as the file source `mail`, a `contentKind` on `MCPToolReturnsUntrustedContent` (default unchanged, the shell tools keep web-text screening) and typed provider-failure counting for connections; the sandbox uses none of the changed contracts, so nothing changes here. require-dev ddd-agents moves to `^0.27.0`.
+
 ## 0.8.12
 
 - **Changed (Composer):** works beside ddd-agents 0.26 (conflict `<0.17.0 || >=0.27.0`). ddd-agents 0.26.0 adds connection widgets for mail, calendar and contacts, calendar change tools and step previews; the sandbox uses none of them, so nothing changes here. require-dev ddd-agents moves to `^0.26.0`.
