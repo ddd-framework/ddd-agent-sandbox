@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.16
 
+- **Changed (Composer):** works beside ddd-agents 0.30 (conflict `<0.17.0 || >=0.31.0`); require-dev ddd-agents `^0.30.0`.
 - **Fixed: a file of a connected drive gets the route into the own drive.** The file tools (`readWorkspaceFile`,
   `viewWorkspaceImages`, `writeWorkspaceFile`, …) refuse an `external/<id>` path with the copyFiles call that brings
   it into the own drive (`copyFiles {"paths": ["external/<id>"], "to": "inbox/<task>"}`, then
