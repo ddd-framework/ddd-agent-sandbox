@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Changed (Composer):** works beside ddd-agents 0.24 (conflict `<0.17.0 || >=0.25.0`). ddd-agents 0.24.0 adds the drive root kind `MY_DRIVE` and refuses whole-drive shares in the service; the sandbox uses neither, so nothing changes here. require-dev ddd-agents moves to `^0.24.0`.
+
 ## 0.8.9
 
 - **Changed (Composer):** works beside ddd-clouddrive 0.15 (conflict `<0.11.0 || >=0.16.0`); require-dev ddd-clouddrive `^0.15.0`. The sandbox drive store uses the working copy, `findNodeByPath()` and the change feed, none of which changed with 0.15.0 (its system-folder defaults apply to listings and searches only); tested against ddd-clouddrive 0.15.0 and ddd-agents 0.23.2.
