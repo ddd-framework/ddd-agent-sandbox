@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.14
+
+- **Changed (Composer):** works beside ddd-agents 0.28 (conflict `<0.17.0 || >=0.29.0`). ddd-agents 0.28.0 bundles several gated steps of one turn on one owner card (step-confirmation `bundleSteps` / `bundleHash`); the sandbox stores no owner steps and overrides no consent route, so nothing changes here. require-dev ddd-agents moves to `^0.28.0`.
+
 ## 0.8.13
 
 - **Changed (Composer):** works beside ddd-agents 0.27 (conflict `<0.17.0 || >=0.28.0`). ddd-agents 0.27.0 adds mail attachments as the file source `mail`, a `contentKind` on `MCPToolReturnsUntrustedContent` (default unchanged, the shell tools keep web-text screening) and typed provider-failure counting for connections; the sandbox uses none of the changed contracts, so nothing changes here. require-dev ddd-agents moves to `^0.27.0`.
