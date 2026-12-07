@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.11
+
+- **Changed (Composer):** works beside ddd-agents 0.25 (conflict `<0.17.0 || >=0.26.0`). ddd-agents 0.25.0 adds the connection status `GRANT_REVOKED`, a main connection per agent space, capability levels as data and drive root places; the sandbox uses no connection statuses or drive roots, so nothing changes here. require-dev ddd-agents moves to `^0.25.0`.
+
 ## 0.8.10
 
 - **Changed (Composer):** works beside ddd-agents 0.24 (conflict `<0.17.0 || >=0.25.0`). ddd-agents 0.24.0 adds the drive root kind `MY_DRIVE` and refuses whole-drive shares in the service; the sandbox uses neither, so nothing changes here. require-dev ddd-agents moves to `^0.24.0`.
