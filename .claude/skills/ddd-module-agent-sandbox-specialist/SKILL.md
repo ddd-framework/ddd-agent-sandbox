@@ -3,7 +3,7 @@ name: ddd-module-agent-sandbox-specialist
 description: "Installs, configures, extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, /healthz, images base/-full), the sandbox service (broker, tenant-file reload, ingress listener, RUNNER_API_MODE, transports, SandboxRunnerHandle, compose test), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive 0.11-0.15 (working copy, X-Drive-Token, mounts, drive get/pin, pull mark, migrate-to-drive, seed), file changes (AI.fileChanges), session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs (sandbox.exec), Agent.Sandbox skills. Use when adding the sandbox, deploying the sandbox service, the broker must reload tenants, an ingress listener, porting to SandboxRunnerHandle, check-runner fails, picking image tag or rollout order, restores answer 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a shell command runs in the background or as a job, network, or drive changes miss the sandbox."
 metadata:
   author: mgamadeus
-  version: "0.8.9"
+  version: "0.8.10"
   framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 
@@ -61,7 +61,7 @@ metadata:
   `-Proto` count: add the port to the container and the Service, point the Ingress at it and admit only the ingress
   controller by a NetworkPolicy (`broker/README.md` "Ingress listener"). Both images are rebuilt: runner first, then
   broker.
-- Long commands 0.8: need ddd-agents 0.16 or later (Composer conflict outside 0.17.x to 0.23.x). Host duties: the transports, workers and
+- Long commands 0.8: need ddd-agents 0.16 or later (Composer conflict outside 0.17.x to 0.24.x). Host duties: the transports, workers and
   reaper cron of ddd-agents' background jobs (`ai_background_jobs` ends a sandbox job with a save: allow about 90 s per
   message); for hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds`
   and the runner's `limits.maxExecSeconds` together; a host override of the skill file `Agent.Sandbox.Shell` copies
