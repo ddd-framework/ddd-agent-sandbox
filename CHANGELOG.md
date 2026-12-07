@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.12
+
+- **Changed (Composer):** works beside ddd-agents 0.26 (conflict `<0.17.0 || >=0.27.0`). ddd-agents 0.26.0 adds connection widgets for mail, calendar and contacts, calendar change tools and step previews; the sandbox uses none of them, so nothing changes here. require-dev ddd-agents moves to `^0.26.0`.
+
 ## 0.8.11
 
 - **Changed (Composer):** works beside ddd-agents 0.25 (conflict `<0.17.0 || >=0.26.0`). ddd-agents 0.25.0 adds the connection status `GRANT_REVOKED`, a main connection per agent space, capability levels as data and drive root places; the sandbox uses no connection statuses or drive roots, so nothing changes here. require-dev ddd-agents moves to `^0.25.0`.
