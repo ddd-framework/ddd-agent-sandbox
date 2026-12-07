@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.17
+
+- **Changed (Composer):** works beside ddd-agents 0.31 (conflict `<0.17.0 || >=0.32.0`); require-dev ddd-agents `^0.31.0`. ddd-agents 0.31.0 adds chat channel names to `listConnections`, chat-styled context parts and side-pane host tabs; the sandbox uses none of them, so nothing changes here.
+
 ## 0.8.16
 
 - **Changed (Composer):** works beside ddd-agents 0.30 (conflict `<0.17.0 || >=0.31.0`); require-dev ddd-agents `^0.30.0`.
