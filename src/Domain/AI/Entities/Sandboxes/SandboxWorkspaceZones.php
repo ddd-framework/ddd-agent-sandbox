@@ -66,6 +66,12 @@ class SandboxWorkspaceZones
         "#No such file or directory: '([^'\n]+)'#",
     ];
 
+    /**
+     * @var string A file of a connected drive as the drive tools name it (`external/<id>`): the sandbox does not reach
+     *     a connected drive, the file is copied into the own drive first ({@see buildConnectedDriveRouteText()})
+     */
+    public const string CONNECTED_DRIVE_REFERENCE_PATTERN = '#^(?:/workspace/)?(external/[0-9]+)(?:/|$)#';
+
     /** @var string The time zone of the dates the agent reads (AI.Sandbox.runner.timezone overrides it) */
     public const string DISPLAY_TIMEZONE = 'UTC';
 
@@ -136,24 +142,32 @@ class SandboxWorkspaceZones
     public static function buildCwdRelativePathHintLines(array $execAnswer): array
     {
         $cwd = rtrim((string)($execAnswer['cwd'] ?? ''), '/');
-        if ((int)($execAnswer['exitCode'] ?? 0) === 0 || !str_starts_with($cwd, static::WORKSPACE_ROOT . '/')) {
+        if ((int)($execAnswer['exitCode'] ?? 0) === 0) {
             return [];
         }
         $stderr = is_array($execAnswer['stderr'] ?? null) ? $execAnswer['stderr'] : [];
         $stderrText = (string)($stderr['head'] ?? '') . "\n" . (string)($stderr['tail'] ?? '');
         $missingPaths = [];
+        $connectedDriveReferences = [];
         foreach (static::NOT_FOUND_PATH_PATTERNS as $notFoundPathPattern) {
             preg_match_all($notFoundPathPattern, $stderrText, $matches);
             foreach ($matches[1] as $missingPath) {
                 $missingPath = preg_replace('#^(\./)+#', '', trim($missingPath));
+                $connectedDriveReference = static::findConnectedDriveReference($missingPath);
+                if ($connectedDriveReference !== null) {
+                    $connectedDriveReferences[$connectedDriveReference] = true;
+                    continue;
+                }
                 if ($missingPath === '' || preg_match('#^(/|~|\$|\.\./|\.\.$)#', $missingPath) === 1) {
                     continue;
                 }
                 $missingPaths[$missingPath] = true;
             }
         }
-        if ($missingPaths === []) {
-            return [];
+        // a file of a connected drive is never in the workspace, whatever the cwd: the route into the own drive
+        $routeLines = $connectedDriveReferences !== [] ? [static::buildConnectedDriveRouteText(array_keys($connectedDriveReferences))] : [];
+        if ($missingPaths === [] || !str_starts_with($cwd, static::WORKSPACE_ROOT . '/')) {
+            return $routeLines;
         }
         $hintLines = [sprintf(
             'paths: relative paths start in your cwd %s/; workspace paths (drive status, changed:, drivespaces/) are relative to %s. Did you mean:',
@@ -163,7 +177,34 @@ class SandboxWorkspaceZones
         foreach (array_slice(array_keys($missingPaths), 0, static::MAX_CWD_HINT_PATHS) as $missingPath) {
             $hintLines[] = '  ' . static::WORKSPACE_ROOT . '/' . $missingPath;
         }
-        return $hintLines;
+        return array_merge($hintLines, $routeLines);
+    }
+
+    /**
+     * The reference of a connected drive's file a path names (`external/178`, also `/workspace/external/178` and
+     * `external/178/…`); null for every other path.
+     */
+    public static function findConnectedDriveReference(string $path): ?string
+    {
+        $path = (string)preg_replace('#^(\./)+#', '', trim($path));
+        return preg_match(static::CONNECTED_DRIVE_REFERENCE_PATTERN, $path, $matches) === 1 ? $matches[1] : null;
+    }
+
+    /**
+     * What to do with files of a connected drive in the sandbox: they are not in /workspace; copy them into the own
+     * drive with copyFiles, then use the copies' paths (below /workspace/inbox/<task>/ at the next call).
+     *
+     * @param string[] $connectedDriveReferences `external/<id>` references
+     */
+    public static function buildConnectedDriveRouteText(array $connectedDriveReferences): string
+    {
+        return sprintf(
+            '%s %s a connected drive, which the sandbox does not reach. Copy %s into the own drive first: copyFiles {"paths": %s, "to": "inbox/<task>"}; at the next sandbox call the copies are below /workspace/inbox/<task>/, use those paths (a deck, a script, viewWorkspaceImages).',
+            implode(', ', $connectedDriveReferences),
+            count($connectedDriveReferences) === 1 ? 'is a file of' : 'are files of',
+            count($connectedDriveReferences) === 1 ? 'it' : 'them',
+            (string)json_encode(array_values($connectedDriveReferences), JSON_UNESCAPED_SLASHES)
+        );
     }
 
     /**

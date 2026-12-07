@@ -94,6 +94,12 @@ metadata:
 - The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`: a failed command whose
   stderr names missing relative paths gets their `/workspace` form as a hint
   (`SandboxWorkspaceZones::buildCwdRelativePathHintLines()`), e.g. `cat drivespaces/library/a.md` from the cwd.
+- Connected drives (`external/<id>`, ddd-clouddrive's external mounts) are never mirrored. The file tools refuse such
+  a path and a failed command that misses one gets the route into the own drive (`copyFiles {"paths":
+  ["external/<id>"], "to": "inbox/<task>"}`, the copy then below `/workspace/inbox/<task>/`;
+  `SandboxWorkspaceZones::buildConnectedDriveRouteText()`, `SandboxWorkspaceZones::findConnectedDriveReference()`,
+  `SandboxWorkspaceZones::CONNECTED_DRIVE_REFERENCE_PATTERN`); the state note names the call's connected drives with
+  it (`SandboxDriveWorkspaceStoreService::buildExternalDrivesStateLine()`). No import on demand.
 - A host overrides behaviour by a same-path subclass under `App\` (rules, keys, activity names) or registers its own
   store / activity by the tags.
 
@@ -141,6 +147,7 @@ metadata:
 | a file the server stored is not in the session | the writer must call `DriveWorkingCopiesService::requestPull()`; the next call pulls |
 | tools not offered | the account lacks `useSandbox` (`AI.accountRights`) |
 | `drive pin drivespaces/<mount>/…` refused as not mounted | runner and package before 0.4.0: update both (the image tag is the package version) |
+| `No such file or directory` for `external/<id>` | a connected drive's file is never in the workspace: `copyFiles` it into the own drive, then use `/workspace/inbox/<task>/…` |
 | `No such file or directory` for `drivespaces/…` in a shell call | the cwd is `work/<conversation>/`: `cd /workspace` or the `/workspace/…` path the hint names |
 | a relative command fails once (`exit 1`), the same command passes on the next call | it ended its shell: the runner then answers the dead shell's start directory. `SandboxWorkspacesService::takeOverCwdOfAnswer()` answers and keeps the cwd the command ran in (`work/<conversation>/`) |
 | the runner image of a release is missing on the registry | 0.4.0 built none (expired snapshot release files); 0.4.1 is the same code with an image |

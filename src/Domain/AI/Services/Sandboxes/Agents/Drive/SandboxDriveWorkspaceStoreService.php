@@ -2403,12 +2403,17 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         }
         $callProvenance = $sandboxCallContext?->callProvenance;
         if ($callProvenance instanceof AgentToolCallProvenance) {
+            $externalDriveTitles = [];
             foreach ($this->getCloudDriveAgentDriveStoreService()->findMountsOfCall($callProvenance)->getElements() as $agentDriveMount) {
                 // external drives are reached through the drive tools only: the workspace mirrors none of them
                 if (static::isExternalDriveMount($agentDriveMount)) {
+                    $externalDriveTitles[] = $agentDriveMount->title !== '' ? $agentDriveMount->title : $agentDriveMount->mountName;
                     continue;
                 }
                 $lines[] = $agentDriveMount->buildStateLine();
+            }
+            if ($externalDriveTitles !== []) {
+                $lines[] = static::buildExternalDrivesStateLine($externalDriveTitles);
             }
         } elseif ($sandboxDriveSessionState !== null) {
             foreach ($sandboxDriveSessionState->mountStates->getElements() as $sandboxDriveMountState) {
@@ -2434,6 +2439,21 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             }
         }
         return $lines;
+    }
+
+    /**
+     * The state-note line of the connected drives of the call: not in /workspace; a file of one is copied into the own
+     * drive with copyFiles first, then used by the copy's path.
+     *
+     * @param string[] $externalDriveTitles
+     */
+    public static function buildExternalDrivesStateLine(array $externalDriveTitles): string
+    {
+        return sprintf(
+            'connected drives (%s): not in /workspace. A file of one (`external/<id>`) is copied into the own drive first: copyFiles {"paths": ["external/<id>"], "to": "inbox/<task>"}; the copy is below /workspace/inbox/<task>/ at the next call.',
+            implode(', ', array_map(static fn (string $externalDriveTitle): string => '"' . $externalDriveTitle . '"', array_slice($externalDriveTitles, 0, 5)))
+                . (count($externalDriveTitles) > 5 ? sprintf(' and %d more', count($externalDriveTitles) - 5) : '')
+        );
     }
 
     /** An external drive's mount (ddd-clouddrive with AgentConnections); never mirrored into the workspace */

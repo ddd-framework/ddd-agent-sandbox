@@ -55,4 +55,23 @@ class SandboxShellMCPPackageTest extends TestCase
         $this->expectException(BadRequestException::class);
         SandboxShellMCPPackage::requireViewableImageFormat('%!PS-Adobe-3.0');
     }
+
+    public function testAFileOfAConnectedDriveIsRefusedWithTheRouteIntoTheOwnDrive(): void
+    {
+        $normalizePath = new ReflectionMethod(SandboxShellMCPPackage::class, 'normalizePath');
+        $sandboxShellMCPPackage = (new \ReflectionClass(SandboxShellMCPPackage::class))->newInstanceWithoutConstructor();
+        foreach (['external/178', '/workspace/external/178', './external/178/IMG_0001.jpg'] as $connectedDrivePath) {
+            try {
+                $normalizePath->invoke($sandboxShellMCPPackage, $connectedDrivePath, 'viewWorkspaceImages');
+                self::fail($connectedDrivePath . ' is no workspace path');
+            } catch (BadRequestException $badRequestException) {
+                self::assertSame(
+                    'Nothing done: external/178 is a file of a connected drive, which the sandbox does not reach. Copy it into the own drive first: copyFiles {"paths": ["external/178"], "to": "inbox/<task>"}; at the next sandbox call the copies are below /workspace/inbox/<task>/, use those paths (a deck, a script, viewWorkspaceImages).',
+                    $badRequestException->getMessage()
+                );
+            }
+        }
+        self::assertSame('externals/notes.md', $normalizePath->invoke($sandboxShellMCPPackage, 'externals/notes.md', 'readWorkspaceFile'), 'other paths stay as they were');
+        self::assertSame('external/notes.md', $normalizePath->invoke($sandboxShellMCPPackage, 'external/notes.md', 'readWorkspaceFile'));
+    }
 }

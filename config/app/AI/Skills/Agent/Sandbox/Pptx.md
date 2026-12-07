@@ -26,3 +26,6 @@ prs.save("out/decks/orders-2026.pptx")
 - A table of up to 4 rows gets no slide of its own: put it beside its chart or make its figures key figures.
 - The source line and the page number at fixed places on every content slide; no extra footers or boxes.
 - Fonts missing on other computers: always hand over the PDF twin as well (same folder, same name).
+- Photos of a connected drive (`external/<id>`, a Google Drive) are not in /workspace: choose them with `viewImages`,
+  copy the chosen ones into the own drive with `copyFiles {"paths": ["external/<id>", …], "to": "inbox/<task>"}`, then
+  place them from `/workspace/inbox/<task>/` (a HEIC photo: convert it to JPEG in the script first).

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a file of a connected drive gets the route into the own drive.** The file tools (`readWorkspaceFile`,
+  `viewWorkspaceImages`, `writeWorkspaceFile`, …) refuse an `external/<id>` path with the copyFiles call that brings
+  it into the own drive (`copyFiles {"paths": ["external/<id>"], "to": "inbox/<task>"}`, then
+  `/workspace/inbox/<task>/…`); a failed command that did not find such a path gets the same line, whatever its cwd
+  (`SandboxWorkspaceZones::findConnectedDriveReference()`, `buildConnectedDriveRouteText()`,
+  `CONNECTED_DRIVE_REFERENCE_PATTERN`); the state note names the connected drives of the call with the route
+  (`SandboxDriveWorkspaceStoreService::buildExternalDrivesStateLine()`). The skills Agent.Sandbox.Shell and
+  Agent.Sandbox.Pptx say the same. On-demand import (the sandbox fetching the file itself) is not built.
+
 ## 0.8.15
 
 - **Changed (Composer):** works beside ddd-agents 0.29 (conflict `<0.17.0 || >=0.30.0`). ddd-agents 0.29.0 adds chat-window parts to `@mgamadeus/ddd-agents/chat` and the route `AgentConversationModelChangeTrait`; the sandbox uses neither, so nothing changes here. require-dev ddd-agents moves to `^0.29.0`.

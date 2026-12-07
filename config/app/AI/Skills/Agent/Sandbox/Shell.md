@@ -33,6 +33,8 @@ Rules
   relative to /workspace; in the shell write `/workspace/<path>`.
 - Templates and kits of the installation are read-only below `$SANDBOX_PRELOAD` (`/workspace/.preload`): read their
   README first, copy what you change.
+- Files of a connected drive (`external/<id>`, a Google Drive) are not in /workspace: copy them into the own drive
+  first with `copyFiles {"paths": ["external/<id>"], "to": "inbox/<task>"}`, then use `/workspace/inbox/<task>/…`.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still

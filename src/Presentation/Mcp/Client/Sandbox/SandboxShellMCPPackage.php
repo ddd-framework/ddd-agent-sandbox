@@ -35,6 +35,7 @@ use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxSessionRulesService;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFreedScratch;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxFileWrite;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\SandboxToolResponseDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\EditWorkspaceFileRequestDto;
@@ -1757,7 +1758,8 @@ class SandboxShellMCPPackage extends MCPPackage
     }
 
     /**
-     * A workspace path as the tools take it: relative to /workspace (a leading /workspace/ is dropped), without `..`.
+     * A workspace path as the tools take it: relative to /workspace (a leading /workspace/ is dropped), without `..`;
+     * a file of a connected drive (`external/<id>`) is refused with the copyFiles route into the own drive.
      *
      * @param string|null $path
      * @param string $toolName
@@ -1779,6 +1781,10 @@ class SandboxShellMCPPackage extends MCPPackage
         }
         if (str_starts_with((string)$path, '/') && !str_starts_with(trim((string)$path), '/workspace/')) {
             throw new BadRequestException(sprintf('Nothing done: %s works inside /workspace only; pass a path relative to it.', $toolName));
+        }
+        $connectedDriveReference = SandboxWorkspaceZones::findConnectedDriveReference($relativePath);
+        if ($connectedDriveReference !== null) {
+            throw new BadRequestException('Nothing done: ' . SandboxWorkspaceZones::buildConnectedDriveRouteText([$connectedDriveReference]));
         }
         if (str_contains($relativePath, "\0") || str_contains($relativePath, '\\') || in_array('..', explode('/', $relativePath), true)) {
             throw new BadRequestException('Nothing done: the path may not contain "..", a backslash or a NUL byte.');
