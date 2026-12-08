@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.25
+
+- **Changed (Composer):** works beside ddd-agents 0.38 (conflict `<0.17.0 || >=0.39.0`); require-dev ddd-agents `^0.38.0`. ddd-agents 0.38.0 lets a read-only connected-drive place refuse a person's writes too and keeps a store's own consent decision for its mount; the sandbox writes no connected drive, so nothing changes for it.
+
 ## 0.8.24
 
 - **Changed (Composer):** works beside ddd-clouddrive 0.16 (conflict `<0.11.0 || >=0.17.0`); require-dev ddd-clouddrive `^0.16.0`. 0.8.23 refused ddd-clouddrive 0.16.0, so hosts could not move both. ddd-clouddrive 0.16.0 adds writable connected-drive mounts by place level, the folder card facts and the copy into a connected drive; the drive store of the sandbox skips connected-drive mounts and uses none of it.
