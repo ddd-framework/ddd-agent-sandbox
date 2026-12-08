@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.24
+
+- **Changed (Composer):** works beside ddd-clouddrive 0.16 (conflict `<0.11.0 || >=0.17.0`); require-dev ddd-clouddrive `^0.16.0`. 0.8.23 refused ddd-clouddrive 0.16.0, so hosts could not move both. ddd-clouddrive 0.16.0 adds writable connected-drive mounts by place level, the folder card facts and the copy into a connected drive; the drive store of the sandbox skips connected-drive mounts and uses none of it.
+
 ## 0.8.23
 
 - **Changed (Composer):** works beside ddd-agents 0.37 (conflict `<0.17.0 || >=0.38.0`); require-dev ddd-agents `^0.37.0`. ddd-agents 0.37.0 adds the file viewer, the picture block of attached files and three icon names; the sandbox web part imports nothing from ddd-agents, so nothing changes for it.
