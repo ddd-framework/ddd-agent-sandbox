@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.19
+
+- **Changed (Composer):** works beside ddd-agents 0.33 (conflict `<0.17.0 || >=0.34.0`); require-dev ddd-agents `^0.33.0`. ddd-agents 0.33.0 adds the Slack colleague mode (channel modes, read-along taint, channel conversations owned by a space, Slack files, `switchConversationModel`); the sandbox uses none of it.
+
 ## 0.8.18
 
 - **Changed (Composer):** works beside ddd-agents 0.32 (conflict `<0.17.0 || >=0.33.0`); require-dev ddd-agents `^0.32.0`. ddd-agents 0.32.0 adds the Slack channel and people screens, the inbound installation check and the direct-message space default; the sandbox uses none of them.
