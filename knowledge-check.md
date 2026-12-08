@@ -1,14 +1,14 @@
-# Knowledge check 0.8.22
+# Knowledge check 0.8.23
 
-Version: 0.8.22
-Since: v0.8.21
+Version: 0.8.23
+Since: v0.8.22
 
 ## Changelog entries
 
-- **Changed (Composer): works beside ddd-agents 0.36** — the README (agent part range 0.17.x to 0.36.x) and the module
-  skill (`ddd-module-agent-sandbox-specialist`: drive store row 0.17 to 0.36, long commands conflict outside 0.17.x to
-  0.36.x) name the new range; `composer.json` conflict `<0.17.0 || >=0.37.0`, suggest gains `^0.36.0`, require-dev
-  `^0.36.0`. No code change, so no other skill or reference changes.
+- **Changed (Composer): works beside ddd-agents 0.37** — the README (agent part range 0.17.x to 0.37.x) and the module
+  skill (`ddd-module-agent-sandbox-specialist`: drive store row 0.17 to 0.37, long commands conflict outside 0.17.x to
+  0.37.x) name the new range; `composer.json` conflict `<0.17.0 || >=0.38.0`, suggest gains `^0.37.0`, require-dev
+  `^0.37.0`. No code change, so no other skill or reference changes.
 
 ## New symbols
 
@@ -16,51 +16,41 @@ Since: v0.8.21
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Done by a session that did not build the change, against the working tree over `v0.8.21` (7 files), as an adversarial
-review. Nothing blocks.
+Done by a session that did not build the change, against the working tree over `v0.8.22` (7 files). Nothing blocks.
 
-- ddd-agents 0.36.0 (CHANGELOG read in `vendor/mgamadeus/ddd-agents`):
-  - FILES level per place of a connected drive (`AgentConnectionDriveRoot::findEffectiveFilesLevelUnder()`, enforced in
-    `AgentConnectionOperationsService::runOutwardStep()`; the host note says a drive store writing through a mount of a
-    connected drive honours it only through that step). The sandbox never writes a connected drive: its mounts are
-    skipped (`SandboxDriveWorkspaceStoreService::isExternalDriveMount()`), its files reach the workspace only as copies
-    made by `copyFiles` into the own drive, and the shell writes no mounted space (`MODE_READ_WRITE` /
-    `MODE_WRITE_WITH_CONSENT` lines say "only through the drive tools"). A grep of `src/`, `tests/`, `web/src` and the
-    skills finds no `AgentConnectionDriveRoot`, `filesLevel` or `runOutwardStep`. Nothing to adapt.
-  - Phone layout (`AgentsEnvironment.phoneLayout`, `AgentSheet`, `AgentSidePaneSheet`, canvas on a phone) and compact
-    bound controls (`AgentsControlSize`): web-only. The sandbox web part (`@mgamadeus/ddd-agent-sandbox`) peers on
-    `@mgamadeus/ddd-admin-ui` and `@mgamadeus/ddd-web` only and imports nothing from `@mgamadeus/ddd-agents`; no chat,
-    sheet, canvas or bound control of it. Nothing to adapt.
-  - 0.35.1 (`ResizableSplitHandle.testId`, `storageKey` of `useResizableSplit`): web-only, unused here.
-- ddd-agents 0.36.1 (committed in the ddd-agents repository, not yet tagged; read from its CHANGELOG and diff over
-  0.36.0): step confirmations — `AgentStepConfirmationsService` becomes a turn-start listener (`beforeTurnStarts()`)
-  that tells expired steps in one signal (`StepConfirmationConversationSignalSource::STEP_CONFIRMATIONS_ENDED`),
-  `OwnerConsentVerdict::CALL_AGAIN_WHILE_WAITING_TEXT`, and no second widget for a repeat in the same owner turn. A grep
-  of the sandbox for `OwnerConsent`, `StepConfirmation`, `beforeTurnStarts`, `ConversationSignalSource`,
-  `MCPToolRequiresOwnerConfirmation` and `withBundleKey` finds nothing: the shell tools ask no consent and store no step.
-  The sandbox's only signal-source use (`AIConversationMessage::SIGNAL_SOURCE_BACKGROUND_JOB_ENDED`, an integration
-  test) is unchanged. `vendor/bin/phpunit` also passes with the 0.36.1 sources copied into vendor (then restored). The
-  conflict `<0.17.0 || >=0.37.0` admits 0.36.1. Nothing to adapt.
-- Stale ranges: `git grep` for `0.35.x`, `0.17 to 0.35`, `0.17.x to 0.35`, `>=0.36` and `0.8.21` outside the
-  CHANGELOG and this file finds nothing; `^0.35.0` remains only in the suggest list (a supported line).
+- ddd-agents 0.37.0 (CHANGELOG read in `vendor/mgamadeus/ddd-agents`; PHP diff of the ddd-agents repository
+  `v0.36.1..v0.37.0` over `src/` and `config/`: one docblock in `AttachedFilesConversationWidget::$files`):
+  - File viewer (`FileViewer`, `openFileViewerOverPage`), one viewer for `ImageGallery` / `DriveFiles`, the picture
+    block of attached files (`AttachedFilesStrip`, `AttachedFilesGallery`, `AttachedFileTile`,
+    `AttachedFilesComposerTiles`, `data-agents-design-language`), `downloadFile` / `showFileInFiles` hooks,
+    `ConversationMessageUser.messageId`, drive file canvas restore: web-only. The sandbox web part
+    (`@mgamadeus/ddd-agent-sandbox`) peers on `@mgamadeus/ddd-admin-ui`, `@mgamadeus/ddd-web`, `lucide-react` and React
+    only and imports nothing from `@mgamadeus/ddd-agents`; a grep of `web/src` finds none of these names. Nothing to
+    adapt.
+  - New icon names `chevronLeft`, `zoomIn`, `zoomOut` (breaking for an exhaustive host `Icon` map): the sandbox has no
+    `AgentsIconName` map (its icons come from `lucide-react`). Nothing to adapt; the host duty is ddd-agents'.
+  - New roles `--agents-viewer-veil`, `--agents-accent-on-dark`, `--agents-file-viewer-layer`: the sandbox web part uses
+    no `--agents-*` role. Nothing to adapt.
+  - `AttachedFile` `size` / `modifiedAt`: web block fields, kept as written by the server; the sandbox writes and reads
+    no `AttachedFiles` widget (grep of `src/` and `tests/` for `AttachedFiles` finds nothing). Nothing to adapt.
+- Stale ranges: `git grep` for `0.36.x`, `0.17 to 0.36`, `0.17.x to 0.36`, `>=0.37` and `0.8.22` outside the
+  CHANGELOG, the lock and this file finds nothing; `^0.36.0` remains only in the suggest list (a supported line).
 - Version fields: `composer.json`, `SandboxRunnerContract::CONTRACT_VERSION`, `web/package.json`,
-  `web/i18n-keys.json` and the skill's `metadata.version` all read 0.8.22; `MINIMUM_CONTRACT_VERSION` stays 0.8.0
-  (same minor, no runner change). README and skill ranges read 0.17.x to 0.36.x, matching the conflict.
+  `web/i18n-keys.json` and the skill's `metadata.version` all read 0.8.23; `MINIMUM_CONTRACT_VERSION` stays 0.8.0
+  (same minor, no runner change). README and skill ranges read 0.17.x to 0.37.x, matching the conflict.
 - Public surface: no host, persona or application name, no local path.
 
 ## Trigger questions
 
-- "Does the sandbox work beside ddd-agents 0.36?" → `ddd-module-agent-sandbox-specialist` (drive store row and long
-  commands note name the range 0.17 to 0.36).
+- "Does the sandbox work beside ddd-agents 0.37?" → `ddd-module-agent-sandbox-specialist` (drive store row and long
+  commands note name the range 0.17 to 0.37).
 
 ## Runs
 
-- `composer update mgamadeus/ddd-agents -W`: ddd-agents 0.35.0 → 0.36.0, no other package moved (0.36.1 not yet on
-  Packagist).
-- `vendor/bin/phpunit`: 267 tests OK, 1253 assertions (against the installed ddd-agents 0.36.0; the same against the
-  0.36.1 sources).
+- `composer update mgamadeus/ddd-agents -W`: ddd-agents 0.36.0 → 0.37.0, no other package moved.
+- `vendor/bin/phpunit`: 267 tests OK, 1253 assertions (against the installed ddd-agents 0.37.0).
 - web: `npm run typecheck` OK; `npm test` 12 tests, 12 pass; `npm run i18n:check` OK (138 keys).
-- `ddd-knowledge-check release --since v0.8.21`: OK; coverage 0 new symbols; consistency 183 symbols, 0 findings.
+- `ddd-knowledge-check release --since v0.8.22`: OK; coverage 0 new symbols; consistency 183 symbols, 0 findings.
 
 ## Open points
 

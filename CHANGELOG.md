@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.23
+
+- **Changed (Composer):** works beside ddd-agents 0.37 (conflict `<0.17.0 || >=0.38.0`); require-dev ddd-agents `^0.37.0`. ddd-agents 0.37.0 adds the file viewer, the picture block of attached files and three icon names; the sandbox web part imports nothing from ddd-agents, so nothing changes for it.
+
 ## 0.8.22
 
 - **Changed (Composer):** works beside ddd-agents 0.36 (conflict `<0.17.0 || >=0.37.0`); require-dev ddd-agents `^0.36.0`. ddd-agents 0.36.0 adds the chat on a phone, compact bound controls and a FILES level per connected-drive place; the sandbox uses none of it.
