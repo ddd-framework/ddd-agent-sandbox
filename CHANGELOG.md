@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.20
+
+- **Changed (Composer):** works beside ddd-agents 0.34 (conflict `<0.17.0 || >=0.35.0`); require-dev ddd-agents `^0.34.0`. ddd-agents 0.34.0 adds approvals of Slack step confirmations in Slack (cards with buttons, a strict text yes/no of the step's owner); the sandbox uses none of it.
+
 ## 0.8.19
 
 - **Changed (Composer):** works beside ddd-agents 0.33 (conflict `<0.17.0 || >=0.34.0`); require-dev ddd-agents `^0.33.0`. ddd-agents 0.33.0 adds the Slack colleague mode (channel modes, read-along taint, channel conversations owned by a space, Slack files, `switchConversationModel`); the sandbox uses none of it.
