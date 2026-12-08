@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.26
+
+- **Changed (Composer):** works beside ddd-clouddrive 0.17 (conflict `<0.11.0 || >=0.18.0`); require-dev ddd-clouddrive `^0.17.0`. ddd-clouddrive 0.17.0 changes only its web part (the folder card's own stylesheet, partial canvas registration, facts of old folder blocks); the sandbox's drive store uses none of it.
+
 ## 0.8.25
 
 - **Changed (Composer):** works beside ddd-agents 0.38 (conflict `<0.17.0 || >=0.39.0`); require-dev ddd-agents `^0.38.0`. ddd-agents 0.38.0 lets a read-only connected-drive place refuse a person's writes too and keeps a store's own consent decision for its mount; the sandbox writes no connected drive, so nothing changes for it.
