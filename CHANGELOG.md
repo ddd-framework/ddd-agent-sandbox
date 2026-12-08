@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.22
+
+- **Changed (Composer):** works beside ddd-agents 0.36 (conflict `<0.17.0 || >=0.37.0`); require-dev ddd-agents `^0.36.0`. ddd-agents 0.36.0 adds the chat on a phone, compact bound controls and a FILES level per connected-drive place; the sandbox uses none of it.
+
 ## 0.8.21
 
 - **Changed (Composer):** works beside ddd-agents 0.35 (conflict `<0.17.0 || >=0.36.0`); require-dev ddd-agents `^0.35.0`. ddd-agents 0.35.0 adds the admin settings tab of the chat side pane and `useResizableSplit`, 0.34.1 decides account-dependent MCP package offers per account (`MCPPackage::isAvailableToAuthenticatedAccount()`); the sandbox's packages check configuration only, so nothing changes for it.
