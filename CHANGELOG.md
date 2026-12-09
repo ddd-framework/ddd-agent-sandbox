@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- docs(skills): `Agent.Sandbox.Shell`: the agent may `rm` its own intermediate files of the conversation without
+  asking once nothing depends on them, says so in one line, and never removes a file it did not make unless asked.
+
 ## 0.8.33
 
 - Works beside ddd-agents 0.45 (storage facts): Composer `conflict` now `<0.17.0 || >=0.46.0`, require-dev `^0.45.0`.
