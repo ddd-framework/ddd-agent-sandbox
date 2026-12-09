@@ -46,6 +46,7 @@ use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ViewWorkspaceImagesRequestDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\WriteWorkspaceFileRequestDto;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
 use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcome;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeText;
 use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeFileReference;
 use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeTarget;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChange;
@@ -1746,6 +1747,12 @@ class SandboxShellMCPPackage extends MCPPackage
     public static function buildCommandLabel(string $command): string
     {
         $singleLine = trim((string)preg_replace('/\s+/u', ' ', $command));
+        // an address in the command keeps host and path only (a query may carry a token)
+        $singleLine = (string)preg_replace_callback(
+            '~https?://[^\s\'"<>]+~i',
+            static fn(array $match): string => ToolCallOutcomeText::shortenAddress($match[0]) ?? $match[0],
+            $singleLine
+        );
         return $singleLine !== '' ? $singleLine : 'command';
     }
 

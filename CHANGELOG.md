@@ -2,11 +2,12 @@
 
 ## Unreleased
 
+- fix(outcomes): an address in a shell command's outcome label keeps host and path only (no query).
+- Works beside ddd-clouddrive 0.18: Composer `conflict` now `<0.11.0 || >=0.19.0`, require-dev `^0.18.0`.
 - **Breaking (hosts):** works beside ddd-agents 0.46.x only (Composer `conflict` `<0.46.0 || >=0.47.0`): the workspace
   tools report their outcomes through ddd-agents 0.46. A host updates ddd-agents in the same step.
-- **Feature (agent): outcomes of the workspace tools for the conversation view of the agent's work.** Needs the
-  release of ddd-agents after 0.45.0 with `ToolCallOutcome` and `AgentToolCallProvenance::reportOutcome()` (the
-  Composer `conflict` `>=0.46.0` has to allow that release). `shell`, `writeWorkspaceFile` and `editWorkspaceFile` report
+- **Feature (agent): outcomes of the workspace tools for the conversation view of the agent's work.** Needs
+  ddd-agents 0.46.0 (`ToolCallOutcome`, `AgentToolCallProvenance::reportOutcome()`). `shell`, `writeWorkspaceFile` and `editWorkspaceFile` report
   through the call's provenance: `sandbox.commandRan` (target COMMAND, status by exit code, fact `sandbox.exitCode`),
   `sandbox.jobStarted` (note `sandbox.detached` with the job), `sandbox.jobChecked` / `sandbox.jobStopped`,
   `sandbox.fileWritten` / `sandbox.fileEdited`; the saved files counted (`files`) and referenced with mount name and
