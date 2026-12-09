@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.28
+
+- **Changed (Composer):** works beside ddd-agents 0.40 (conflict `<0.17.0 || >=0.41.0`); require-dev ddd-agents `^0.40.0`. ddd-agents 0.40.0 adds `showImages`, the `load_skills` guard, the skill frontmatter key `minReasoningEffort` and drive file state constants; the sandbox's shell tools, skills and drive store need no change.
+
 ## 0.8.27
 
 - **Changed (Composer):** works beside ddd-agents 0.39 (conflict `<0.17.0 || >=0.40.0`); require-dev ddd-agents `^0.39.0`. ddd-agents 0.39.0 changes how a team share of a connected-drive place stores its level (it follows the connection); the sandbox's shell tools and drive store use none of it.
