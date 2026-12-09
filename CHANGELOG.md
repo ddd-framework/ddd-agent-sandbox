@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0
+## 0.8.35
 
 - fix(outcomes): an address in a shell command's outcome label keeps host and path only (no query).
 - Works beside ddd-clouddrive 0.18: Composer `conflict` now `<0.11.0 || >=0.19.0`, require-dev `^0.18.0`.

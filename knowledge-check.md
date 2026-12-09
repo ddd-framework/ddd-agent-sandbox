@@ -1,6 +1,6 @@
-# Knowledge check 0.9.0
+# Knowledge check 0.8.35
 
-Version: 0.9.0
+Version: 0.8.35
 Since: v0.8.34
 
 ## Changelog entries
@@ -32,16 +32,16 @@ Since: v0.8.34
 
 Done by a session that did not build the change, over `git diff v0.8.34..HEAD` and `## Unreleased`.
 
-- **Developer skill:** row "Outcomes …" said "ddd-agents after 0.44.0" → 0.46.x since 0.9.0; command label and unit
+- **Developer skill:** row "Outcomes …" said "ddd-agents after 0.44.0" → 0.46.x since 0.8.35; command label and unit
   constant named; the ddd-agents range stated once with the rule "every ddd-agents minor needs a sandbox release".
-  `metadata.version` 0.9.0.
+  `metadata.version` 0.8.35.
 - **Skill description:** "tool outcomes" and the trigger "a shell call shows no outcome" added; room made by dropping
   the clouddrive range "0.11-0.17" (the body states it), "configures", "in the background or". 1,020 characters, no
   `#`. No new skill.
 - **Stale floors removed:** README "ddd-agents 0.16 or later" (long commands); SKILL.md "ddd-agents 0.16 or later";
   "after 0.44.0". No "0.17 to 0.45" / "0.17.x to 0.45.x" left.
 - **Version fields (for the release, not changed in this pass):** `composer.json`,
-  `SandboxRunnerContract::CONTRACT_VERSION` (0.8.34 → 0.9.0; `SandboxRunnerContractTest` checks it against
+  `SandboxRunnerContract::CONTRACT_VERSION` (0.8.34 → 0.8.35; `SandboxRunnerContractTest` checks it against
   `composer.json`), `web/package.json`, `web/i18n-keys.json`; `MINIMUM_CONTRACT_VERSION` stays 0.8.0 (no runner
   change).
 - **ddd-standards / untrusted input:** no token, link, secret, setting or env variable. The command target is the
@@ -61,7 +61,7 @@ Blocking for the release run (resolved before the tag: range widened, suite gree
 
 - `composer.json` `conflict` `mgamadeus/ddd-clouddrive` `<0.11.0 || >=0.18.0` (and `suggest` up to `^0.17.0`, skill
   row "Drive store" 0.11 to 0.17): ddd-clouddrive 0.18.0 is released in the same run (also adopting ddd-agents
-  0.46); with this cap a host on sandbox 0.9.0 stays on clouddrive 0.17.x and cannot adopt 0.18.0. Widen to `>=0.19.0` (and `suggest`, README "Drive store" lines 25 and 91, the skill row) after running the
+  0.46); with this cap a host on sandbox 0.8.35 stays on clouddrive 0.17.x and cannot adopt 0.18.0. Widen to `>=0.19.0` (and `suggest`, README "Drive store" lines 25 and 91, the skill row) after running the
   suite against clouddrive 0.18.0.
 
 Non-blocking (for the builder):
@@ -72,8 +72,14 @@ Non-blocking (for the builder):
   outcome's target label; the tool call's arguments hold it anyway, but the view shows it to every reader. Consider
   shortening address-like tokens with `ToolCallOutcomeText::shortenAddress()`.
 
+## Release version
+
+Released as 0.8.35, not 0.9.0: a 0.x minor of this package is a new runner contract minor
+(`SandboxRunnerContract::MINIMUM_CONTRACT_VERSION`) and would refuse every deployed 0.8.x runner, while the runner did not
+change. The ddd-agents and ddd-clouddrive ranges move as a patch, as for every earlier ddd-agents minor.
+
 ## Runs
 
 - `vendor/bin/phpunit`: 276 tests OK, 1325 assertions.
-- `vendor/bin/ddd-knowledge-check release --since v0.8.34 --dir .` (composer.json version set to 0.9.0 for the run,
+- `vendor/bin/ddd-knowledge-check release --since v0.8.34 --dir .` (composer.json version set to 0.8.35 for the run,
   restored after): 3 new symbols (members of classes the tag had), 3 named, 192 symbols checked, 0 findings, OK.
