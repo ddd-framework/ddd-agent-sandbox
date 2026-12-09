@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.34
 
 - docs(skills): `Agent.Sandbox.Shell`: the agent may `rm` its own intermediate files of the conversation without
   asking once nothing depends on them, says so in one line, and never removes a file it did not make unless asked.
