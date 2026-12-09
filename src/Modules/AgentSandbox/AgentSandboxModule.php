@@ -33,6 +33,9 @@ class AgentSandboxModule extends DDDModule
     /** @var string The background job port of ddd-agents: the provider of `sandbox.exec` jobs registers only beside it */
     public const string BACKGROUND_JOB_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Conversations\\BackgroundJobs\\AgentBackgroundJobProviderInterface';
 
+    /** @var string The storage facts port of ddd-agents: the sandbox's places for `describeStorage` register only beside it */
+    public const string STORAGE_FACTS_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Storage\\AgentStorageFactsProvider';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -68,6 +71,7 @@ class AgentSandboxModule extends DDDModule
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Installation\\' => self::FEATURE_TABLE_CONDITION_PROVIDER_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Trace\\' => self::TRACE_STEP_ENRICHER_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\BackgroundJobs\\' => self::BACKGROUND_JOB_PROVIDER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Storage\\' => self::STORAGE_FACTS_PROVIDER_CLASS,
         ];
     }
 }

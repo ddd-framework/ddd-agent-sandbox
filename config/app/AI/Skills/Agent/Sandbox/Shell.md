@@ -27,9 +27,11 @@ Rules
 
 - Data from the application: read it with the tools of its skill, then write it into a file (a script with the rows
   as data, or a CSV) and build the result from that. Never invent rows.
-- Helper scripts and intermediate files go to your `work/<conversation>/` (the shell's start folder; kept 7 days).
-  Results go to a folder with a speaking name (`out/top10-orders.xlsx`; kept 30 days). `lib/` and `NOTES.md` last:
-  only when the user asks to keep something, or a tool is clearly reusable here; say so. File tools take paths
+- Helper scripts and intermediate files go to your `work/<conversation>/` (the shell's start folder; scratch the
+  platform deletes by itself). Results go to a folder with a speaking name (`out/top10-orders.xlsx`). `lib/` and
+  `NOTES.md` last: only when the user asks to keep something, or a tool is clearly reusable here; say so. How long
+  each folder keeps files depends on the installation<!-- ifToolOffered: describeStorage -->: `describeStorage` names
+  it, never a number from memory<!-- endif -->. File tools take paths
   relative to /workspace; in the shell write `/workspace/<path>`.
 - Templates and kits of the installation are read-only below `$SANDBOX_PRELOAD` (`/workspace/.preload`): read their
   README first, copy what you change.

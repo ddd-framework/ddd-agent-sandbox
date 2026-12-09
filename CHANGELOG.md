@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Works beside ddd-agents 0.45 (storage facts): Composer `conflict` now `<0.17.0 || >=0.46.0`, require-dev `^0.45.0`.
+- feat(storage): beside ddd-agents with the storage port, the sandbox states its zones for `describeStorage`
+  (`SandboxStorageFactsProviderService`): in a drive workspace every zone (`work/<conversation>/`, `out/`, `inbox/`,
+  `lib/`) lives as the own drive keeps that folder (the workspace expiry skips drive workspaces, so `out/` keeps no 30
+  days there); in a manifest workspace the lifetimes of `SandboxWorkspaceZones`; what is never saved lives with the
+  session.
+- docs(skill): `Agent.Sandbox.Shell` no longer names fixed lifetimes (`kept 7 days`, `kept 30 days` were wrong for a
+  drive workspace); `describeStorage` names them when offered. A host override of the skill copies the wording.
+
 ## 0.8.32
 
 - Works beside ddd-agents 0.44 (Slack channel history and context of a new top-level chat conversation): Composer `conflict` now `<0.17.0 || >=0.45.0`, require-dev `^0.44.0`. No sandbox code change.
