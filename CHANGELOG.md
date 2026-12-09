@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.32
+
+- Works beside ddd-agents 0.44 (Slack channel history and context of a new top-level chat conversation): Composer `conflict` now `<0.17.0 || >=0.45.0`, require-dev `^0.44.0`. No sandbox code change.
+
 ## 0.8.31
 
 - Works beside ddd-agents 0.43 (mail attachments, forwarding and signatures): Composer `conflict` now `<0.17.0 || >=0.44.0`, require-dev `^0.43.0`. No sandbox code change.
