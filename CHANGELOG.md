@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking (hosts):** works beside ddd-agents 0.46.x only (Composer `conflict` `<0.46.0 || >=0.47.0`): the workspace
+  tools report their outcomes through ddd-agents 0.46. A host updates ddd-agents in the same step.
+- **Feature (agent): outcomes of the workspace tools for the conversation view of the agent's work.** Needs the
+  release of ddd-agents after 0.45.0 with `ToolCallOutcome` and `AgentToolCallProvenance::reportOutcome()` (the
+  Composer `conflict` `>=0.46.0` has to allow that release). `shell`, `writeWorkspaceFile` and `editWorkspaceFile` report
+  through the call's provenance: `sandbox.commandRan` (target COMMAND, status by exit code, fact `sandbox.exitCode`),
+  `sandbox.jobStarted` (note `sandbox.detached` with the job), `sandbox.jobChecked` / `sandbox.jobStopped`,
+  `sandbox.fileWritten` / `sandbox.fileEdited`; the saved files counted (`files`) and referenced with mount name and
+  drive node where known; a file too large to save is an issue `TOO_LARGE`. Read tools report none. The model's answer
+  is unchanged.
+
 ## 0.8.34
 
 - docs(skills): `Agent.Sandbox.Shell`: the agent may `rm` its own intermediate files of the conversation without

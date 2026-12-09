@@ -45,6 +45,9 @@ use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ShellRequestDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\ViewWorkspaceImagesRequestDto;
 use DDD\Presentation\Mcp\Client\Sandbox\Dtos\WriteWorkspaceFileRequestDto;
 use DDD\Domain\AI\Entities\Conversations\Agent\AgentToolCallProvenance;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcome;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeFileReference;
+use DDD\Domain\AI\Entities\Conversations\Messages\Outcomes\ToolCallOutcomeTarget;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChange;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChangeDraft;
 use DDD\Domain\AI\Entities\Conversations\FileChanges\AIConversationFileChangeDrafts;
@@ -149,6 +152,24 @@ class SandboxShellMCPPackage extends MCPPackage
     /** @var int Largest rendition sent to the model (bytes) */
     public const int MAX_SHOWN_IMAGE_BYTES = 1572864;
 
+    /** @var string The unit of the files a call saved (the conversation view counts stored files by it) */
+    public const string OUTCOME_UNIT_FILES = 'files';
+
+    /** @var string What the outcome of the running call names: the command, the job asked for or the file */
+    protected ?string $outcomeSubjectOfCall = null;
+
+    /** @var bool The running call asks for a background job (shell with jobId) */
+    protected bool $isJobRequestOfCall = false;
+
+    /** @var bool The running call stops the job it asks for */
+    protected bool $isKillOfCall = false;
+
+    /** @var SandboxWorkspaceSyncResult[] The saves of the running call, for its outcome */
+    protected array $syncResultsOfCall = [];
+
+    /** @var AgentToolCallProvenance|null The running write call the outcome is reported to */
+    protected ?AgentToolCallProvenance $outcomeProvenanceOfCall = null;
+
     /** @var string[] Picture formats viewWorkspaceImages shows, decided by the magic bytes */
     public const array VIEWABLE_IMAGE_FORMATS = [RasterImageDecoder::FORMAT_PNG, RasterImageDecoder::FORMAT_JPEG, RasterImageDecoder::FORMAT_WEBP];
 
@@ -221,6 +242,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $sandboxWorkspacesService->startCallTimings();
         $responseDto = new SandboxToolResponseDto();
         $jobId = trim((string)$requestDto->jobId);
+        $this->beginOutcomeOfCall($agentToolCallProvenance, $jobId !== '' ? $jobId : (string)$requestDto->command, $jobId !== '', $jobId !== '' && (bool)$requestDto->killJob);
         if ($jobId !== '') {
             // the number of a background job of the conversation (`#12`, as the answers name it) or the exec id of one
             $agentBackgroundJob = $this->findBackgroundJobOfShellJobId($sandboxWorkspacesService, $workspaceKey, $jobId);
@@ -288,6 +310,7 @@ class SandboxShellMCPPackage extends MCPPackage
         }
         $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, $command, $timeoutSeconds, $background);
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
+        $this->noteSyncResultOfCall($sandboxCommandRun->syncResult);
         $execResult = $sandboxCommandRun->execAnswer;
         $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
         if ($background) {
@@ -564,6 +587,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $windowSeconds = $background ? min(static::getBackgroundStartWindowSeconds(), $stepWindowSeconds) : $stepWindowSeconds;
         $sandboxCommandRun = $sandboxWorkspacesService->runShellCommandDetachable($workspaceKey, $conversationKey, $command, $timeoutSeconds, $windowSeconds, $reservedPlace?->execId);
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
+        $this->noteSyncResultOfCall($sandboxCommandRun->syncResult);
         $sandboxDetachedExec = $sandboxCommandRun->detachedExec;
         if ($sandboxDetachedExec === null) {
             $this->answerForegroundCommand($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $timeoutSeconds, true);
@@ -713,6 +737,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $sandboxJobRead = $sandboxWorkspacesService->readBackgroundJob($workspaceKey, $runnerJobId, false);
         if (!$sandboxJobRead->isRunning()) {
             $this->recordFileChanges($sandboxWorkspacesService, $sandboxJobRead->syncResult);
+            $this->noteSyncResultOfCall($sandboxJobRead->syncResult);
             $this->addJobReadLines($responseDto, $runnerJobId, $sandboxJobRead);
             return true;
         }
@@ -1162,6 +1187,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $startedAt = hrtime(true);
         $sandboxWorkspacesService->startCallTimings();
         $relativePath = $this->normalizePath($requestDto->path, 'writeWorkspaceFile');
+        $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
         $content = $requestDto->content;
         if ($content === null) {
             throw new BadRequestException('Not written: content is missing. Pass the whole text of the file.');
@@ -1178,6 +1204,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $sandboxFreedScratch = new SandboxFreedScratch();
         $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $content, $conversationKey, $sandboxFreedScratch);
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
+        $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
         $responseDto = new SandboxToolResponseDto();
         $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', $relativePath, SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
         $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
@@ -1205,6 +1232,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $startedAt = hrtime(true);
         $sandboxWorkspacesService->startCallTimings();
         $relativePath = $this->normalizePath($requestDto->path, 'editWorkspaceFile');
+        $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
         $oldText = (string)$requestDto->oldText;
         $newText = (string)$requestDto->newText;
         if ($oldText === '') {
@@ -1231,6 +1259,7 @@ class SandboxShellMCPPackage extends MCPPackage
         $sandboxFreedScratch = new SandboxFreedScratch();
         $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $updated, $conversationKey, $sandboxFreedScratch);
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
+        $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
         $firstLine = substr_count(substr($bytes, 0, $position), "\n") + 1;
         $lastLine = $firstLine + substr_count($newText, "\n");
         $updatedLines = explode("\n", $updated);
@@ -1317,6 +1346,7 @@ class SandboxShellMCPPackage extends MCPPackage
             throw $sandboxRunnerException;
         }
         $this->recordFileChanges($sandboxWorkspacesService, $sandboxJobRead->syncResult);
+        $this->noteSyncResultOfCall($sandboxJobRead->syncResult);
         $this->addJobReadLines($responseDto, $jobId, $sandboxJobRead);
     }
 
@@ -1597,6 +1627,176 @@ class SandboxShellMCPPackage extends MCPPackage
         $totalMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
         $responseDto->setField('totalMs', $totalMilliseconds);
         $this->logCallTimings($sandboxWorkspacesService, $toolName, $workspaceKey, $conversationKey, $stateNoteMilliseconds, $totalMilliseconds);
+        $this->reportOutcomeOfCall($sandboxWorkspacesService, $responseDto, $toolName);
+    }
+
+    /**
+     * Reports the outcome of a workspace call for the conversation view ("what the agent does in the workspace") through
+     * the call's provenance; the model's answer stays as it is. Read tools report none.
+     */
+    protected function reportOutcomeOfCall(SandboxWorkspacesService $sandboxWorkspacesService, SandboxToolResponseDto $responseDto, string $toolName): void
+    {
+        $callProvenance = $this->outcomeProvenanceOfCall;
+        if (!class_exists(ToolCallOutcome::class) || !method_exists(AgentToolCallProvenance::class, 'reportOutcome')) {
+            // an older ddd-agents takes no outcome: the tools work as before
+            $this->resetOutcomeOfCall();
+            return;
+        }
+        $toolCallOutcome = static::buildCallOutcome($toolName, $responseDto, $this->outcomeSubjectOfCall, $this->syncResultsOfCall, $this->isJobRequestOfCall, $this->isKillOfCall);
+        $this->resetOutcomeOfCall();
+        if ($toolCallOutcome !== null && $callProvenance instanceof AgentToolCallProvenance) {
+            $callProvenance->reportOutcome($toolCallOutcome);
+        }
+    }
+
+    /** Starts the outcome of a write call (shell, writeWorkspaceFile, editWorkspaceFile): what it names, nothing saved yet */
+    protected function beginOutcomeOfCall(?AgentToolCallProvenance $agentToolCallProvenance, string $subject, bool $isJobRequest = false, bool $isKill = false): void
+    {
+        $this->resetOutcomeOfCall();
+        $this->outcomeProvenanceOfCall = $agentToolCallProvenance;
+        $this->outcomeSubjectOfCall = $subject;
+        $this->isJobRequestOfCall = $isJobRequest;
+        $this->isKillOfCall = $isKill;
+    }
+
+    /** Keeps a save of the running call for its outcome (the saved files) */
+    protected function noteSyncResultOfCall(?SandboxWorkspaceSyncResult $sandboxWorkspaceSyncResult): void
+    {
+        if ($sandboxWorkspaceSyncResult !== null) {
+            $this->syncResultsOfCall[] = $sandboxWorkspaceSyncResult;
+        }
+    }
+
+    protected function resetOutcomeOfCall(): void
+    {
+        $this->outcomeProvenanceOfCall = null;
+        $this->outcomeSubjectOfCall = null;
+        $this->isJobRequestOfCall = false;
+        $this->isKillOfCall = false;
+        $this->syncResultsOfCall = [];
+    }
+
+    /**
+     * The outcome of a workspace call, from its answer's fields and its saves:
+     *
+     * - shell: `sandbox.commandRan` (target COMMAND, the command shortened; DONE with exit 0, FAILED with another
+     *   exit code, STOPPED without one, e.g. a timeout; fact `sandbox.exitCode`), `sandbox.jobStarted` for a command
+     *   that keeps running as a background job (note `sandbox.detached` with the job), `sandbox.jobChecked` /
+     *   `sandbox.jobStopped` for a call that asks for a job;
+     * - writeWorkspaceFile / editWorkspaceFile: `sandbox.fileWritten` / `sandbox.fileEdited` (target FILE);
+     * - every call with saves: the saved files counted (`files`) and referenced (drive path, mount name and node where
+     *   the save went to a drive, else the workspace path); a file too large to be saved is an issue `TOO_LARGE`;
+     * - read tools: none.
+     *
+     * @param SandboxWorkspaceSyncResult[] $syncResults
+     */
+    public static function buildCallOutcome(string $toolName, SandboxToolResponseDto $responseDto, ?string $subject, array $syncResults, bool $isJobRequest = false, bool $isKill = false): ?ToolCallOutcome
+    {
+        $subject = trim((string)$subject);
+        $exitCode = $responseDto->fields['exitCode'] ?? '';
+        $toolCallOutcome = match ($toolName) {
+            'shell' => static::buildShellOutcome($responseDto, $subject, $exitCode, $isJobRequest, $isKill),
+            'writeWorkspaceFile' => ToolCallOutcome::of('sandbox.fileWritten', ToolCallOutcome::STATUS_DONE, $subject !== '' ? ToolCallOutcomeTarget::of(ToolCallOutcomeTarget::KIND_FILE, $subject) : null),
+            'editWorkspaceFile' => ToolCallOutcome::of('sandbox.fileEdited', ToolCallOutcome::STATUS_DONE, $subject !== '' ? ToolCallOutcomeTarget::of(ToolCallOutcomeTarget::KIND_FILE, $subject) : null),
+            default => null,
+        };
+        if ($toolCallOutcome === null) {
+            return null;
+        }
+        if ($exitCode !== '') {
+            $toolCallOutcome->addOrderFact('sandbox.exitCode', $exitCode);
+        }
+        static::addSavedFilesToOutcome($toolCallOutcome, $syncResults);
+        return $toolCallOutcome;
+    }
+
+    protected static function buildShellOutcome(SandboxToolResponseDto $responseDto, string $subject, string $exitCode, bool $isJobRequest, bool $isKill): ToolCallOutcome
+    {
+        $jobState = $responseDto->fields['jobState'] ?? '';
+        $jobReference = ($responseDto->fields['backgroundJobId'] ?? '') !== '' ? '#' . $responseDto->fields['backgroundJobId'] : ($responseDto->fields['jobId'] ?? '');
+        if ($isJobRequest) {
+            $toolCallOutcome = ToolCallOutcome::of(
+                $isKill ? 'sandbox.jobStopped' : 'sandbox.jobChecked',
+                $exitCode !== '' && $exitCode !== '0' ? ToolCallOutcome::STATUS_FAILED : ToolCallOutcome::STATUS_DONE,
+                ToolCallOutcomeTarget::of(ToolCallOutcomeTarget::KIND_COMMAND, 'job ' . $subject, $jobReference !== '' ? $jobReference : null)
+            );
+            if ($jobState !== '') {
+                $toolCallOutcome->addNote('sandbox.jobState', ['state' => $jobState]);
+            }
+            return $toolCallOutcome;
+        }
+        $commandTarget = ToolCallOutcomeTarget::of(ToolCallOutcomeTarget::KIND_COMMAND, static::buildCommandLabel($subject));
+        if ($jobState === 'running' || ($exitCode === '' && ($responseDto->fields['jobId'] ?? '') !== '')) {
+            // the command keeps running as a background job: its end is reported to the conversation later
+            $toolCallOutcome = ToolCallOutcome::of('sandbox.jobStarted', ToolCallOutcome::STATUS_DONE, $commandTarget);
+            if ($jobReference !== '') {
+                $toolCallOutcome->addNote('sandbox.detached', ['job' => $jobReference]);
+            }
+            return $toolCallOutcome;
+        }
+        $status = match (true) {
+            $exitCode === '0' => ToolCallOutcome::STATUS_DONE,
+            $exitCode === '' => ToolCallOutcome::STATUS_STOPPED,
+            default => ToolCallOutcome::STATUS_FAILED,
+        };
+        return ToolCallOutcome::of('sandbox.commandRan', $status, $commandTarget);
+    }
+
+    /** The command on one line (whitespace collapsed), shortened by the outcome's label rule */
+    public static function buildCommandLabel(string $command): string
+    {
+        $singleLine = trim((string)preg_replace('/\s+/u', ' ', $command));
+        return $singleLine !== '' ? $singleLine : 'command';
+    }
+
+    /**
+     * @param SandboxWorkspaceSyncResult[] $syncResults
+     */
+    protected static function addSavedFilesToOutcome(ToolCallOutcome $toolCallOutcome, array $syncResults): void
+    {
+        $savedFileCount = 0;
+        $countedPaths = [];
+        foreach ($syncResults as $sandboxWorkspaceSyncResult) {
+            $sandboxDriveChanges = $sandboxWorkspaceSyncResult->driveChanges;
+            if ($sandboxDriveChanges !== null && $sandboxDriveChanges->count() > 0) {
+                foreach ($sandboxDriveChanges->getElements() as $sandboxDriveChange) {
+                    $pathKey = ($sandboxDriveChange->mountName ?? '') . '|' . $sandboxDriveChange->path;
+                    if (in_array($sandboxDriveChange->changeType, [SandboxDriveChange::CHANGE_DELETED, SandboxDriveChange::CHANGE_DIRECTORY_CREATED], true) || isset($countedPaths[$pathKey])) {
+                        continue;
+                    }
+                    $countedPaths[$pathKey] = true;
+                    $savedFileCount++;
+                    $toolCallOutcome->addFileReference(ToolCallOutcomeFileReference::of(
+                        $sandboxDriveChange->path,
+                        null,
+                        $sandboxDriveChange->sizeBytes,
+                        null,
+                        $sandboxDriveChange->driveNodeId,
+                        $sandboxDriveChange->mountName
+                    ));
+                }
+            }
+            // the workspace's own list: files outside a drive and the ones too large to be saved
+            foreach ($sandboxWorkspaceSyncResult->changes as $sandboxWorkspaceChange) {
+                if ($sandboxWorkspaceChange->change === SandboxWorkspaceSyncResult::CHANGE_NOT_SAVED) {
+                    $toolCallOutcome->addIssue(null, $sandboxWorkspaceChange->path, 'TOO_LARGE');
+                    continue;
+                }
+                if ($sandboxDriveChanges !== null && $sandboxDriveChanges->count() > 0) {
+                    continue;
+                }
+                $pathKey = '|' . $sandboxWorkspaceChange->path;
+                if ($sandboxWorkspaceChange->change === SandboxWorkspaceSyncResult::CHANGE_DELETED || isset($countedPaths[$pathKey])) {
+                    continue;
+                }
+                $countedPaths[$pathKey] = true;
+                $savedFileCount++;
+                $toolCallOutcome->addFileReference(ToolCallOutcomeFileReference::of($sandboxWorkspaceChange->path, null, $sandboxWorkspaceChange->size));
+            }
+        }
+        if ($savedFileCount > 0) {
+            $toolCallOutcome->addCount(static::OUTCOME_UNIT_FILES, $savedFileCount);
+        }
     }
 
     /**
