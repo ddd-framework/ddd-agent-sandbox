@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.33
 
 - Works beside ddd-agents 0.45 (storage facts): Composer `conflict` now `<0.17.0 || >=0.46.0`, require-dev `^0.45.0`.
 - feat(storage): beside ddd-agents with the storage port, the sandbox states its zones for `describeStorage`
