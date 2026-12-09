@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.29
+
+- Works beside ddd-agents 0.41 (configurable limits): Composer `conflict` now `<0.17.0 || >=0.42.0`, require-dev `^0.41.0`. No sandbox code change.
+
 ## 0.8.28
 
 - **Changed (Composer):** works beside ddd-agents 0.40 (conflict `<0.17.0 || >=0.41.0`); require-dev ddd-agents `^0.40.0`. ddd-agents 0.40.0 adds `showImages`, the `load_skills` guard, the skill frontmatter key `minReasoningEffort` and drive file state constants; the sandbox's shell tools, skills and drive store need no change.
