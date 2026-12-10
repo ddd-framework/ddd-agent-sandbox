@@ -1,59 +1,56 @@
-# Knowledge check 0.8.39
+# Knowledge check 0.8.40
 
-Version: 0.8.39
-Since: v0.8.38
+Version: 0.8.40
+Since: v0.8.39
 
 ## Changelog entries
 
-- **Works beside ddd-agents 0.50** (Composer `conflict` `<0.46.0 || >=0.51.0`, require-dev `^0.50.0`). — README
-  "Agent part" and "Long commands as background jobs" (0.46.x to 0.50.x); SKILL.md › row "Drive store" (ddd-agents
-  0.46 to 0.50) and note "ddd-agents range" (0.46.x to 0.50.x since 0.8.39, the rule "every ddd-agents minor needs a
-  sandbox release"); composer.json `suggest` `^0.46.0 || ^0.47.0 || ^0.48.0 || ^0.49.0 || ^0.50.0`. Suite green
-  against ddd-agents 0.50.1.
+- fix(drive): a pull never moves the own drive's cursor past a new file whose content has not come in. Before, only a version whose change carried the state `STAGED` or `PENDING` held the cursor; a fresh download whose blob was still `UPLOADING`, or whose change carried no state, went out without content and was acknowledged. The runner records a new path only with its content, so `drive get` answered `no drive file at this path` and `drive pull` `already up to date` until the file's next version. The wait covers `UPLOADING` too (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`), and any change sent without a URL holds the cursor unless its blob is blocked, failed or purged (`SandboxDriveWorkspaceStoreService::isBlobContentStillComing()`). The runner is unchanged. — README › "Drive store", the bullet "Pull"; SKILL.md › troubleshooting row "a fresh download is not there yet for `drive get`" (this pass).
 
 ## New symbols
 
-None (below `src/` only the value of `SandboxRunnerContract::CONTRACT_VERSION` changes since v0.8.38).
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING` | src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php | README.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Done by a session that did not build the change, over `git diff v0.8.38` (working tree) and the `## 0.8.39` entry.
+Done by a session that did not build the change, over `git diff v0.8.39` and the `## Unreleased` entry.
 
-- **Developer skill:** range note and "Drive store" row updated by the change. No new skill; description unchanged
-  (it names no ddd-agents range).
-- **Stale ranges:** `git grep` over the whole repository (`web/` included) for "0.49.x", "0.46 to 0.49",
-  ">=0.50.0", "0.46.x to 0.49" outside the changelog and this file: none left; "0.8.38" appears nowhere outside them.
-- **ddd-agents 0.50.0 / 0.50.1 against this package:** the eval drive and picture checks after a run
-  (`AgentEvalDriveAfterRunCheck`, `AgentEvalImagesAfterRunCheck`), a case's FAKE connection world and the
-  `AgentDriveFile` own-web-download states and task-plan removal hint are additive. The sandbox's eval participant
-  `SandboxAgentEvalWorkspaceParticipantService` implements `AgentEvalWorkspaceParticipant`, whose
-  `prepareWorkspaceOfCase()` / `cleanUpWorkspaceOfCase()` keep their signatures; the new `scratchFiles[].contentFile`
-  is read into `AgentEvalScratchFile::$content` when the fixture is parsed, so the participant (which writes `content`)
-  gets those bytes without a change. The drive store `SandboxDriveWorkspaceStoreService` is a sandbox store port, not an
-  agent drive store; nothing in PHP or `web/` uses the new symbols. Nothing to adopt.
-- **Version fields:** `composer.json`, `SandboxRunnerContract::CONTRACT_VERSION` (0.8.38 → 0.8.39;
-  `SandboxRunnerContractTest` checks it against `composer.json`), `web/package.json`, `web/i18n-keys.json`, SKILL.md
-  `metadata.version` all say 0.8.39; `MINIMUM_CONTRACT_VERSION` stays 0.8.0 (no runner change).
-- **ddd-standards / untrusted input:** no code change; no token, link, secret, setting or env variable.
-- **Trigger questions** (fresh-session choice: `ddd-module-agent-sandbox-specialist`, note "ddd-agents range"):
-  - "After moving to ddd-agents 0.51 Composer refuses ddd-agent-sandbox; why?" (range 0.46.x to 0.50.x; a sandbox
-    release widens it)
-  - "Which ddd-agents versions does ddd-agent-sandbox 0.8.39 install beside?" (0.46.x to 0.50.x)
+- Skills new or updated, their `description` triggers: no new skill, no description change; the description already
+  routes "drive changes miss the sandbox". SKILL.md gets a troubleshooting row for a fresh download missing in
+  `drive get` and a pull that sends the same changes again (this pass).
+- References and READMEs updated: README "Pull" bullet (with the change).
+- Stale knowledge removed: none found; no text said only `STAGED` / `PENDING` hold the cursor outside the changelog.
+- `ddd-standards` / untrusted input: no token, link, secret, env variable or setting; the restore URL still comes only
+  for released or scan-failed content (and the own staged / `work/` cases), so no unscanned content reaches the sandbox.
+- Version fields: not bumped in this pass (`composer.json`, `SandboxRunnerContract::CONTRACT_VERSION`,
+  `web/package.json`, `web/i18n-keys.json`, SKILL.md `metadata.version` still 0.8.39); the release bumps all of them.
+- Trigger questions (fresh-session choice: `ddd-module-agent-sandbox-specialist`):
+  - "The agent downloaded a logo, but `drive get .agent/web/…/logo.svg` says no drive file at this path" → the
+    troubleshooting row and README "Pull".
+  - "Why does every pull send the same change again?" → same row.
 
 ## Review findings
 
-None blocking. Carried over (non-blocking): `SandboxShellMCPPackage::buildCallOutcome()` takes `array $syncResults`
-(`SandboxWorkspaceSyncResult[]`), a list of objects on public surface.
-
-## Release version
-
-0.8.39, a patch: the ddd-agents range moves as for every earlier ddd-agents minor; the runner contract stays (a 0.x
-minor would refuse every deployed 0.8.x runner).
-
-## Runs
-
-- `php -d memory_limit=1G vendor/bin/phpunit` (ddd-agents 0.50.1, ddd-clouddrive 0.18.1 in vendor): 276 tests OK,
-  1325 assertions.
-- `web/`: `npm run typecheck` OK, `npm test` 12 tests pass, `npm run i18n:check` OK (138 keys).
-- `vendor/bin/ddd-knowledge-check release --since v0.8.38 --dir .`: 0 new symbols, 193 symbols and 0 links checked,
-  0 findings, OK.
+- (a) BLOCKING: the cursor can be held forever. A blob that stays `UPLOADING` for good (a crashed upload or copy whose
+  version already references it) is never released: the server sweep skips every blob a version references
+  (ddd-clouddrive-server `DriveMaintenanceService::sweepBlobs()`), and nothing moves an expired `UPLOADING` blob on.
+  In the pull, `isBlobScanStuck()` only ends the wait, the change is still held
+  (src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php:861-862), and the post-loop
+  check holds it again for any existing blob not blocked / failed / purging
+  (src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php:871-872, :889). The hold is
+  per working copy (`buildAcknowledgedCursor()`), so every later change is sent again at every pull, and past
+  `MAX_PULL_PAGES` × `DriveWorkingCopiesService::MAX_CHANGES_PER_PAGE` later changes the newest are never read.
+  Proposed minimal fix (not built): an `UPLOADING` blob past its `DriveBlob::$expiresAt` (the drive's
+  `unfinishedUploadExpiryHours`, after which the server refuses to resume it) never comes in, so
+  `isBlobContentStillComing()` answers false for it, and the stuck branch at :861 sets
+  `$this->isChangeHeldBack = $this->isBlobContentStillComing((int)$changedFile->driveBlobId)` instead of `true`;
+  plus a case "uploading, expired → cursor passes" in
+  `SandboxDriveWorkspaceStoreTest::testANewFileWhoseContentIsStillComingHoldsTheCursorWhateverItsState`.
+  The same unbounded hold existed before for a `STAGED` / `PENDING` scan that never ends; this change extends it to
+  `UPLOADING` and to every change sent without a URL.
+- Minor: a version whose state lookup answers nothing skips the wait loop and its stuck check, and is held by
+  `isBlobContentStillComing()` alone (no bound at all for that path).
+- (d) Untrusted content: unchanged (no URL for unscanned content of others).
+- (e) No object list on the public surface: `BLOB_STATES_CONTENT_STILL_COMING` is a `string[]` of states.
