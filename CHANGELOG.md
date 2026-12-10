@@ -40,7 +40,11 @@ Host steps:
    manager are renamed by hand.
 3. Move `enabled`, `transport`, `service.pool`, `service.waitSeconds`, `service.tokenTtlSeconds` from the env into
    `config/app/AI/Sandbox/runner.php` (or a stage file) and delete their env lines.
-4. Redeploy the runner (image of the 1.0 tag) with the release; the runner's own env is unchanged.
+4. **These config keys are no longer read** (remove them from your override files; a kept key is silently ignored):
+   `enabledEnv`, `transportEnv`, `service.poolEnv`, `service.waitSecondsEnv`, `service.tokenTtlSecondsEnv` of
+   `config/app/AI/Sandbox/runner.php`.
+5. The runner and broker images need no redeploy: a 1.x package accepts the running 0.8.x runners, and the images of
+   the 1.0 tag (runner, `-full` runner, broker) may roll out later, in any order; their own env is unchanged.
 
 ## 0.8.39
 
