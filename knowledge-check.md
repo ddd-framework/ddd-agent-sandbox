@@ -59,3 +59,7 @@ None since v0.8.38 (`ddd-knowledge-check`: 0 new symbols).
 ## Merge of main
 
 `main`'s releases up to v0.8.39 were merged into this branch; its knowledge pass is in its own release commit. The merged code was checked for the env names this release renames or removes.
+
+## Merged from main
+
+The 1.0.0 line contains the releases of main up to v0.8.40 (merged into env-cut; their own knowledge passes are in their release commits).

@@ -46,6 +46,19 @@ Host steps:
 5. The runner and broker images need no redeploy: a 1.x package accepts the running 0.8.x runners, and the images of
    the 1.0 tag (runner, `-full` runner, broker) may roll out later, in any order; their own env is unchanged.
 
+## 0.8.40
+
+- fix(drive): a pull never moves the own drive's cursor past a new file whose content has not come in. Before, only a
+  version whose change carried the state `STAGED` or `PENDING` held the cursor; a fresh download whose blob was still
+  `UPLOADING`, or whose change carried no state, went out without content and was acknowledged. The runner records a
+  new path only with its content, so `drive get` answered `no drive file at this path` and `drive pull` `already up to
+  date` until the file's next version. The wait covers `UPLOADING` too
+  (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`), and any change sent without a URL holds the
+  cursor unless its blob is blocked, failed or purged (`SandboxDriveWorkspaceStoreService::isBlobContentStillComing()`).
+  An `UPLOADING` blob past its expiry (`DriveBlob::$expiresAt`, the drive's `unfinishedUploadExpiryHours`) never
+  comes in either, so a crashed upload stops holding the cursor once it expires; a wait that ends at the scan budget
+  or a stuck scan holds only while the content can still come. The runner is unchanged.
+
 ## 0.8.39
 
 - Works beside ddd-agents 0.50 (eval artifact checks, own web downloads): Composer `conflict` now

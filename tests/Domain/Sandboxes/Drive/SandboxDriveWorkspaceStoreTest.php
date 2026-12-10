@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Domain\Sandboxes\Drive;
 
+use DDD\Infrastructure\Base\DateTime\DateTime;
 use DDD\Domain\CloudDrive\Services\AI\External\ExternalDriveAgentStoreService;
 use DDD\Domain\AI\Entities\Drives\AgentDriveMount;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
@@ -157,6 +158,48 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertStringContainsString('report.csv has a newer version in the drive that could not come in yet', implode("\n", $pendingNotes));
         self::assertSame(45, SandboxDriveWorkspaceStoreService::buildAcknowledgedCursor(40, 45, false));
         self::assertSame(40, SandboxDriveWorkspaceStoreService::buildAcknowledgedCursor(40, 45, true));
+    }
+
+    /**
+     * A new file a download worker saved a moment ago: its blob may still be uploading, or the change carries no state
+     * at all. The runner records a new path only with its content, so a pull that moved the cursor past such a change
+     * would lose the path until its next version (`drive get` and `drive pull` would not know it). Every change sent
+     * without content that can still come in holds the cursor; a blocked blob never comes in and does not.
+     */
+    public function testANewFileWhoseContentIsStillComingHoldsTheCursorWhateverItsState(): void
+    {
+        foreach ([
+            'uploading, carried by the change' => [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_UPLOADING, null, 0],
+            'pending, no state carried or known' => [DriveBlob::STATE_PENDING, null, null, 0],
+            'blocked: never comes in' => [DriveBlob::STATE_BLOCKED, DriveBlob::STATE_BLOCKED, DriveBlob::STATE_BLOCKED, 46],
+            'uploading past its expiry: never comes in' => [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_UPLOADING, null, 46, true],
+        ] as $caseName => $case) {
+            [$blobState, $carriedState, $versionState, $expectedCursor] = $case;
+            $isUploadExpired = $case[4] ?? false;
+            $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+            $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+            $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+            $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+            $ownWorkingCopy = $driveStore->getWorkingCopyOfKey('space-3');
+            $downloadedBlob = $driveStore->fakeDriveBlobsService->addBlob(7, hash('sha256', 'logo'), 4, $blobState);
+            if ($isUploadExpired) {
+                $downloadedBlob->expiresAt = DateTime::fromTimestamp(time() - 60);
+            }
+            $downloadedFile = $this->buildFile('.agent/web/example.org/logo.svg', 31, 701, (int)$downloadedBlob->id, hash('sha256', 'logo'), 4);
+            $downloadedFile->blobState = $carriedState;
+            if ($versionState !== null) {
+                $driveStore->fakeDriveVersionsService->blobStatesByVersionId[701] = $versionState;
+            }
+            $driveStore->fakeDriveWorkingCopiesService->changePagesByWorkingCopyId[(int)$ownWorkingCopy->id][] = $this->buildChanges(46, $downloadedFile);
+            $driveStore->fakeDriveRunnerClientService->driveAnswersByCall['pull'] = [['target' => '', 'needBlobs' => [['sha256' => hash('sha256', 'logo'), 'paths' => ['.agent/web/example.org/logo.svg']]]]];
+            $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-2', 3));
+
+            $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+
+            $pullBody = $driveStore->fakeDriveRunnerClientService->findDriveCallBodies('pull')[0];
+            self::assertArrayNotHasKey('url', $pullBody['changes'][0], $caseName . ': no content goes into the sandbox yet');
+            self::assertSame($expectedCursor, (int)$ownWorkingCopy->changeCursor, $caseName);
+        }
     }
 
     public function testACallRecordsItsChangesAndTheFlushSavesThemIntoTheWorkingCopy(): void

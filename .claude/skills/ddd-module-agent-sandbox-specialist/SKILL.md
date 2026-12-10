@@ -3,7 +3,7 @@ name: ddd-module-agent-sandbox-specialist
 description: "Installs and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, /healthz, images base/-full), the sandbox service (broker, tenant-file reload, ingress listener, RUNNER_API_MODE, transports, SandboxRunnerHandle, compose test), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts, drive get/pin, pull mark, migrate-to-drive, seed), file changes (AI.fileChanges), session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs (sandbox.exec), tool outcomes, Agent.Sandbox skills. Use when adding the sandbox, deploying the service, the broker must reload tenants, an ingress listener, porting to SandboxRunnerHandle, check-runner fails, picking image tag, rollout order, restores answer 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a shell command runs as a job, network, file lifetimes, drive changes miss the sandbox, or a shell call shows no outcome."
 metadata:
   author: mgamadeus
-  version: "0.8.39"
+  version: "0.8.40"
   framework: mgamadeus/ddd-agent-sandbox >= 0.4.0
 ---
 
@@ -154,6 +154,7 @@ metadata:
 | `app:agent-sandbox:migrate-to-drive` exits 1 | some workspace reports `failed: <reason>`; the others were moved, rerun for that `--workspaceKey` (idempotent) |
 | a drive workspace stays in the manifest store after the move to ddd-clouddrive 0.11 | the drive service is unreachable or the own drive's space key `agentSpace:<id>` is missing (logged `no own drive`) |
 | a file the server stored is not in the session | the writer must call `DriveWorkingCopiesService::requestPull()`; the next call pulls |
+| a fresh download is not there yet for `drive get`, `drive pull` sends the same changes again | its content is still uploaded or scanned (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`): the pull waits up to 30 s, then holds the own drive's cursor and sends the change again at the next pull until the content is released; blocked, failed or purged content lets the cursor pass (README › "Drive store", the bullet "Pull") |
 | tools not offered | the account lacks `useSandbox` (`AI.accountRights`) |
 | `drive pin drivespaces/<mount>/…` refused as not mounted | runner and package before 0.4.0: update both (the image tag is the package version) |
 | `No such file or directory` for `external/<id>` | a connected drive's file is never in the workspace: `copyFiles` it into the own drive, then use `/workspace/inbox/<task>/…` |
