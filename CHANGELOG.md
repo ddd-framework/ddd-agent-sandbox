@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.38
+
+- Works beside ddd-agents 0.49 (eval drift check): Composer `conflict` now `<0.46.0 || >=0.50.0`, require-dev
+  `^0.49.0`. Nothing else changes; the runner contract stays.
+
 ## 0.8.37
 
 - Works beside ddd-agents 0.48 (round view of the analysis): Composer `conflict` now `<0.46.0 || >=0.49.0`,
