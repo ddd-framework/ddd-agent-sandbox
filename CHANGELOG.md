@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- docs(drive): the skill's troubleshooting names the cause of own-drive files written after the session's first pull
+  never reaching `drive pull` / `drive get` (`already up to date`, `no drive file at this path`, until a new claim):
+  the drive service's working copy feed answered a change event id as its cursor (fixed in ddd-clouddrive-server; no
+  change in this package).
+
 ## 1.0.1
 
 - fix(drive): a file a tool saves into the own drive during a turn (a web download, a copy) reaches `drive get` and
