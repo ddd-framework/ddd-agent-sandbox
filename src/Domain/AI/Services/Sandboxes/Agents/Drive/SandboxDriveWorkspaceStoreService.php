@@ -177,6 +177,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /** @var int Seconds after which a version still being scanned counts as stuck: no pull waits for it any more */
     public const int SCAN_STUCK_SECONDS = 600;
 
+    /**
+     * @var string[] Blob states whose content may still become readable for the sandbox: a pull waits for them within
+     *     its scan budget, and a change sent without its content holds the cursor while its blob is in one of them
+     */
+    public const array BLOB_STATES_CONTENT_STILL_COMING = [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING];
+
     /** @var int Pages of changes per pull and target */
     public const int MAX_PULL_PAGES = 5;
 
@@ -832,9 +838,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     }
 
     /**
-     * The restore URL of an own-drive version someone saved a moment ago and the drive still scans: waits within the
-     * pull's scan budget. A spent budget or a stuck scan gives none and holds the cursor ({@see $isChangeHeldBack}).
-     * The first state is the one the change carries (I11); the wait polls the version's state (D5), never the blob.
+     * The restore URL of an own-drive version someone saved a moment ago and the drive still uploads or scans
+     * ({@see BLOB_STATES_CONTENT_STILL_COMING}): waits within the pull's scan budget. A spent budget or a stuck scan
+     * gives none and holds the cursor ({@see $isChangeHeldBack}); so does any other answer without a URL, unless the
+     * content can never come in (blocked, failed, purged, or the blob is gone). Without the hold the runner would learn
+     * no entry for a new path (it records one only with its content), the cursor would move past it, and `drive get`
+     * and `drive pull` would not know the file until its next version. The first state is the one the change carries
+     * (I11); the wait polls the version's state (D5), never the blob.
      *
      * @throws InternalErrorException
      */
@@ -847,7 +857,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $blobState = $driveFileVersionState?->blobState;
             $blobCreatedAt = $driveFileVersionState?->blobCreatedAt;
         }
-        while (in_array($blobState, [DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING], true)) {
+        while (in_array($blobState, static::BLOB_STATES_CONTENT_STILL_COMING, true)) {
             if ($this->scanWaitEndsAt === null || microtime(true) >= $this->scanWaitEndsAt || $this->isBlobScanStuck($blobCreatedAt)) {
                 $this->isChangeHeldBack = true;
                 return null;
@@ -857,7 +867,26 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $blobState = $driveFileVersionState?->blobState;
             $blobCreatedAt = $driveFileVersionState?->blobCreatedAt ?? $blobCreatedAt;
         }
-        return $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), true, $changedFile->path);
+        $restoreUrl = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), true, $changedFile->path);
+        if ($restoreUrl === null && $this->isBlobContentStillComing((int)$changedFile->driveBlobId)) {
+            $this->isChangeHeldBack = true;
+        }
+        return $restoreUrl;
+    }
+
+    /**
+     * Whether a blob's content may still become readable for the sandbox: it exists and is uploaded, staged, pending,
+     * released or scan-failed (a read raced its state). Blocked, failed and purged blobs never come in: holding the
+     * cursor for them would send their change on every pull forever.
+     */
+    protected function isBlobContentStillComing(int $driveBlobId): bool
+    {
+        if ($driveBlobId <= 0) {
+            return false;
+        }
+        $driveBlob = $this->getDriveBlobsService()->find($driveBlobId, false);
+        return $driveBlob instanceof DriveBlob
+            && !in_array($driveBlob->state, [DriveBlob::STATE_BLOCKED, DriveBlob::STATE_FAILED, DriveBlob::STATE_PURGING], true);
     }
 
     protected function pauseForScan(): void

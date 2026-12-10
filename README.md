@@ -129,7 +129,9 @@ first, then the broker, then the PHP.
   (`SandboxDriveWorkingCopyListener`). A conflict stays uncommitted and comes back as one note of the next call.
 - **Pull:** at the first call of every turn, and at the next call when the working copy carries ddd-clouddrive's pull
   mark (`DriveWorkingCopiesService::requestPull()`, set by the browser file sink); both consume the mark. A version
-  still in the malware scan is waited for (30 s), else held back with the cursor.
+  still uploaded or in the malware scan is waited for (30 s), else held back with the cursor; so is every change sent
+  without content that can still come in (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`; only
+  blocked, failed or purged content lets the cursor pass), so a fresh download is never lost to `drive get`.
 - **`drive` CLI** in the shell (status, diff, commit, pull, get, pin): its requests are answered by PHP under the
   rights of the conversation's owner.
 - **Config** `config/app/AI/Sandbox/drive.php` (`AI.Sandbox.drive.*`): `thresholdBytes` (own-drive files above stay

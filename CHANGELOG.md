@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- fix(drive): a pull never moves the own drive's cursor past a new file whose content has not come in. Before, only a
+  version whose change carried the state `STAGED` or `PENDING` held the cursor; a fresh download whose blob was still
+  `UPLOADING`, or whose change carried no state, went out without content and was acknowledged. The runner records a
+  new path only with its content, so `drive get` answered `no drive file at this path` and `drive pull` `already up to
+  date` until the file's next version. The wait covers `UPLOADING` too
+  (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`), and any change sent without a URL holds the
+  cursor unless its blob is blocked, failed or purged (`SandboxDriveWorkspaceStoreService::isBlobContentStillComing()`).
+  The runner is unchanged.
+
 ## 0.8.39
 
 - Works beside ddd-agents 0.50 (eval artifact checks, own web downloads): Composer `conflict` now
