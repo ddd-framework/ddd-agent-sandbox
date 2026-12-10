@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.40
 
 - fix(drive): a pull never moves the own drive's cursor past a new file whose content has not come in. Before, only a
   version whose change carried the state `STAGED` or `PENDING` held the cursor; a fresh download whose blob was still
