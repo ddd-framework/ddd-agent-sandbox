@@ -1,57 +1,57 @@
-# Knowledge check 0.8.38
+# Knowledge check 1.0.0
 
-Version: 0.8.38
-Since: v0.8.37
+Version: 1.0.0
+Since: v0.8.38
 
 ## Changelog entries
 
-- **Works beside ddd-agents 0.49** (Composer `conflict` `<0.46.0 || >=0.50.0`, require-dev `^0.49.0`). — README
-  "Agent part" and "Long commands as background jobs" (0.46.x to 0.49.x); SKILL.md › row "Drive store" (ddd-agents
-  0.46 to 0.49) and note "ddd-agents range" (0.46.x to 0.49.x since 0.8.38, the rule "every ddd-agents minor needs a
-  sandbox release"); composer.json `suggest` `^0.46.0 || ^0.47.0 || ^0.48.0 || ^0.49.0`. Suite green against
-  ddd-agents 0.49.0.
+- **BREAKING: env variables renamed, no fallback** (`AGENT_SANDBOX_SERVICE_URL` / `_API_KEY` / `_EXTRA_HEADERS`,
+  `AGENT_SANDBOX_RUNNER_HOST` / `_PORT` → `AI_SANDBOX_*`). Taught by: CHANGELOG `## Unreleased` (table, host steps),
+  `renames.json` (five `envVar` entries, version 1.0.0, for `vendor/bin/ddd-renames`), README (service mode, settings),
+  SKILL.md, the comments of `config/app/AI/Sandbox/runner.php`, `SandboxRunnerClientService::DEFAULT_ENV_NAMES`.
+- **Settings only** (`enabled`, `transport`, `service.pool`, `service.waitSeconds`, `service.tokenTtlSeconds`; their
+  `*Env` keys gone, a host file naming one is ignored): CHANGELOG (with the old variable of each), README, SKILL.md,
+  `config/app/AI/Sandbox/runner.php`, docblocks of `SandboxRunnerClientService::readSettingWithEnvOverride()` /
+  `findEnvNameOfSetting()` (null for a setting). Removed variables are no renames: `ddd-renames` does not list them,
+  the CHANGELOG host step 3 does.
+- **Runner contract 1.0** (`CONTRACT_VERSION` = `MINIMUM_CONTRACT_VERSION` = `1.0.0`; same major from 1.0, same minor
+  while 0.x; a 1.0 package refuses every 0.x runner): README › "Runner contract", `SandboxRunnerContract` docblock,
+  `SandboxCheckRunner` docblock; SKILL.md › "Runner contract" row and the `contract … does not serve this package`
+  symptom row (both updated in this pass). Tested: `SandboxRunnerContractTest` (1.x: later minor accepted, next major
+  and `0.8.38` refused; a 0.x subclass: same minor only, `1.0.0` refused; minimum shares the major; contract equals the
+  package version or the next major's x.0.0).
+- **Object-store messages name `PLATFORM_STORAGE_<STORE>_*`** (`ObjectStorageSettings::getEnvName()` of Core 4.0):
+  CHANGELOG; Core's object-storage knowledge.
+- **Requires ddd 4.0; Composer `conflict` `<1.0.0 || >=2.0.0` for ddd-agents and ddd-clouddrive**: CHANGELOG; README
+  (agent part, drive store, background jobs) and SKILL.md (drive store row, range rule) still named the 0.x ranges —
+  updated in this pass.
 
 ## New symbols
 
-None (no change below `src/` since v0.8.37).
+None since v0.8.38 (`ddd-knowledge-check`: 0 new symbols).
+
+## Trigger questions
+
+| Question | Skill picked |
+|---|---|
+| "After the update to ddd-agent-sandbox 1.0 `AGENT_SANDBOX_ENABLED=1` no longer turns the sandbox on — where does it go?" | `ddd-module-agent-sandbox-specialist` (settings only: `AI.Sandbox.runner.enabled` in config or a stage file) |
+| "`check-runner` says contract 0.8.38 does not serve this package after the PHP update" | `ddd-module-agent-sandbox-specialist` (symptom row: deploy the 1.0 runner image first) |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Done by a session that did not build the change, over `git diff v0.8.37` (working tree) and the `## 0.8.38` entry.
-
-- **Developer skill:** range note and "Drive store" row updated by the change. No new skill; description unchanged
-  (it names no ddd-agents range).
-- **Stale ranges:** grep for "0.48.x", ">=0.49.0", "0.46 to 0.48", `^0.48.0`, "0.46.x to 0.48" outside the changelog
-  and this file: none left (only the intended `suggest` line, which now also lists `^0.49.0`).
-- **ddd-agents 0.49.0 against this package:** the eval drift check (case key `drift`, `AgentEvalDriftCheck`, reason
-  `sourceDrifted`) and the harness-only tool packages (`AgentEvalHarnessPackagesProvider`, tag
-  `ai.agent_eval_harness_packages_provider`, `AgentEvalHarnessPackagesService`) are additive. The sandbox's eval
-  participant `SandboxAgentEvalWorkspaceParticipantService` implements `AgentEvalWorkspaceParticipant`, whose
-  `prepareWorkspaceOfCase()` / `cleanUpWorkspaceOfCase()` are unchanged against 0.48.1; the drive store's
-  `removeDriveTracesOfEvalKey()` uses no changed API. The package offers no harness-only package and calls neither the
-  drift check nor the provider (PHP or `web/`); nothing to adopt.
-- **Version fields (for the release, not changed in this pass):** `composer.json`,
-  `SandboxRunnerContract::CONTRACT_VERSION` (0.8.37 → 0.8.38; `SandboxRunnerContractTest` checks it against
-  `composer.json`), `web/package.json`, `web/i18n-keys.json`, SKILL.md `metadata.version`; `MINIMUM_CONTRACT_VERSION`
-  stays 0.8.0 (no runner change).
-- **ddd-standards / untrusted input:** no code change; no token, link, secret, setting or env variable.
-- **Trigger questions** (fresh-session choice: `ddd-module-agent-sandbox-specialist`, note "ddd-agents range"):
-  - "After moving to ddd-agents 0.50 Composer refuses ddd-agent-sandbox; why?" (range 0.46.x to 0.49.x; a sandbox
-    release widens it)
-  - "Which ddd-agents versions does ddd-agent-sandbox 0.8.38 install beside?" (0.46.x to 0.49.x)
-
-## Review findings
-
-None blocking. Carried over (non-blocking): `SandboxShellMCPPackage::buildCallOutcome()` takes `array $syncResults`
-(`SandboxWorkspaceSyncResult[]`), a list of objects on public surface.
-
-## Release version
-
-0.8.38, a patch: the ddd-agents range moves as for every earlier ddd-agents minor; the runner contract stays (a 0.x
-minor would refuse every deployed 0.8.x runner).
-
-## Runs
-
-- `vendor/bin/phpunit` (ddd-agents 0.49.0 in vendor): 276 tests OK, 1325 assertions.
-- `vendor/bin/ddd-knowledge-check release --since v0.8.37 --dir .` (composer.json version set to 0.8.38 for the run,
-  restored after): 0 new symbols, 193 symbols and 0 links checked, 0 findings, OK.
+- Status: `12d30e4` since v0.8.38 reviewed against the code and `## Unreleased` by a session that did not build it.
+  No blocking finding.
+- Old names: none read anywhere (PHP, config, runner and broker Go code, Dockerfiles, deploy k8s/compose, web); only
+  CHANGELOG and `renames.json` name them. The runner and broker read only their own variables (`BROKER_POLL_INTERVAL`,
+  `DRIVE_SOCKET`, `RUNNER_ALLOW_UNPRIVILEGED`, `TMPDIR`) and are unchanged since v0.8.38.
+- No reader chains two env names: `readSettingWithEnvOverride()` reads one variable, then the configuration;
+  `SandboxServiceRunnerTransportService` reads the one `extraHeaders` variable, then the configuration.
+- `renames.json`: `ddd-renames validate` passes (5 renames, 0 problems; the version warnings vanish with the bump); it
+  covers every renamed variable. The runner's own env is unchanged, so no service-side rename.
+- Skill description: 1,020 characters, quoted, no problem.
+- Tests: PHP 277 OK; web typecheck, 12 tests, `i18n:check` OK.
+- `ddd-standards`: settings moved to config files, only platform values and secrets stay env — matches
+  settings-and-secrets.
+- Non-blocking: a runner built without the `CONTRACT_VERSION` build argument reports `0.7.0-dev`
+  (`runner/version.go`, `runner/Dockerfile`), which a 1.0 package refuses; the release workflow always passes it.
+  The SKILL.md symptom row now says so.
