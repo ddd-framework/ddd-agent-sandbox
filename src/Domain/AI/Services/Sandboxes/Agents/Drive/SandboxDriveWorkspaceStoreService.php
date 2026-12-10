@@ -859,7 +859,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         }
         while (in_array($blobState, static::BLOB_STATES_CONTENT_STILL_COMING, true)) {
             if ($this->scanWaitEndsAt === null || microtime(true) >= $this->scanWaitEndsAt || $this->isBlobScanStuck($blobCreatedAt)) {
-                $this->isChangeHeldBack = true;
+                if ($this->isBlobContentStillComing((int)$changedFile->driveBlobId)) {
+                    $this->isChangeHeldBack = true;
+                }
                 return null;
             }
             $this->pauseForScan();
@@ -876,8 +878,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     /**
      * Whether a blob's content may still become readable for the sandbox: it exists and is uploaded, staged, pending,
-     * released or scan-failed (a read raced its state). Blocked, failed and purged blobs never come in: holding the
-     * cursor for them would send their change on every pull forever.
+     * released or scan-failed (a read raced its state). Blocked, failed and purged blobs never come in, and neither does
+     * an upload past its expiry ({@see DriveBlob::$expiresAt}: the drive refuses to resume it): holding the cursor for
+     * them would send their change on every pull forever.
      */
     protected function isBlobContentStillComing(int $driveBlobId): bool
     {
@@ -885,8 +888,14 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             return false;
         }
         $driveBlob = $this->getDriveBlobsService()->find($driveBlobId, false);
-        return $driveBlob instanceof DriveBlob
-            && !in_array($driveBlob->state, [DriveBlob::STATE_BLOCKED, DriveBlob::STATE_FAILED, DriveBlob::STATE_PURGING], true);
+        if (!$driveBlob instanceof DriveBlob
+            || in_array($driveBlob->state, [DriveBlob::STATE_BLOCKED, DriveBlob::STATE_FAILED, DriveBlob::STATE_PURGING], true)
+        ) {
+            return false;
+        }
+        return !($driveBlob->state === DriveBlob::STATE_UPLOADING
+            && isset($driveBlob->expiresAt)
+            && $driveBlob->expiresAt->getTimestamp() <= time());
     }
 
     protected function pauseForScan(): void

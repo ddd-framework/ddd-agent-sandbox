@@ -33,7 +33,7 @@ Done by a session that did not build the change, over `git diff v0.8.39` and the
 
 ## Review findings
 
-- (a) BLOCKING: the cursor can be held forever. A blob that stays `UPLOADING` for good (a crashed upload or copy whose
+- (a) FIXED before the tag (was blocking): the cursor could be held forever. A blob that stays `UPLOADING` for good (a crashed upload or copy whose
   version already references it) is never released: the server sweep skips every blob a version references
   (ddd-clouddrive-server `DriveMaintenanceService::sweepBlobs()`), and nothing moves an expired `UPLOADING` blob on.
   In the pull, `isBlobScanStuck()` only ends the wait, the change is still held
@@ -42,7 +42,8 @@ Done by a session that did not build the change, over `git diff v0.8.39` and the
   (src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php:871-872, :889). The hold is
   per working copy (`buildAcknowledgedCursor()`), so every later change is sent again at every pull, and past
   `MAX_PULL_PAGES` × `DriveWorkingCopiesService::MAX_CHANGES_PER_PAGE` later changes the newest are never read.
-  Proposed minimal fix (not built): an `UPLOADING` blob past its `DriveBlob::$expiresAt` (the drive's
+  Fix built as proposed (`isBlobContentStillComing()` answers false for an `UPLOADING` blob past its expiry; the stuck
+  branch holds only while the content can still come; test case "uploading past its expiry: never comes in"). Proposal was: an `UPLOADING` blob past its `DriveBlob::$expiresAt` (the drive's
   `unfinishedUploadExpiryHours`, after which the server refuses to resume it) never comes in, so
   `isBlobContentStillComing()` answers false for it, and the stuck branch at :861 sets
   `$this->isChangeHeldBack = $this->isBlobContentStillComing((int)$changedFile->driveBlobId)` instead of `true`;

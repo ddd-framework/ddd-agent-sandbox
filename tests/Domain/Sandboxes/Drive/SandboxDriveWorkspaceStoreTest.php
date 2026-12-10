@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Domain\Sandboxes\Drive;
 
+use DDD\Infrastructure\Base\DateTime\DateTime;
 use DDD\Domain\CloudDrive\Services\AI\External\ExternalDriveAgentStoreService;
 use DDD\Domain\AI\Entities\Drives\AgentDriveMount;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
@@ -171,13 +172,19 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
             'uploading, carried by the change' => [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_UPLOADING, null, 0],
             'pending, no state carried or known' => [DriveBlob::STATE_PENDING, null, null, 0],
             'blocked: never comes in' => [DriveBlob::STATE_BLOCKED, DriveBlob::STATE_BLOCKED, DriveBlob::STATE_BLOCKED, 46],
-        ] as $caseName => [$blobState, $carriedState, $versionState, $expectedCursor]) {
+            'uploading past its expiry: never comes in' => [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_UPLOADING, null, 46, true],
+        ] as $caseName => $case) {
+            [$blobState, $carriedState, $versionState, $expectedCursor] = $case;
+            $isUploadExpired = $case[4] ?? false;
             $driveStore = new TestableSandboxDriveWorkspaceStoreService();
             $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
             $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
             $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
             $ownWorkingCopy = $driveStore->getWorkingCopyOfKey('space-3');
             $downloadedBlob = $driveStore->fakeDriveBlobsService->addBlob(7, hash('sha256', 'logo'), 4, $blobState);
+            if ($isUploadExpired) {
+                $downloadedBlob->expiresAt = DateTime::fromTimestamp(time() - 60);
+            }
             $downloadedFile = $this->buildFile('.agent/web/example.org/logo.svg', 31, 701, (int)$downloadedBlob->id, hash('sha256', 'logo'), 4);
             $downloadedFile->blobState = $carriedState;
             if ($versionState !== null) {

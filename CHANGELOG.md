@@ -9,7 +9,9 @@
   date` until the file's next version. The wait covers `UPLOADING` too
   (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`), and any change sent without a URL holds the
   cursor unless its blob is blocked, failed or purged (`SandboxDriveWorkspaceStoreService::isBlobContentStillComing()`).
-  The runner is unchanged.
+  An `UPLOADING` blob past its expiry (`DriveBlob::$expiresAt`, the drive's `unfinishedUploadExpiryHours`) never
+  comes in either, so a crashed upload stops holding the cursor once it expires; a wait that ends at the scan budget
+  or a stuck scan holds only while the content can still come. The runner is unchanged.
 
 ## 0.8.39
 
