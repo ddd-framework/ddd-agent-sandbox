@@ -10,24 +10,36 @@ use PHPUnit\Framework\TestCase;
 
 class SandboxRunnerContractTest extends TestCase
 {
-    public function testWhileTheMajorIsZeroTheMinorMustMatchTheContract(): void
+    public function testFromOneOnTheMajorMustMatchTheContract(): void
     {
         [$contractMajor, $contractMinor] = array_map('intval', explode('.', SandboxRunnerContract::CONTRACT_VERSION));
-        $sameMinor = $contractMajor . '.' . $contractMinor;
+        self::assertGreaterThanOrEqual(1, $contractMajor);
         self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion(SandboxRunnerContract::CONTRACT_VERSION));
         self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion(SandboxRunnerContract::MINIMUM_CONTRACT_VERSION));
-        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($sameMinor . '.0'));
-        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($sameMinor . '.27'));
-        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($sameMinor . '.3-rc.1'));
-        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . ($contractMinor - 1) . '.9'));
-        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . ($contractMinor + 1) . '.0'));
-        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion(($contractMajor + 1) . '.' . $contractMinor . '.0'));
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . $contractMinor . '.27'));
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . ($contractMinor + 1) . '.0'), 'a later minor of the same major');
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . $contractMinor . '.3-rc.1'));
+        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion(($contractMajor + 1) . '.0.0'));
+        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.8.38'), 'a 0.x runner is refused');
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.0.0-dev'));
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion(null));
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('latest'));
     }
 
-    public function testTheMinimumKeepsTheContractsMinorWhileZeroX(): void
+    public function testWhileTheMajorIsZeroTheMinorMustMatchTheContract(): void
+    {
+        $zeroMajorContract = new class extends SandboxRunnerContract {
+            public const string CONTRACT_VERSION = '0.8.38';
+            public const string MINIMUM_CONTRACT_VERSION = '0.8.0';
+        };
+        self::assertTrue($zeroMajorContract::isCompatibleContractVersion('0.8.0'));
+        self::assertTrue($zeroMajorContract::isCompatibleContractVersion('0.8.40'));
+        self::assertFalse($zeroMajorContract::isCompatibleContractVersion('0.7.9'));
+        self::assertFalse($zeroMajorContract::isCompatibleContractVersion('0.9.0'));
+        self::assertFalse($zeroMajorContract::isCompatibleContractVersion('1.0.0'));
+    }
+
+    public function testTheMinimumSharesTheContractsMajor(): void
     {
         [$contractMajor, $contractMinor] = array_map('intval', explode('.', SandboxRunnerContract::CONTRACT_VERSION));
         [$minimumMajor, $minimumMinor] = array_map('intval', explode('.', SandboxRunnerContract::MINIMUM_CONTRACT_VERSION));
@@ -41,7 +53,7 @@ class SandboxRunnerContractTest extends TestCase
     /**
      * At a release the constant is the package version (the release workflow refuses anything else). Between releases
      * composer.json keeps the last released version (only the release sets it) while the constant may already name the
-     * contract being built: never older than the package, at most the next minor or patch.
+     * contract being built: never older than the package, at most the next minor or patch, or the next major's x.0.0.
      */
     public function testTheContractVersionIsThePackageVersionOrTheOneBeingBuilt(): void
     {
@@ -50,6 +62,11 @@ class SandboxRunnerContractTest extends TestCase
         self::assertGreaterThanOrEqual(0, version_compare(SandboxRunnerContract::CONTRACT_VERSION, $packageVersion));
         [$packageMajor, $packageMinor] = array_map('intval', explode('.', $packageVersion));
         [$contractMajor, $contractMinor] = array_map('intval', explode('.', SandboxRunnerContract::CONTRACT_VERSION));
+        if ($contractMajor === $packageMajor + 1) {
+            // the next major being built: its first version
+            self::assertSame(SandboxRunnerContract::CONTRACT_VERSION, $contractMajor . '.0.0');
+            return;
+        }
         self::assertSame($packageMajor, $contractMajor);
         self::assertLessThanOrEqual($packageMinor + 1, $contractMinor);
     }

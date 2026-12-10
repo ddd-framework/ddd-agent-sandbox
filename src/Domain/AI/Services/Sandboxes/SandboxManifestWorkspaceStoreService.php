@@ -6,6 +6,7 @@ namespace DDD\Domain\AI\Services\Sandboxes;
 
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifest;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
+use DDD\Infrastructure\ObjectStorage\ObjectStorageSettings;
 use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Libs\Config;
@@ -463,7 +464,7 @@ class SandboxManifestWorkspaceStoreService extends Service implements SandboxWor
         $objectStorageService = DDDService::instance()->getService(ObjectStorageService::class);
         $objectStorage = $objectStorageService->getObjectStorage($storeName);
         if ($objectStorage === null) {
-            throw new InternalErrorException('The object store "' . $storeName . '" of the sandbox workspaces is not configured (OBJECT_STORAGE_' . strtoupper(str_replace('-', '_', $storeName)) . '_*)');
+            throw new InternalErrorException('The object store "' . $storeName . '" of the sandbox workspaces is not configured (' . ObjectStorageSettings::getEnvName($storeName, '*') . ')');
         }
         return $objectStorage;
     }

@@ -36,24 +36,25 @@ libraries, file tools — without network and without access to anything but its
    (`kubectl apply -k deploy/sandbox/<stage>`). The nodes need gVisor (RuntimeClass `gvisor`) and a StorageClass
    `sandbox-workspace` with a hard size limit per volume; the pods pull with the `ghcr-pull` secret.
 3. Configuration (each file replaces the module's file as a whole, keep every key):
-   - `config/app/AI/Sandbox/runner.php`: `enabled` / `AGENT_SANDBOX_ENABLED`, `host` / `AGENT_SANDBOX_RUNNER_HOST`
-     (the headless Service, e.g. `sandbox-runner.sandbox.svc.cluster.local`), `port` / `AGENT_SANDBOX_RUNNER_PORT`,
+   - `config/app/AI/Sandbox/runner.php`: `enabled` (a setting), `host` / `AI_SANDBOX_RUNNER_HOST`
+     (the headless Service, e.g. `sandbox-runner.sandbox.svc.cluster.local`), `port` / `AI_SANDBOX_RUNNER_PORT`,
      `pools`, `cacheGroup` (shared across hosts, Redis), `timezone`, timeout caps, `network`, `toolkitNote`, `deploy`;
-     `transport` / `AGENT_SANDBOX_RUNNER_TRANSPORT` (`direct` or `service`) and `service.{url, apiKey, pool,
-     extraHeaders, waitSeconds, tokenTtlSeconds}` (env `AGENT_SANDBOX_SERVICE_URL`, `…_API_KEY`, `…_POOL`,
-     `…_EXTRA_HEADERS` as a JSON object, `…_WAIT_SECONDS`, `…_TOKEN_TTL_SECONDS`; the env names apply also when a host's
-     file lacks the keys). See "Transports" below.
+     `transport` (`direct` or `service`) and `service.{url, apiKey, pool, extraHeaders, waitSeconds,
+     tokenTtlSeconds}` (env `AI_SANDBOX_SERVICE_URL`, `…_API_KEY`, `…_EXTRA_HEADERS` as a JSON object; the env names
+     apply also when a host's file lacks the keys). `enabled`, `transport`, `service.pool`, `service.waitSeconds` and
+     `service.tokenTtlSeconds` are settings: config only (a value per stage in a stage file), never env. See
+     "Transports" below.
    - `config/app/AI/Sandbox/workspaces.php`: `store` (`manifest` or `drive`), `objectStore` (`sandbox-workspaces`), `keyPrefix`,
      `idleReleaseSeconds`, `maxSyncedFileBytes`, `uploadInBackground`, `storedWorkspaceQuotaBytes`, the state note,
      the content cache, `preloadDirectory`.
-   - An object store `sandbox-workspaces` (`config/app/Common/ObjectStorage.php`, `OBJECT_STORAGE_SANDBOX_WORKSPACES_*`).
+   - An object store `sandbox-workspaces` (`config/app/Common/ObjectStorage.php`, `PLATFORM_STORAGE_SANDBOX_WORKSPACES_*`).
 4. In the deploy: `app:agent-sandbox:check-runner` (exit 1 on a problem) and `app:agent-sandbox:seed` (the preload).
    The seed writes the drive library space whatever the sandbox's state; it skips the preload workspace with a note and
    exits 0 while the sandbox is disabled or the workspaces' object store is not configured (it names what to set), so
    it can stay in the deploy of a host without the sandbox. An error of a configured store still exits 1.
 5. The table `SandboxActionLogEntries` through the schema diff (`app:entity:show-sql SandboxActionLogEntry`). Only
    needed while the sandbox is on: ddd-agents' (≥ 0.5.0) `app:agent:check-installation` does not require it while
-   `AI.Sandbox.runner.enabled` (or AGENT_SANDBOX_ENABLED) is off.
+   `AI.Sandbox.runner.enabled` is off.
 6. Two worker loops: `app:agent-sandbox:sessions --sweep` every minute and `app:agent-sandbox:sessions --expire` once
    a day. Before a runner rollout: `app:agent-sandbox:sessions --offload`.
 7. Admin: one controller with `use SandboxesControllerTrait;` (operators only; the access hook
@@ -314,8 +315,8 @@ no redirects; `Idempotency-Key` headers are stripped by the edge.
 ## Runner contract
 
 `runner/README.md`. `SandboxRunnerContract::CONTRACT_VERSION` equals the package version; compatible is the same major
-as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION`, and while the major is 0 the same minor as
-`CONTRACT_VERSION` (the minimum is raised with every 0.x minor). With a store other than the manifest
+as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (from 1.0 on a minor only adds; a 1.x package refuses
+every 0.x runner); while the major was 0, also the same minor as `CONTRACT_VERSION`. With a store other than the manifest
 store `check-runner` requires the capability `drive`. A minor that changes the runner protocol (0.6.0: the
 working-copy token of the drive store; 0.7.0: the service mode and `restoreState`) is rolled out runner first, then
 PHP: `check-runner` refuses a 0.6.x runner beside 0.7 and a 0.7 runner beside 0.6.x (a dev runner reports `0.7.0-dev`). Over the `service` transport the check

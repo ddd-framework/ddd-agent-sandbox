@@ -1,0 +1,37 @@
+{
+    "$schema": "https://raw.githubusercontent.com/ddd-framework/ddd/main/tools/Renames/renames.schema.json",
+    "format": 1,
+    "package": "mgamadeus/ddd-agent-sandbox",
+    "renames": [
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_SANDBOX_SERVICE_URL",
+            "new": "AI_SANDBOX_SERVICE_URL"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_SANDBOX_SERVICE_API_KEY",
+            "new": "AI_SANDBOX_SERVICE_API_KEY"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_SANDBOX_RUNNER_HOST",
+            "new": "AI_SANDBOX_RUNNER_HOST"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_SANDBOX_RUNNER_PORT",
+            "new": "AI_SANDBOX_RUNNER_PORT"
+        },
+        {
+            "version": "1.0.0",
+            "kind": "envVar",
+            "old": "AGENT_SANDBOX_SERVICE_EXTRA_HEADERS",
+            "new": "AI_SANDBOX_SERVICE_EXTRA_HEADERS"
+        }
+    ]
+}

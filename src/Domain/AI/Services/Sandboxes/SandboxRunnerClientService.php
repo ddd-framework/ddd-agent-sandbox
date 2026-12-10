@@ -26,7 +26,7 @@ use GuzzleHttp\Exception\GuzzleException;
 
 /**
  * The one entry to the sandbox runners. Two transports ({@see SandboxRunnerTransport}), chosen by
- * `AI.Sandbox.runner.transport` (env AGENT_SANDBOX_RUNNER_TRANSPORT) for new sessions and per session by its handle:
+ * the setting `AI.Sandbox.runner.transport` for new sessions and per session by its handle:
  *
  * - `direct` (default, the transport of 0.6): the runner pods behind a headless Service. {@see resolveRunnerAddresses()}
  *   answers one address per pod, a session is claimed on one of them (`claimSession()`), every later call goes there.
@@ -58,16 +58,18 @@ class SandboxRunnerClientService extends Service
     /** @var int The events a runner keeps per session (its ring buffer) */
     public const int MAX_SESSION_EVENTS = SandboxHttpTransportService::MAX_SESSION_EVENTS;
 
-    /** @var string[] The env variable of a setting when the configuration names none (a host's runner.php of 0.6
-     * replaces the module's file whole and lacks the keys of the service transport), by setting name */
+    /**
+     * @var string[] The values of `AI.Sandbox.runner` an env variable may replace, with the variable read when the
+     *      configuration names none (`<name>Env`), by setting name: the platform values (where the runners and the
+     *      service are) and the secrets (the API key, the gateway headers). Every other key is a setting: read from
+     *      the configuration only, never from the environment.
+     */
     public const array DEFAULT_ENV_NAMES = [
-        'transport' => 'AGENT_SANDBOX_RUNNER_TRANSPORT',
-        'service.url' => 'AGENT_SANDBOX_SERVICE_URL',
-        'service.apiKey' => 'AGENT_SANDBOX_SERVICE_API_KEY',
-        'service.pool' => 'AGENT_SANDBOX_SERVICE_POOL',
-        'service.extraHeaders' => 'AGENT_SANDBOX_SERVICE_EXTRA_HEADERS',
-        'service.waitSeconds' => 'AGENT_SANDBOX_SERVICE_WAIT_SECONDS',
-        'service.tokenTtlSeconds' => 'AGENT_SANDBOX_SERVICE_TOKEN_TTL_SECONDS',
+        'host' => 'AI_SANDBOX_RUNNER_HOST',
+        'port' => 'AI_SANDBOX_RUNNER_PORT',
+        'service.url' => 'AI_SANDBOX_SERVICE_URL',
+        'service.apiKey' => 'AI_SANDBOX_SERVICE_API_KEY',
+        'service.extraHeaders' => 'AI_SANDBOX_SERVICE_EXTRA_HEADERS',
     ];
 
     /** @var SandboxRunnerTransport[] transports set for this instance (tests, a host's own), by transport name */
@@ -78,13 +80,14 @@ class SandboxRunnerClientService extends Service
     // ---------------------------------------------------------------------------------------------------------------
 
     /**
-     * The transport new sessions are claimed over: `AI.Sandbox.runner.transport`, replaced by its env variable.
+     * The transport new sessions are claimed over: the setting `AI.Sandbox.runner.transport`.
      *
      * @return string direct or service
      */
     public function getTransportName(): string
     {
-        $transportName = strtolower(trim((string)(static::readSettingWithEnvOverride('transport') ?? SandboxRunnerHandle::TRANSPORT_DIRECT)));
+        $configuredTransportName = Config::get('AI.Sandbox.runner.transport');
+        $transportName = strtolower(trim(is_string($configuredTransportName) ? $configuredTransportName : SandboxRunnerHandle::TRANSPORT_DIRECT));
         return in_array($transportName, SandboxRunnerHandle::TRANSPORTS, true) ? $transportName : SandboxRunnerHandle::TRANSPORT_DIRECT;
     }
 
@@ -161,7 +164,7 @@ class SandboxRunnerClientService extends Service
         $runnerPool = $this->getRunnerPool($poolName);
         $runnerPort = $runnerPool->port;
         if ($runnerPool->host === '') {
-            throw SandboxRunnerException::fromRunner(0, SandboxRunnerException::UNREACHABLE, 'no runner host is configured (AI.Sandbox.runner.host, AGENT_SANDBOX_RUNNER_HOST)');
+            throw SandboxRunnerException::fromRunner(0, SandboxRunnerException::UNREACHABLE, 'no runner host is configured (AI.Sandbox.runner.host, AI_SANDBOX_RUNNER_HOST)');
         }
         $ipAddresses = filter_var($runnerPool->host, FILTER_VALIDATE_IP) !== false ? [$runnerPool->host] : gethostbynamel($runnerPool->host);
         if ($ipAddresses === false || $ipAddresses === []) {
@@ -495,20 +498,20 @@ class SandboxRunnerClientService extends Service
     }
 
     /**
-     * Whether the sandbox may be used: `AI.Sandbox.runner.enabled`, replaced by its env variable (`enabledEnv`,
-     * AGENT_SANDBOX_ENABLED) when that is set.
+     * Whether the sandbox may be used: the setting `AI.Sandbox.runner.enabled` (a value per stage in a stage file).
      *
      * @return bool
      */
     public function isSandboxEnabled(): bool
     {
-        return (bool)static::readSettingWithEnvOverride('enabled');
+        return (bool)Config::get('AI.Sandbox.runner.enabled');
     }
 
     /**
-     * A setting of `AI.Sandbox.runner`, replaced by the env variable `<name>Env` names when that variable is set.
+     * A value of `AI.Sandbox.runner`, replaced by its env variable when that is set and the value is one an env
+     * variable may replace ({@see DEFAULT_ENV_NAMES}); every other key is read from the configuration only.
      *
-     * @param string $settingName enabled, host, port, transport, or a dotted name below it (`service.url`)
+     * @param string $settingName host, port, service.url, service.apiKey, or a setting (`enabled`, `service.pool`, …)
      * @return bool|int|float|string|null
      */
     public static function readSettingWithEnvOverride(string $settingName): bool|int|float|string|null
@@ -525,13 +528,17 @@ class SandboxRunnerClientService extends Service
     }
 
     /**
-     * The env variable that replaces a setting: `<name>Env` of the configuration, else {@see DEFAULT_ENV_NAMES}.
+     * The env variable that replaces a value: `<name>Env` of the configuration, else {@see DEFAULT_ENV_NAMES}; null for
+     * a setting (a key outside {@see DEFAULT_ENV_NAMES}), whatever a `<name>Env` key of the configuration says.
      *
      * @param string $settingName
      * @return string|null
      */
     public static function findEnvNameOfSetting(string $settingName): ?string
     {
+        if (!array_key_exists($settingName, static::DEFAULT_ENV_NAMES)) {
+            return null;
+        }
         $envVariableName = Config::get('AI.Sandbox.runner.' . $settingName . 'Env');
         if (is_string($envVariableName) && $envVariableName !== '') {
             return $envVariableName;

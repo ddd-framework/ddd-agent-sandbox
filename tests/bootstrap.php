@@ -37,9 +37,9 @@ if (!defined('APP_ROOT_DIR')) {
     define('APP_ROOT_DIR', dirname(__DIR__));
 }
 
-// inside a host (a pod's environment) the host's cache settings must not reach the suite: it uses Core's defaults
+// inside a host (a pod's environment) the host's cache values must not reach the suite: it uses Core's defaults
 foreach (array_keys(array_merge($_ENV, $_SERVER, getenv())) as $environmentVariableName) {
-    if (is_string($environmentVariableName) && str_starts_with($environmentVariableName, 'CACHE_')) {
+    if (is_string($environmentVariableName) && str_starts_with($environmentVariableName, 'PLATFORM_CACHE_')) {
         unset($_ENV[$environmentVariableName], $_SERVER[$environmentVariableName]);
         putenv($environmentVariableName);
     }
@@ -51,11 +51,8 @@ if (in_array(getenv('DDD_AGENTS_TEST_DRIVER'), ['pdo_mysql', 'pdo_pgsql'], true)
     return;
 }
 
-// entities with lazy relations read the application's default repository type (the drive tests build such entities)
-if (getenv('LAZYLOAD_DEFAULT_REPO_TYPE') === false) {
-    putenv('LAZYLOAD_DEFAULT_REPO_TYPE=DB');
-    $_ENV['LAZYLOAD_DEFAULT_REPO_TYPE'] = 'DB';
-}
+// entities with lazy relations read the application's default repository type (the drive tests build such entities):
+// the setting Base.LazyLoad.defaultRepoType, which is DB without a config root
 
 class AgentSandboxTestContainer extends Container
 {

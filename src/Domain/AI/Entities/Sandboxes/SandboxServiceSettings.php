@@ -45,10 +45,10 @@ class SandboxServiceSettings
     {
         $missingSettings = [];
         if (trim($this->url) === '') {
-            $missingSettings[] = 'AI.Sandbox.runner.service.url (AGENT_SANDBOX_SERVICE_URL)';
+            $missingSettings[] = 'AI.Sandbox.runner.service.url (AI_SANDBOX_SERVICE_URL)';
         }
         if (trim($this->apiKey) === '') {
-            $missingSettings[] = 'AI.Sandbox.runner.service.apiKey (AGENT_SANDBOX_SERVICE_API_KEY)';
+            $missingSettings[] = 'AI.Sandbox.runner.service.apiKey (AI_SANDBOX_SERVICE_API_KEY)';
         }
         return $missingSettings;
     }

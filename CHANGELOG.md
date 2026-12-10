@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+**BREAKING: major release 1.0.0.** The env variables the package reads have new names, the settings are read from
+config only, and the runner contract is 1.0: a 1.0 package refuses every 0.x runner. Old env names are not read beside
+the new ones (no alias, no fallback). The renames ship in `renames.json` (kind `envVar`); `vendor/bin/ddd-renames`
+finds and rewrites them in an application. Requires mgamadeus/ddd 4.0; beside ddd-agents 1.x and ddd-clouddrive 1.x
+(Composer `conflict`: `<1.0.0 || >=2.0.0` for both).
+
+- **Renamed env variables:**
+
+  | Old | New |
+  |---|---|
+  | `AGENT_SANDBOX_SERVICE_URL` / `_API_KEY` | `AI_SANDBOX_SERVICE_URL` / `_API_KEY` |
+  | `AGENT_SANDBOX_SERVICE_EXTRA_HEADERS` | `AI_SANDBOX_SERVICE_EXTRA_HEADERS` |
+  | `AGENT_SANDBOX_RUNNER_HOST` / `_PORT` | `AI_SANDBOX_RUNNER_HOST` / `_PORT` |
+
+- **Settings only, no env variable any more:** `AI.Sandbox.runner.enabled` (was `AGENT_SANDBOX_ENABLED`),
+  `.transport` (`AGENT_SANDBOX_RUNNER_TRANSPORT`), `.service.pool` (`AGENT_SANDBOX_SERVICE_POOL`),
+  `.service.waitSeconds` (`AGENT_SANDBOX_SERVICE_WAIT_SECONDS`), `.service.tokenTtlSeconds`
+  (`AGENT_SANDBOX_SERVICE_TOKEN_TTL_SECONDS`); their `*Env` keys are gone from `config/app/AI/Sandbox/runner.php` and a
+  host file that still names one is not read for it. Only the platform values and secrets keep an env variable
+  (`SandboxRunnerClientService::DEFAULT_ENV_NAMES`: `host`, `port`, `service.url`, `service.apiKey`,
+  `service.extraHeaders`). A value per stage goes into a stage file (`config/app/@stages/<APP_STAGE>/AI/Sandbox/runner.php`).
+- **Runner contract 1.0.** `SandboxRunnerContract::CONTRACT_VERSION` and `MINIMUM_CONTRACT_VERSION` are `1.0.0`. From
+  1.0 on a runner is compatible with the same MAJOR and at least the minimum (a minor only adds); while the major was
+  0 it had to share the minor. **Redeploy the runner with the 1.0 image before or together with the PHP release**: a
+  0.8 runner is refused (`app:agent-sandbox:check-runner` exits 1, sessions are not claimed).
+- Messages that name an object store's variables use Core's `PLATFORM_STORAGE_<STORE>_*` (`ObjectStorageSettings::getEnvName()`).
+
+Host steps:
+
+1. Take Core 4.0 first (its changelog and `references/ddd-4.0-migration.md`), with ddd-agents 1.0 and
+   ddd-clouddrive 1.0.
+2. Rename the variables in `.env`, `.env.local`, CI and container values and the secret-manager entries after the
+   table; `vendor/bin/ddd-renames` lists every hit in the repository, `--apply` writes them; the cluster and the secret
+   manager are renamed by hand.
+3. Move `enabled`, `transport`, `service.pool`, `service.waitSeconds`, `service.tokenTtlSeconds` from the env into
+   `config/app/AI/Sandbox/runner.php` (or a stage file) and delete their env lines.
+4. Redeploy the runner (image of the 1.0 tag) with the release; the runner's own env is unchanged.
+
 ## 0.8.38
 
 - Works beside ddd-agents 0.49 (eval drift check): Composer `conflict` now `<0.46.0 || >=0.50.0`, require-dev

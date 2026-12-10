@@ -30,9 +30,10 @@ agent's shell tools and document skills. Full guide: skill `ddd-module-agent-san
 
 - Conventions of Core apply: no `private` / `final`, services from the container, typed VOs instead of struct-shaped
   arrays (the raw runner answers `array<string, mixed>` of the client are the wire contract), `declare(strict_types=1)`.
-- `SandboxRunnerContract::CONTRACT_VERSION` = the package version (the release workflow checks it); while the major is
-  0 a minor may break the contract: runner first, then PHP (with the sandbox service: runner → broker → PHP). The
-  broker image carries the same version.
+- `SandboxRunnerContract::CONTRACT_VERSION` = the package version (the release workflow checks it); from 1.0 on a
+  runner is compatible by MAJOR (a minor only adds, `MINIMUM_CONTRACT_VERSION` shares the major), a new major breaks
+  the contract: runner first, then PHP (with the sandbox service: runner → broker → PHP). The broker image carries the
+  same version.
 - `DBSandboxActionLogEntryModel.php` is generated (`app:generate-doctrine-models-for-entities`); never edit it.
 - Untrusted input: `config/untrusted-sinks-allowlist.php` + `tests/UntrustedSinkScanTest.php`.
 - Versions in lockstep: `composer.json` = `web/package.json` = the tag `vX.Y.Z`.

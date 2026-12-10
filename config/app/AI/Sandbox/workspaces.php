@@ -11,7 +11,7 @@ return [
     // the workspace store: 'manifest' (built in: manifest and contents by sha256 in an object store) or the name of
     // another registered SandboxWorkspaceStore
     'store' => 'manifest',
-    // the object store of the manifest store (config/app/Common/ObjectStorage.php, OBJECT_STORAGE_<NAME>_*)
+    // the object store of the manifest store (config/app/Common/ObjectStorage.php, PLATFORM_STORAGE_<STORE>_*)
     'objectStore' => 'sandbox-workspaces',
     // the key prefix inside that object store
     'keyPrefix' => 'sandbox-workspaces/',

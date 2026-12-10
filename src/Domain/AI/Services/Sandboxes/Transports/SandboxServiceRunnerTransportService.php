@@ -1032,7 +1032,9 @@ class SandboxServiceRunnerTransportService extends SandboxHttpTransportService i
     // ---------------------------------------------------------------------------------------------------------------
 
     /**
-     * The settings of `AI.Sandbox.runner.service`, each replaced by its env variable (`<name>Env`) when that is set.
+     * The settings of `AI.Sandbox.runner.service`: `url`, `apiKey` and `extraHeaders` replaced by their env variables
+     * (`AI_SANDBOX_SERVICE_URL`, `…_API_KEY`, `…_EXTRA_HEADERS`) when those are set; `pool`, `waitSeconds` and
+     * `tokenTtlSeconds` are settings (configuration only).
      *
      * @return SandboxServiceSettings
      */

@@ -42,8 +42,9 @@ metadata:
 
 ## Rules
 
-- Transport: `AI.Sandbox.runner.transport` (`AGENT_SANDBOX_RUNNER_TRANSPORT`) = `direct` (default) or `service`
-  (`service.url` / `AGENT_SANDBOX_SERVICE_URL`, `service.apiKey` / `…_API_KEY`, `pool`, `extraHeaders` (JSON in env),
+- Transport: the setting `AI.Sandbox.runner.transport` = `direct` (default) or `service`
+  (`service.url` / `AI_SANDBOX_SERVICE_URL`, `service.apiKey` / `…_API_KEY`, `pool`, `extraHeaders` (JSON in env
+  `AI_SANDBOX_SERVICE_EXTRA_HEADERS`),
   `waitSeconds` (8 behind a 10-s gateway), `tokenTtlSeconds`). A session keeps the transport of its claim until it
   ends; switching back is the rollback. `TOKEN_EXPIRED` and `TOKEN_INVALID` refresh the token once (a second refusal
   is thrown); `429 RATE_LIMITED` is waited for (at most 60 s per call). "Not sent" is only the own connection that
@@ -125,8 +126,8 @@ metadata:
 
 | Symptom | Check |
 |---|---|
-| `no runner host is configured` | `AGENT_SANDBOX_RUNNER_HOST` / `AI.Sandbox.runner.host` |
-| `the sandbox service is not configured` | transport `service` without `AGENT_SANDBOX_SERVICE_URL` / `AGENT_SANDBOX_SERVICE_API_KEY` |
+| `no runner host is configured` | `AI_SANDBOX_RUNNER_HOST` / `AI.Sandbox.runner.host` |
+| `the sandbox service is not configured` | transport `service` without `AI_SANDBOX_SERVICE_URL` / `AI_SANDBOX_SERVICE_API_KEY` |
 | `check-runner` (service): `API … does not serve this package` | the service or a pool's runner reports another major than `SandboxServiceContract::API_VERSION` |
 | a command answers `NO_ANSWER` "the sandbox ended while the command … ran" | the sandbox went away during the command (410 while following): not repeated; the next call creates and restores |
 | every call `UNAUTHENTICATED` / `TOKEN_INVALID` (service) | the API key is wrong, or `TOKEN_INVALID` stays after the one refresh (the sandbox's token generation was revoked): release the session |
@@ -141,8 +142,8 @@ metadata:
 | the agent polls a running background command or sets wake-ups for it | the host overrides `Agent.Sandbox.Shell` with a stale copy: copy the package's new wording |
 | an own `SandboxLiveWorkspaceStore` fails to load after 0.8 (signature mismatch) | add the optional `?callable $continueExec` to `answerPausedCommand()` and continue through it when given |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
-| `The object store "sandbox-workspaces" … is not configured` | `OBJECT_STORAGE_SANDBOX_WORKSPACES_*` |
-| tools answer "sandbox is not enabled" | `AGENT_SANDBOX_ENABLED=true` |
+| `The object store "sandbox-workspaces" … is not configured` | `PLATFORM_STORAGE_SANDBOX_WORKSPACES_*` |
+| tools answer "sandbox is not enabled" | `AI.Sandbox.runner.enabled` true (a stage file) |
 | admin screen "No sandbox runner is configured" | the runner host of the PHP process serving the admin API |
 | a drive workspace stays in the manifest store | the agent space has no own drive (link table, host resolver), or the key was made from files |
 | `the runner has no transfer proxy` in the log | `RUNNER_TRANSFER_PROXY_URL` on the runner pods (drive store only) |

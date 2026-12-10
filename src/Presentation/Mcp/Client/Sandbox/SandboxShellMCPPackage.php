@@ -86,8 +86,8 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  * MCPToolReturnsUntrustedContent and their results are screened.
  *
  * Gated: the account right `useSandbox` ({@see SandboxAccountRights::USE_SANDBOX}, granted by ddd-agents' `AI.accountRights`),
- * admins with access to all resources only, and only while the sandbox is enabled (`AI.Sandbox.runner.enabled`,
- * AGENT_SANDBOX_ENABLED). A host narrows it further with a gate in its skillRequirements.php; a host that opens it to
+ * admins with access to all resources only, and only while the sandbox is enabled (the setting
+ * `AI.Sandbox.runner.enabled`). A host narrows it further with a gate in its skillRequirements.php; a host that opens it to
  * other accounts overrides the package (same-path subclass) and answers for what its accounts may run.
  */
 #[MCPRequiresAdminWithAccessToAllResources]

@@ -35,6 +35,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxDriveSaveIncompleteException;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
+use DDD\Infrastructure\ObjectStorage\ObjectStorageSettings;
 use DDD\Infrastructure\Cache\Cache;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Domain\AI\Exceptions\Conversations\AgentToolCallRefusedTemporarilyException;
@@ -437,15 +438,15 @@ class SandboxWorkspacesService extends Service
     public function findPreloadWorkspaceSeedSkipNote(): ?string
     {
         if (!$this->getSandboxRunnerClientService()->isSandboxEnabled()) {
-            return 'the sandbox is disabled (AI.Sandbox.runner.enabled, env AGENT_SANDBOX_ENABLED): the preload workspace of the sandbox sessions is not seeded; enable the sandbox and run the seed again';
+            return 'the sandbox is disabled (the setting AI.Sandbox.runner.enabled): the preload workspace of the sandbox sessions is not seeded; enable the sandbox and run the seed again';
         }
         $manifestWorkspaceStore = $this->findManifestWorkspaceStoreBehind($this->getWorkspaceStore());
         if ($manifestWorkspaceStore !== null && !$manifestWorkspaceStore->isObjectStorageConfigured()) {
             $objectStoreName = $manifestWorkspaceStore->getObjectStoreName();
             return sprintf(
-                'the object store "%s" of the sandbox workspaces is not configured: the preload workspace of the sandbox sessions is not seeded; configure it (OBJECT_STORAGE_%s_*, AI.Sandbox.workspaces.objectStore) and run the seed again',
+                'the object store "%s" of the sandbox workspaces is not configured: the preload workspace of the sandbox sessions is not seeded; configure it (%s, AI.Sandbox.workspaces.objectStore) and run the seed again',
                 $objectStoreName,
-                strtoupper((string)preg_replace('/[^A-Za-z0-9]/', '_', $objectStoreName))
+                ObjectStorageSettings::getEnvName($objectStoreName, '*')
             );
         }
         return null;

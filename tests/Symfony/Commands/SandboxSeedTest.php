@@ -84,7 +84,7 @@ class SandboxSeedTest extends TestCase
         self::assertSame(Command::SUCCESS, $commandTester->getStatusCode(), $commandTester->getDisplay());
         $display = $this->normalizedDisplayOf($commandTester);
         self::assertStringContainsString('preload workspace skipped: the object store "sandbox-workspaces" of the sandbox workspaces is not configured', $display);
-        self::assertStringContainsString('OBJECT_STORAGE_SANDBOX_WORKSPACES_*', $display);
+        self::assertStringContainsString('PLATFORM_STORAGE_SANDBOX_WORKSPACES_*', $display);
     }
 
     public function testAConfiguredStoreIsSeeded(): void
