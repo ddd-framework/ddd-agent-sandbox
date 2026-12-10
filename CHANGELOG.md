@@ -42,6 +42,11 @@ Host steps:
    `config/app/AI/Sandbox/runner.php` (or a stage file) and delete their env lines.
 4. Redeploy the runner (image of the 1.0 tag) with the release; the runner's own env is unchanged.
 
+## 0.8.39
+
+- Works beside ddd-agents 0.50 (eval artifact checks, own web downloads): Composer `conflict` now
+  `<0.46.0 || >=0.51.0`, require-dev `^0.50.0`. Nothing else changes; the runner contract stays.
+
 ## 0.8.38
 
 - Works beside ddd-agents 0.49 (eval drift check): Composer `conflict` now `<0.46.0 || >=0.50.0`, require-dev

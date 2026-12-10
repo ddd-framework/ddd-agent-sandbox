@@ -55,3 +55,7 @@ None since v0.8.38 (`ddd-knowledge-check`: 0 new symbols).
 - Non-blocking: a runner built without the `CONTRACT_VERSION` build argument reports `0.7.0-dev`
   (`runner/version.go`, `runner/Dockerfile`), which a 1.0 package refuses; the release workflow always passes it.
   The SKILL.md symptom row now says so.
+
+## Merge of main
+
+`main`'s releases up to v0.8.39 were merged into this branch; its knowledge pass is in its own release commit. The merged code was checked for the env names this release renames or removes.
