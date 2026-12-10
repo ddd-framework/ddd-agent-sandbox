@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- fix(drive): a file a tool saves into the own drive during a turn (a web download, a copy) reaches `drive get` and
+  `drive pull` in the same turn. The drive's change feed gives a new file its sha256 only at the release; a pull that
+  waited for the scan sent the released content with an empty hash, the runner recorded no entry, and the cursor
+  moved past the file (`drive get`: `no drive file at this path`, `drive pull`: `already up to date`, until a new
+  claim). Content released during the pull now goes out with the sha256, size, type and blob read again from its
+  version (`SandboxDriveWorkspaceStoreService::applyReleasedFactsOfVersion()`); a change still without a hash is not
+  sent and holds the cursor while its content can come in (`SandboxDriveWorkspaceStoreService::isContentHash()`).
+  Copies of `copyFiles` need ddd-clouddrive's fix of the same day (a copy no longer carries the working copy's key and
+  marks the working copy for a pull).
+- fix(runner): `drive get drive/<id>` for a reference the workspace does not hold yet names `drive pull`; any other
+  argument that is no drive path names the accepted forms (a path below `/workspace`, `drivespaces/<mount>/<path>`, a
+  reference `drive/<id>`). Message only; the reference form was accepted before. Takes effect with the next runner
+  image; the PHP fix needs no runner redeploy.
+
 ## 1.0.0
 
 **BREAKING: major release 1.0.0.** The env variables the package reads have new names, the settings are read from

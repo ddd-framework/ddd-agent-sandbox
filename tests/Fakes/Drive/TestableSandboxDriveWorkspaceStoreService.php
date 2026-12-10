@@ -195,8 +195,17 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
         return $this->isScanStuck;
     }
 
+    /** @var callable|null what the drive does while the pull waits for a scan (e.g. releases a blob); null = nothing */
+    public $whileWaitingForScan = null;
+
     protected function pauseForScan(): void
     {
+        if ($this->whileWaitingForScan !== null) {
+            // the scan ends during the wait: the next look at the version finds it released
+            ($this->whileWaitingForScan)();
+            $this->whileWaitingForScan = null;
+            return;
+        }
         // the fake ends the wait at once: a scan still running holds the change back
         $this->scanWaitEndsAt = 0.0;
     }

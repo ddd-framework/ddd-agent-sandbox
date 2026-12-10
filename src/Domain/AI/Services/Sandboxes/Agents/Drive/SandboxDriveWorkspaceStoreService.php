@@ -809,32 +809,85 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /**
      * One change of a pull in the runner's shape; folders are left out (the runner creates parents).
      *
+     * The feed carries a file's facts as they were when it was read: a new file whose version is still uploaded or
+     * scanned has no sha256 yet (the drive sets it at the release). When its content comes in during this pull (the
+     * scan wait, or a release between the feed's read and the blob's), the facts are read again from the version
+     * ({@see applyReleasedFactsOfVersion()}), so the runner gets the content with its hash. A change that still has no
+     * sha256 is not sent: the runner records a path only with content it can check, and a change without a hash would
+     * be acknowledged and lost to `drive get` and `drive pull`. It holds the cursor while its content can still come in.
+     *
      * @return array<string, mixed>|null
      * @throws InternalErrorException
      */
     protected function buildPullChange(DriveWorkingCopy $driveWorkingCopy, DriveWorkingCopyFile $changedFile, bool $isOwnDrive, int $thresholdBytes): ?array
     {
         if ($changedFile->sha256 === null && $changedFile->driveBlobId === null && $changedFile->versionId === null) {
-            // a folder: the runner creates parents itself
+            // a folder: the drive gives every file its newest version; the runner creates parents itself
             return null;
         }
         if ($changedFile->isRemoved) {
             return ['op' => 'delete', 'path' => $changedFile->previousPath ?? $changedFile->path, 'nodeId' => (int)$changedFile->driveNodeId];
+        }
+        $url = null;
+        $limitBytes = $isOwnDrive ? $thresholdBytes : $this->getMountTextMaxBytes();
+        if ($changedFile->driveBlobId !== null && (int)$changedFile->sizeBytes <= $limitBytes) {
+            $url = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), $isOwnDrive, $changedFile->path);
+            if ($url === null && $isOwnDrive) {
+                $url = $this->waitForScannedRestoreUrl($driveWorkingCopy, $changedFile);
+            } elseif ($url !== null && !static::isContentHash($changedFile->sha256)) {
+                // released after the feed was read: the version now carries the hash
+                $this->applyReleasedFactsOfVersion($changedFile, (int)$driveWorkingCopy->driveSpaceId);
+            }
+        }
+        if (!static::isContentHash($changedFile->sha256)) {
+            if ($changedFile->driveBlobId !== null && $this->isBlobContentStillComing((int)$changedFile->driveBlobId)) {
+                $this->isChangeHeldBack = true;
+            }
+            return null;
         }
         $change = $this->buildChangeOfFile($changedFile);
         $change['op'] = $changedFile->previousPath !== null && $changedFile->previousPath !== $changedFile->path ? 'move' : 'update';
         if ($change['op'] === 'move') {
             $change['fromPath'] = $changedFile->previousPath;
         }
-        $limitBytes = $isOwnDrive ? $thresholdBytes : $this->getMountTextMaxBytes();
-        if ($changedFile->driveBlobId !== null && (int)$changedFile->sizeBytes <= $limitBytes) {
-            $url = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), $isOwnDrive, $changedFile->path)
-                ?? ($isOwnDrive ? $this->waitForScannedRestoreUrl($driveWorkingCopy, $changedFile) : null);
-            if ($url !== null) {
-                $change['url'] = $url;
-            }
+        if ($url !== null) {
+            $change['url'] = $url;
         }
         return $change;
+    }
+
+    /** True for a lower-case or upper-case hex SHA-256 (the runner checks and stores content only under one) */
+    public static function isContentHash(?string $sha256): bool
+    {
+        return $sha256 !== null && preg_match('/^[0-9a-fA-F]{64}$/', $sha256) === 1;
+    }
+
+    /**
+     * The facts of a changed file's version once its content is released (D5): the blob it shows (an ingest may have
+     * replaced it, e.g. a cleaned SVG), its sha256, size and type. Nothing changes while the version is not released.
+     */
+    protected function applyReleasedFactsOfVersion(DriveWorkingCopyFile $changedFile, int $driveSpaceId, ?DriveFileVersionState $driveFileVersionState = null): void
+    {
+        $driveFileVersionState ??= $this->findBlobStateOfVersion((int)$changedFile->versionId, $driveSpaceId);
+        if ($driveFileVersionState === null
+            || !in_array($driveFileVersionState->blobState, [DriveBlob::STATE_RELEASED, DriveBlob::STATE_SCAN_FAILED], true)
+            || !isset($driveFileVersionState->driveFileVersion)
+        ) {
+            return;
+        }
+        $driveFileVersion = $driveFileVersionState->driveFileVersion;
+        if ((int)($driveFileVersion->driveBlobId ?? 0) > 0) {
+            $changedFile->driveBlobId = (int)$driveFileVersion->driveBlobId;
+        }
+        if (static::isContentHash($driveFileVersion->sha256)) {
+            $changedFile->sha256 = strtolower((string)$driveFileVersion->sha256);
+        }
+        if ($driveFileVersion->sizeBytes !== null) {
+            $changedFile->sizeBytes = (int)$driveFileVersion->sizeBytes;
+        }
+        if ($driveFileVersion->contentType !== null && $driveFileVersion->contentType !== '') {
+            $changedFile->contentType = $driveFileVersion->contentType;
+        }
     }
 
     /**
@@ -852,6 +905,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     {
         $blobState = $changedFile->blobState;
         $blobCreatedAt = $changedFile->blobCreatedAt;
+        $driveFileVersionState = null;
         if ($blobState === null) {
             $driveFileVersionState = $this->findBlobStateOfVersion((int)$changedFile->versionId, (int)$driveWorkingCopy->driveSpaceId);
             $blobState = $driveFileVersionState?->blobState;
@@ -869,6 +923,8 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $blobState = $driveFileVersionState?->blobState;
             $blobCreatedAt = $driveFileVersionState?->blobCreatedAt ?? $blobCreatedAt;
         }
+        // the facts the feed carried are those before the release (no sha256 yet, maybe another blob): read them again
+        $this->applyReleasedFactsOfVersion($changedFile, (int)$driveWorkingCopy->driveSpaceId, $driveFileVersionState);
         $restoreUrl = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), true, $changedFile->path);
         if ($restoreUrl === null && $this->isBlobContentStillComing((int)$changedFile->driveBlobId)) {
             $this->isChangeHeldBack = true;

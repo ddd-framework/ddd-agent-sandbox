@@ -202,6 +202,93 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         }
     }
 
+    /**
+     * A web download saved into the own drive in this turn, its scan still running when the feed is read: the drive
+     * gives the new file no sha256 before the release. The scan ends while the pull waits. The change goes out with
+     * the content AND the hash read again from the released version; with an empty hash the runner records no entry,
+     * the cursor would pass, and `drive get` / `drive pull` would not know the file in this turn.
+     */
+    public function testANewFileReleasedWhileThePullWaitsGoesOutWithItsHashAndContent(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+        $ownWorkingCopy = $driveStore->getWorkingCopyOfKey('space-3');
+        $logoSha256 = hash('sha256', 'logo');
+        $downloadedBlob = $this->addDownloadInScan($driveStore, $ownWorkingCopy->id, 46);
+        $driveStore->whileWaitingForScan = static function () use ($driveStore, $downloadedBlob, $logoSha256): void {
+            $downloadedBlob->state = DriveBlob::STATE_RELEASED;
+            $downloadedBlob->sha256 = $logoSha256;
+            $driveStore->fakeDriveVersionsService->versionsById[701]->sha256 = $logoSha256;
+            $driveStore->fakeDriveVersionsService->blobStatesByVersionId[701] = DriveBlob::STATE_RELEASED;
+        };
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-2', 3));
+
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+
+        $pullBody = $driveStore->fakeDriveRunnerClientService->findDriveCallBodies('pull')[0];
+        self::assertSame('.agent/web/example.org/logo.png', $pullBody['changes'][0]['path']);
+        self::assertSame($logoSha256, $pullBody['changes'][0]['sha256'], 'the hash of the released version, not the empty one of the feed');
+        self::assertArrayHasKey('url', $pullBody['changes'][0]);
+        self::assertSame(46, (int)$ownWorkingCopy->changeCursor);
+    }
+
+    /**
+     * The same download still in the scan after the wait: a change without a hash is not sent (the runner could
+     * neither check nor record it) and the cursor stays, so the next pull, here `drive pull` in the shell after the
+     * scan ended, brings the file with its content.
+     */
+    public function testANewFileWithoutItsHashIsHeldUntilAPullAfterItsRelease(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+        $ownWorkingCopy = $driveStore->getWorkingCopyOfKey('space-3');
+        $logoSha256 = hash('sha256', 'logo');
+        $downloadedBlob = $this->addDownloadInScan($driveStore, $ownWorkingCopy->id, 46);
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-2', 3));
+
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+
+        self::assertSame([], $driveStore->fakeDriveRunnerClientService->findDriveCallBodies('pull'), 'no change without its hash');
+        self::assertSame(0, (int)$ownWorkingCopy->changeCursor, 'the cursor stays before the download');
+
+        $downloadedBlob->state = DriveBlob::STATE_RELEASED;
+        $downloadedBlob->sha256 = $logoSha256;
+        $driveStore->fakeDriveVersionsService->versionsById[701]->sha256 = $logoSha256;
+        $driveStore->fakeDriveVersionsService->blobStatesByVersionId[701] = DriveBlob::STATE_RELEASED;
+        $releasedFile = $this->buildFile('.agent/web/example.org/logo.png', 31, 701, (int)$downloadedBlob->id, $logoSha256, 4);
+        $driveStore->fakeDriveWorkingCopiesService->changePagesByWorkingCopyId[(int)$ownWorkingCopy->id][] = $this->buildChanges(46, $releasedFile);
+        $sessionState = $driveStore->findSessionState($sandboxWorkspacesService->findSession('space-3'));
+
+        $driveStore->pullDrive($sandboxWorkspacesService->findSession('space-3'), $sessionState);
+
+        $pullBody = $driveStore->fakeDriveRunnerClientService->findDriveCallBodies('pull')[0];
+        self::assertSame($logoSha256, $pullBody['changes'][0]['sha256']);
+        self::assertArrayHasKey('url', $pullBody['changes'][0]);
+        self::assertSame(46, (int)$ownWorkingCopy->changeCursor);
+    }
+
+    /**
+     * A web download of the own drive as the feed reads it while its scan runs: the newest version (701) and its blob
+     * are known, the file's sha256 not yet (the drive sets it at the release)
+     */
+    protected function addDownloadInScan(TestableSandboxDriveWorkspaceStoreService $driveStore, int $workingCopyId, int $toCursor): DriveBlob
+    {
+        $downloadedBlob = $driveStore->fakeDriveBlobsService->addBlob(7, hash('sha256', 'logo'), 4, DriveBlob::STATE_PENDING);
+        $downloadedBlob->sha256 = null;
+        $downloadedVersion = $driveStore->fakeDriveVersionsService->addVersion(701, 'logo');
+        $downloadedVersion->sha256 = null;
+        $downloadedVersion->driveBlobId = (int)$downloadedBlob->id;
+        $driveStore->fakeDriveVersionsService->blobStatesByVersionId[701] = DriveBlob::STATE_PENDING;
+        $downloadedFile = $this->buildFile('.agent/web/example.org/logo.png', 31, 701, (int)$downloadedBlob->id, '', 4);
+        $downloadedFile->sha256 = null;
+        $driveStore->fakeDriveWorkingCopiesService->changePagesByWorkingCopyId[$workingCopyId][] = $this->buildChanges($toCursor, $downloadedFile);
+        return $downloadedBlob;
+    }
+
     public function testACallRecordsItsChangesAndTheFlushSavesThemIntoTheWorkingCopy(): void
     {
         $driveStore = new TestableSandboxDriveWorkspaceStoreService();

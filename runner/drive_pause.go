@@ -665,7 +665,7 @@ func (session *Session) handleCLI(request cliRequest, pid int) cliReply {
 		for _, argument := range request.Args {
 			relative, ok := session.cliDrivePath(argument, request.Cwd)
 			if !ok || relative == "" {
-				return cliReply{ExitCode: 2, Stderr: "drive get: not a path of the drive: " + argument + "\n"}
+				return cliReply{ExitCode: 2, Stderr: "drive get: " + notADrivePathReason(argument) + "\n"}
 			}
 			paths = append(paths, relative)
 		}
@@ -861,4 +861,16 @@ func humanBytes(bytes int64) string {
 		return fmt.Sprintf("%d KB", bytes>>10)
 	}
 	return fmt.Sprintf("%d B", bytes)
+}
+
+// notADrivePathReason names why `drive get` found no drive file for an argument and the forms it takes: a reference
+// drive/<id> the workspace does not hold yet (a file saved by a tool in this turn comes with the next pull), or a path
+// that is none of the drive.
+func notADrivePathReason(argument string) string {
+	if rest, found := strings.CutPrefix(argument, "drive/"); found {
+		if _, err := strconv.ParseInt(rest, 10, 64); err == nil {
+			return argument + ": no file of the workspace has this reference yet; a file a tool saved just now comes with `drive pull` (its malware scan may still run), or name it by its path"
+		}
+	}
+	return "not a path of the drive: " + argument + " (give a path below /workspace, relative to the current folder or absolute, drivespaces/<mount>/<path> for a mounted space, or a reference drive/<id>)"
 }

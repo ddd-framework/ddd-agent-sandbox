@@ -132,7 +132,12 @@ first, then the broker, then the PHP.
   mark (`DriveWorkingCopiesService::requestPull()`, set by the browser file sink); both consume the mark. A version
   still uploaded or in the malware scan is waited for (30 s), else held back with the cursor; so is every change sent
   without content that can still come in (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`; only
-  blocked, failed or purged content lets the cursor pass), so a fresh download is never lost to `drive get`.
+  blocked, failed or purged content lets the cursor pass), so a fresh download is never lost to `drive get`. The feed
+  gives a new file its sha256 only at the release: content released during the pull goes out with the hash read again
+  from the version (`SandboxDriveWorkspaceStoreService::applyReleasedFactsOfVersion()`), and a change still without a
+  hash is not sent and holds the cursor (`SandboxDriveWorkspaceStoreService::isContentHash()`). Writers other than the
+  runner (browser file sink, imports, `copyFiles`) write without the working copy's key: the feed leaves out what the
+  working copy wrote itself, and the runner holds only what it committed.
 - **`drive` CLI** in the shell (status, diff, commit, pull, get, pin): its requests are answered by PHP under the
   rights of the conversation's owner.
 - **Config** `config/app/AI/Sandbox/drive.php` (`AI.Sandbox.drive.*`): `thresholdBytes` (own-drive files above stay
