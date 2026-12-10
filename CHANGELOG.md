@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 **BREAKING: major release 1.0.0.** The env variables the package reads have new names, the settings are read from
 config only, and the runner contract is 1.0 (the running 0.8 runners keep serving; runner and broker images are

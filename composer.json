@@ -4,7 +4,7 @@
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/ddd-framework/ddd-agent-sandbox",
-    "version": "0.8.40",
+    "version": "1.0.0",
     "support": {
         "issues": "https://github.com/ddd-framework/ddd-agent-sandbox/issues",
         "source": "https://github.com/ddd-framework/ddd-agent-sandbox"
@@ -27,15 +27,15 @@
     "require": {
         "php": ">=8.3",
         "ext-imagick": "*",
-        "mgamadeus/ddd": "dev-env-cut as 4.0.0"
+        "mgamadeus/ddd": "^4.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^9.5",
-        "mgamadeus/ddd-agents": "dev-env-cut as 1.0.0",
-        "mgamadeus/ddd-clouddrive": "dev-env-cut as 1.0.0",
-        "mgamadeus/ddd-ai": "dev-env-cut as 4.0.0",
-        "mgamadeus/ddd-argus": "dev-env-cut as 2.0.0",
-        "mgamadeus/ddd-common-money": "dev-env-cut as 1.3.0"
+        "mgamadeus/ddd-agents": "^1.0",
+        "mgamadeus/ddd-clouddrive": "^1.0",
+        "mgamadeus/ddd-ai": "^4.0",
+        "mgamadeus/ddd-argus": "^2.0",
+        "mgamadeus/ddd-common-money": "^1.3"
     },
     "suggest": {
         "mgamadeus/ddd-agents": "^1.0.0 — adds the agent's shell tools (agent.sandbox.shell), the skills Agent.Sandbox.Shell and Agent.Sandbox.Documents, the flush at a settled turn, the workspace activity of the admin screen, the eval participant and long shell commands as background jobs (sandbox.exec)",
