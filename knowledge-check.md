@@ -14,8 +14,8 @@ Since: v0.8.38
   `config/app/AI/Sandbox/runner.php`, docblocks of `SandboxRunnerClientService::readSettingWithEnvOverride()` /
   `findEnvNameOfSetting()` (null for a setting). Removed variables are no renames: `ddd-renames` does not list them,
   the CHANGELOG host step 3 does.
-- **Runner contract 1.0** (`CONTRACT_VERSION` = `MINIMUM_CONTRACT_VERSION` = `1.0.0`; same major from 1.0, same minor
-  while 0.x; a 1.0 package refuses every 0.x runner): README › "Runner contract", `SandboxRunnerContract` docblock,
+- **Runner contract 1.0** (`CONTRACT_VERSION` `1.0.0`, `MINIMUM_CONTRACT_VERSION` `0.8.0`; same major from 1.0, plus the 0.8.x
+  runners of the same protocol; same minor while 0.x): README › "Runner contract", `SandboxRunnerContract` docblock,
   `SandboxCheckRunner` docblock; SKILL.md › "Runner contract" row and the `contract … does not serve this package`
   symptom row (both updated in this pass). Tested: `SandboxRunnerContractTest` (1.x: later minor accepted, next major
   and `0.8.38` refused; a 0.x subclass: same minor only, `1.0.0` refused; minimum shares the major; contract equals the

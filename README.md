@@ -315,8 +315,8 @@ no redirects; `Idempotency-Key` headers are stripped by the edge.
 ## Runner contract
 
 `runner/README.md`. `SandboxRunnerContract::CONTRACT_VERSION` equals the package version; compatible is the same major
-as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (from 1.0 on a minor only adds; a 1.x package refuses
-every 0.x runner); while the major was 0, also the same minor as `CONTRACT_VERSION`. With a store other than the manifest
+as `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (from 1.0 on a minor only adds; a 1.x package also accepts
+the runners of the 0.x minor of `MINIMUM_CONTRACT_VERSION`, 0.8.x, whose protocol it speaks); while the major was 0, also the same minor as `CONTRACT_VERSION`. With a store other than the manifest
 store `check-runner` requires the capability `drive`. A minor that changes the runner protocol (0.6.0: the
 working-copy token of the drive store; 0.7.0: the service mode and `restoreState`) is rolled out runner first, then
 PHP: `check-runner` refuses a 0.6.x runner beside 0.7 and a 0.7 runner beside 0.6.x (a dev runner reports `0.7.0-dev`). Over the `service` transport the check

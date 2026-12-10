@@ -11,8 +11,10 @@ namespace DDD\Domain\AI\Entities\Sandboxes;
  *
  * Compatibility: from 1.0 on, the same MAJOR as {@see CONTRACT_VERSION} and at least {@see MINIMUM_CONTRACT_VERSION} (a
  * minor only adds); while the major is 0, the same major and MINOR as {@see CONTRACT_VERSION} (a 0.x minor may break the
- * contract) and at least the minimum. So a 1.x package refuses every 0.x runner. Deploy the runner first, then the PHP
- * release that reads a new field.
+ * contract) and at least the minimum. A 1.x package also accepts a runner of the 0.x minor of
+ * {@see MINIMUM_CONTRACT_VERSION} (0.8.x): the 1.0 line renamed only the host's env variables, the runner protocol is the
+ * one of 0.8, so a runner rollout may follow the package. Deploy the runner first, then the PHP release that reads a new
+ * field.
  */
 class SandboxRunnerContract
 {
@@ -20,8 +22,8 @@ class SandboxRunnerContract
      * releases the version being built, which composer.json gets at the release) */
     public const string CONTRACT_VERSION = '1.0.0';
 
-    /** @var string The lowest runner contract this package works with: the same major as CONTRACT_VERSION (while 0.x: the same minor) */
-    public const string MINIMUM_CONTRACT_VERSION = '1.0.0';
+    /** @var string The lowest runner contract this package works with (a 1.x package: also the runners of this 0.x minor) */
+    public const string MINIMUM_CONTRACT_VERSION = '0.8.0';
 
     public const string ROUTE_HEALTH = '/healthz';
 
@@ -53,8 +55,9 @@ class SandboxRunnerContract
         [$runnerMajor, $runnerMinor] = array_map('intval', explode('.', $runnerCoreVersion));
         [$contractMajor, $contractMinor] = array_map('intval', explode('.', static::CONTRACT_VERSION));
         if ($contractMajor >= 1) {
-            // from 1.0 on the major is the contract: a minor only adds
-            return $runnerMajor === $contractMajor;
+            // from 1.0 on the major is the contract: a minor only adds; the 0.x minor of the minimum speaks the same protocol
+            [$minimumMajor, $minimumMinor] = array_map('intval', explode('.', static::MINIMUM_CONTRACT_VERSION));
+            return $runnerMajor === $contractMajor || ($runnerMajor === $minimumMajor && $runnerMinor === $minimumMinor);
         }
         // 0.x: a minor may break the contract
         return $runnerMajor === $contractMajor && $runnerMinor === $contractMinor;

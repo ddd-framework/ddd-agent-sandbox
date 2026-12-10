@@ -3,7 +3,8 @@
 ## Unreleased
 
 **BREAKING: major release 1.0.0.** The env variables the package reads have new names, the settings are read from
-config only, and the runner contract is 1.0: a 1.0 package refuses every 0.x runner. Old env names are not read beside
+config only, and the runner contract is 1.0 (the running 0.8 runners keep serving; runner and broker images are
+unchanged). Old env names are not read beside
 the new ones (no alias, no fallback). The renames ship in `renames.json` (kind `envVar`); `vendor/bin/ddd-renames`
 finds and rewrites them in an application. Requires mgamadeus/ddd 4.0; beside ddd-agents 1.x and ddd-clouddrive 1.x
 (Composer `conflict`: `<1.0.0 || >=2.0.0` for both).
@@ -23,10 +24,11 @@ finds and rewrites them in an application. Requires mgamadeus/ddd 4.0; beside dd
   host file that still names one is not read for it. Only the platform values and secrets keep an env variable
   (`SandboxRunnerClientService::DEFAULT_ENV_NAMES`: `host`, `port`, `service.url`, `service.apiKey`,
   `service.extraHeaders`). A value per stage goes into a stage file (`config/app/@stages/<APP_STAGE>/AI/Sandbox/runner.php`).
-- **Runner contract 1.0.** `SandboxRunnerContract::CONTRACT_VERSION` and `MINIMUM_CONTRACT_VERSION` are `1.0.0`. From
-  1.0 on a runner is compatible with the same MAJOR and at least the minimum (a minor only adds); while the major was
-  0 it had to share the minor. **Redeploy the runner with the 1.0 image before or together with the PHP release**: a
-  0.8 runner is refused (`app:agent-sandbox:check-runner` exits 1, sessions are not claimed).
+- **Runner contract 1.0.** `SandboxRunnerContract::CONTRACT_VERSION` is `1.0.0`. From 1.0 on a runner is compatible with
+  the same MAJOR and at least the minimum (a minor only adds); while the major was 0 it had to share the minor. A 1.x
+  package also accepts the runners of the 0.x minor of `MINIMUM_CONTRACT_VERSION` (`0.8.0`): the runner and broker code
+  is that of 0.8, only the host's env variables were renamed, so the 1.0 images may roll out after the PHP release, in
+  any order (`app:agent-sandbox:check-runner` accepts 0.8.x and 1.x).
 - Messages that name an object store's variables use Core's `PLATFORM_STORAGE_<STORE>_*` (`ObjectStorageSettings::getEnvName()`).
 
 Host steps:

@@ -20,7 +20,10 @@ class SandboxRunnerContractTest extends TestCase
         self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . ($contractMinor + 1) . '.0'), 'a later minor of the same major');
         self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion($contractMajor . '.' . $contractMinor . '.3-rc.1'));
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion(($contractMajor + 1) . '.0.0'));
-        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.8.38'), 'a 0.x runner is refused');
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion('0.8.0'), 'a runner of the 0.x minor of the minimum (same protocol)');
+        self::assertTrue(SandboxRunnerContract::isCompatibleContractVersion('0.8.38'));
+        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.7.9'), 'below the minimum');
+        self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.9.0'), 'another 0.x minor');
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('0.0.0-dev'));
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion(null));
         self::assertFalse(SandboxRunnerContract::isCompatibleContractVersion('latest'));
@@ -39,11 +42,11 @@ class SandboxRunnerContractTest extends TestCase
         self::assertFalse($zeroMajorContract::isCompatibleContractVersion('1.0.0'));
     }
 
-    public function testTheMinimumSharesTheContractsMajor(): void
+    public function testTheMinimumIsOfTheContractsMajorOrTheZeroMinorBeforeIt(): void
     {
         [$contractMajor, $contractMinor] = array_map('intval', explode('.', SandboxRunnerContract::CONTRACT_VERSION));
         [$minimumMajor, $minimumMinor] = array_map('intval', explode('.', SandboxRunnerContract::MINIMUM_CONTRACT_VERSION));
-        self::assertSame($contractMajor, $minimumMajor);
+        self::assertTrue($minimumMajor === $contractMajor || ($contractMajor === 1 && $minimumMajor === 0), 'the minimum is of the contract\'s major, or for 1.x the 0.x minor that speaks its protocol');
         self::assertLessThanOrEqual(0, version_compare(SandboxRunnerContract::MINIMUM_CONTRACT_VERSION, SandboxRunnerContract::CONTRACT_VERSION));
         if ($contractMajor === 0) {
             self::assertSame($contractMinor, $minimumMinor, 'raise MINIMUM_CONTRACT_VERSION with every 0.x minor');
