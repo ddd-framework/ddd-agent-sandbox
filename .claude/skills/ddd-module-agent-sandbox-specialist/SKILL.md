@@ -96,7 +96,9 @@ metadata:
   with an eval scratch drive, are drive workspaces; everything else stays in the manifest store. Pull at the first
   call of a turn and on ddd-clouddrive's pull mark (`requestPull()`), commit at the turn end / release / `drive
   commit`; a conflict stays uncommitted and becomes a note of the next call. The runner needs the transfer proxy.
-- Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file, `drive pin <folder>`
+- Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file (a path below
+  `/workspace`, `drivespaces/<mount>/<path>` or a reference `drive/<id>`; any other argument answers with these forms,
+  an unknown reference with `drive pull`: a file a tool saved just now comes with the next pull), `drive pin <folder>`
   keeps a folder local; the pin request names the folder's `spaceId` once and each item takes it
   (`completeRequestedItem()`), so a pin into a mount works (before 0.4.0 it read space 0 and was refused as not
   mounted).
