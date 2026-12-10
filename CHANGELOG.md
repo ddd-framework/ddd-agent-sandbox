@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 - fix(drive): a file a tool saves into the own drive during a turn (a web download, a copy) reaches `drive get` and
   `drive pull` in the same turn. The drive's change feed gives a new file its sha256 only at the release; a pull that
