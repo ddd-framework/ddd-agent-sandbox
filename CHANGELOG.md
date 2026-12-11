@@ -7,21 +7,23 @@
   - **Release race.** A call admitted before a release could start a helper (file read or write, drive helper) as the
     old uid after the kill, while the next account was already bound. Admission and every start of a session
     process now stop atomically with the move to `releasing`, under a per-session gate that also checks the bind's
-    generation; the release kills the uid, cancels the session's waiting calls and transfers, waits up to 15 s for the
-    calls admitted before it, wipes, and kills the uid again before going idle. A call that outlives the bound takes
-    the runner out of service.
+    generation; the release kills the uid (and directly the shell and job processes that started through `nsenter`
+    and had not switched to the session uid yet), cancels the session's waiting calls and transfers, waits up to 15 s
+    for the calls admitted before it, kills again, wipes, and kills the uid once more before going idle. A call that
+    outlives the bound takes the runner out of service.
   - **Wipe completeness, fail-closed.** The wipe covers every world-writable directory of the image: `/var/tmp`,
     `/run/lock` and `/dev/mqueue` (POSIX message queues) besides `/tmp` and `/dev/shm` (`RUNNER_WIPE_DIRS` default),
-    and session entries below a runner-owned directory there; SysV IPC objects of session uids are removed as their
-    creator or owner (listing `/proc/sysvipc`; where the kernel does not list them, the log says so once and a
-    per-session IPC namespace is the later fix). A failed kill, removal, listing or verification now leaves the
+    and session entries below a runner-owned directory there (`RUNNER_WIPE_DIRS` now adds to these defaults and can no
+    longer leave one out); SysV IPC objects of session uids are removed as their creator or owner (listing
+    `/proc/sysvipc`; where the kernel does not list them, the log says so once and a per-session IPC namespace is the
+    later fix). A failed kill, removal, listing or verification now leaves the
     runner `broken` instead of being skipped.
   - **Deploy:** roll out the runner image of this release. `deploy/k8s/base/deployment.yaml` sets
     `readOnlyRootFilesystem: true` on the runner container; its writable paths are the existing volumes `/workspace`
     (ephemeral volume) and `/tmp` (`emptyDir`, memory, 256Mi: HOME, drive state, drive CLI socket, FUSE root), plus the
     runtime's `/dev/shm` and `/dev/mqueue`. A host whose own manifest does not build on the base adds the same
-    `securityContext.readOnlyRootFilesystem: true` and keeps both mounts; a host that set `RUNNER_WIPE_DIRS` adds
-    `/var/tmp,/run/lock,/dev/mqueue` to it. `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` is not raised: a runner
+    `securityContext.readOnlyRootFilesystem: true` and keeps both mounts. A host that set `RUNNER_WIPE_DIRS` changes
+    nothing: the defaults are merged in. `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` is not raised: a runner
     of 1.0.x still serves (unfixed) until its image is replaced.
 - docs(drive): the skill's troubleshooting names the cause of own-drive files written after the session's first pull
   never reaching `drive pull` / `drive get` (`already up to date`, `no drive file at this path`, until a new claim):

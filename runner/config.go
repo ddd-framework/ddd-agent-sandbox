@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +22,9 @@ type Config struct {
 	// Home is HOME of every session process; it lives on the memory disk and is wiped at release.
 	Home string
 	// WipeDirs are further directories whose entries a session may have created: every world-writable directory of
-	// the image (/tmp, /dev/shm, /var/tmp, /run/lock, and /dev/mqueue for POSIX message queues). Entries owned by a
-	// session uid are removed at release, also below a runner-owned directory there; a missing one is skipped.
+	// the image (DefaultWipeDirs: /tmp, /dev/shm, /var/tmp, /run/lock, and /dev/mqueue for POSIX message queues), plus
+	// those RUNNER_WIPE_DIRS adds (it cannot remove a default). Entries owned by a session uid are removed at release,
+	// also below a runner-owned directory there; a missing one is skipped.
 	WipeDirs []string
 	// UIDBase and UIDSpan: sessions get uids UIDBase … UIDBase+UIDSpan-1, a new one per session.
 	UIDBase int
@@ -141,6 +143,17 @@ func splitList(value string) []string {
 	return items
 }
 
+// mergeLists answers base followed by every item of extra that base does not hold yet (order kept, no duplicates).
+func mergeLists(base, extra []string) []string {
+	merged := slices.Clone(base)
+	for _, item := range extra {
+		if !slices.Contains(merged, item) {
+			merged = append(merged, item)
+		}
+	}
+	return merged
+}
+
 func envString(name, fallback string) string {
 	if value, ok := os.LookupEnv(name); ok && value != "" {
 		return value
@@ -168,7 +181,8 @@ func LoadConfig() (Config, error) {
 		Home:      envString("RUNNER_HOME", "/tmp/home"),
 		Path:      envString("RUNNER_SESSION_PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
 	}
-	config.WipeDirs = splitList(envString("RUNNER_WIPE_DIRS", DefaultWipeDirs))
+	// the defaults always stay: RUNNER_WIPE_DIRS adds directories, it cannot leave one of the image's out
+	config.WipeDirs = mergeLists(splitList(DefaultWipeDirs), splitList(os.Getenv("RUNNER_WIPE_DIRS")))
 	config.QuotaDirs = splitList(envString("RUNNER_QUOTA_DIRS", config.Workspace+",/tmp"))
 	config.SessionPassEnv = splitList(envString("RUNNER_SESSION_PASS_ENV", "PLAYWRIGHT_BROWSERS_PATH,BROWSER_PATH"))
 	integers := []struct {

@@ -185,7 +185,7 @@ func (session *Session) startAdopted(command *exec.Cmd) error {
 			break
 		}
 	}
-	startErr := session.startGated(command.Start)
+	startErr := session.startSessionProcess(command)
 	syncReader.Close()
 	if startErr != nil {
 		syncWriter.Close()

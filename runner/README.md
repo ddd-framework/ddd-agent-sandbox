@@ -160,12 +160,15 @@ A release (DELETE, the internal release, the idle or deadline reaper, the drain)
    memory helpers). Every start of a session process checks, under the session's gate, that the session is still
    open and still the runner's bind (its generation). The session's lifetime is cancelled: drive transfers and
    waiting service calls (events, the wait of a start) end.
-2. The session's jobs, shells and every process of its uid are killed; that ends the calls waiting on them.
+2. The session's jobs, shells and every process of its uid are killed; that ends the calls waiting on them. A shell
+   or job that starts through `nsenter` (the placeholder file system) is the runner's own user until it switched to
+   the session uid: the runner kills those processes directly, not only by uid.
 3. The release **waits for the calls admitted before it** to end, at most 15 s. A call that started a helper did so
-   before the kill; a call that comes later to a helper is refused. Past the bound the runner leaves service.
-4. **Wipe** of `/workspace`, HOME and every wipe directory (`RUNNER_WIPE_DIRS`, default
-   `/tmp,/dev/shm,/var/tmp,/run/lock,/dev/mqueue`: every world-writable directory of the image; a missing one is
-   skipped). Every entry of a session uid goes, also below a runner-owned directory there (the walk does not enter
+   before the kill; a call that comes later to a helper is refused. Past the bound the runner leaves service. Then it
+   kills the same way once more, so nothing of the session writes while the wipe runs.
+4. **Wipe** of `/workspace`, HOME and every wipe directory (`/tmp,/dev/shm,/var/tmp,/run/lock,/dev/mqueue`: every
+   world-writable directory of the image, always; `RUNNER_WIPE_DIRS` adds further directories, it cannot leave a
+   default out; a missing one is skipped). Every entry of a session uid goes, also below a runner-owned directory there (the walk does not enter
    another file system); POSIX message queues are the files of `/dev/mqueue`. SysV IPC objects (shared memory,
    semaphores, message queues) a session uid created or owns are removed as that uid (`ipcwipe`: the runner holds no
    `CAP_IPC_OWNER`, the creator or owner may always remove them); the listing is `/proc/sysvipc`. Where the kernel

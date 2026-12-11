@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -583,8 +584,11 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 	if runner.memory.directory != "" {
 		killCgroup(runner.memory.directory)
 	}
-	killErr := runner.killAll(session.UID)
+	// a process started through nsenter is the runner's own user until it switched to the session uid: killed directly
+	killErr := errors.Join(session.killUnswitchedProcesses(), runner.killAll(session.UID))
 	drainErr := session.awaitAdmittedCalls(releaseDrainTimeout)
+	// once more before the wipe: nothing of the session may write while the wipe and its verification run
+	preWipeKillErr := errors.Join(session.killUnswitchedProcesses(), runner.killAll(session.UID))
 	// no session process is left inside the placeholder file system's namespace: its bind goes
 	session.detachFuse()
 	wipeErr := runner.Wipe()
@@ -601,7 +605,7 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 		}
 	}
 	runner.metrics.released(reason, time.Since(started), session)
-	if err := errors.Join(driveErr, killErr, drainErr, wipeErr, finalKillErr); err != nil {
+	if err := errors.Join(driveErr, killErr, drainErr, preWipeKillErr, wipeErr, finalKillErr); err != nil {
 		runner.state = StateBroken
 		runner.logger.Error("session release failed", "session", session.ID, "uid", session.UID,
 			"reason", reason, "durationMs", time.Since(started).Milliseconds(), "state", runner.state, "error", err.Error())
@@ -722,6 +726,39 @@ type Session struct {
 	gateClosed     bool
 	lifetime       context.Context
 	cancelLifetime context.CancelFunc
+	// unswitchedProcesses (under gate): the session processes that started as the runner's own user and switch to the
+	// session uid themselves (nsenter into the placeholder file system's namespaces); a kill of the session uid misses
+	// them until they switched, so the release kills them directly
+	unswitchedProcesses []*os.Process
+}
+
+// startSessionProcess starts a shell or job process of the session through the gate (startGated) and records it when
+// it starts as the runner's own user (no Credential: the nsenter path, or unprivileged mode).
+func (session *Session) startSessionProcess(command *exec.Cmd) error {
+	return session.startGated(func() error {
+		if err := command.Start(); err != nil {
+			return err
+		}
+		if command.SysProcAttr == nil || command.SysProcAttr.Credential == nil {
+			session.unswitchedProcesses = append(session.unswitchedProcesses, command.Process)
+		}
+		return nil
+	})
+}
+
+// killUnswitchedProcesses kills every recorded process that started as the runner's own user (one that ended
+// already counts as killed). The release calls it after the gate closed, so the list is final.
+func (session *Session) killUnswitchedProcesses() error {
+	session.gate.Lock()
+	processes := slices.Clone(session.unswitchedProcesses)
+	session.gate.Unlock()
+	var errs []error
+	for _, process := range processes {
+		if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			errs = append(errs, fmt.Errorf("kill session process %d: %w", process.Pid, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // startGated starts a process of the session uid (start is the command's Start) only while the session is open and

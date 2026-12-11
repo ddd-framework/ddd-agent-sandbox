@@ -90,11 +90,12 @@ func newTestRunner(t *testing.T, adjust func(*Config)) *testRunner {
 	}
 	t.Setenv("RUNNER_WORKSPACE", workspace)
 	t.Setenv("RUNNER_HOME", filepath.Join(scratch, "home"))
-	t.Setenv("RUNNER_WIPE_DIRS", scratch)
 	config, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// only the test's own scratch directory (LoadConfig always keeps the image's defaults)
+	config.WipeDirs = []string{scratch}
 	config.KillGrace = time.Second
 	if adjust != nil {
 		adjust(&config)

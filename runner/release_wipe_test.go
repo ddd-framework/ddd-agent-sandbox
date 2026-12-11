@@ -294,3 +294,53 @@ func TestReadSysvIPCObjects(t *testing.T) {
 		t.Fatalf("a missing listing: %v", err)
 	}
 }
+
+// A shell or job process starts through nsenter as the runner's own user and switches to the session uid only after
+// it entered the namespaces: a kill of the session uid in that moment misses it. The release kills it directly, and
+// no such process starts once the release began.
+func TestReleaseKillsSessionProcessesThatHaveNotSwitchedTheirUID(t *testing.T) {
+	tr := newTestRunner(t, nil)
+	session := boundSessionOf(t, tr, tr.claim("space-a"))
+	// no Credential: the process stays the runner's user, as nsenter is before its switch
+	unswitched := exec.Command("sleep", "60")
+	if err := session.startSessionProcess(unswitched); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		unswitched.Wait()
+		close(exited)
+	}()
+	if err := tr.runner.Release(session.ID, "deleted"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		unswitched.Process.Kill()
+		t.Fatal("a session process that had not switched its uid survived the release")
+	}
+	if tr.runner.State() != StateIdle {
+		t.Fatalf("state after the release: %s", tr.runner.State())
+	}
+	late := exec.Command("sleep", "60")
+	if err := session.startSessionProcess(late); !errors.Is(err, ErrSessionNotFound) {
+		if late.Process != nil {
+			late.Process.Kill()
+		}
+		t.Fatalf("a session process after the release: %v", err)
+	}
+}
+
+// RUNNER_WIPE_DIRS adds directories; the image's world-writable defaults always stay wipe directories.
+func TestWipeDirsOverrideKeepsTheDefaults(t *testing.T) {
+	t.Setenv("RUNNER_WIPE_DIRS", "/srv/scratch, /tmp")
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(splitList(DefaultWipeDirs), "/srv/scratch")
+	if strings.Join(config.WipeDirs, ",") != strings.Join(want, ",") {
+		t.Fatalf("wipe directories %v, want %v", config.WipeDirs, want)
+	}
+}
