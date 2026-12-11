@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -426,5 +427,21 @@ func TestRequestValidation(t *testing.T) {
 	}
 	if status, _ := tr.call("POST", "/v1/sessions/s_nope/exec", map[string]any{"command": "true"}); status != 404 {
 		t.Fatalf("unknown session: %d", status)
+	}
+}
+
+// The start wipes what an earlier process left in the workspace (without session namespaces too).
+func TestStartUpWipesAPopulatedWorkspace(t *testing.T) {
+	tr := newTestRunner(t, func(config *Config) { config.SessionNamespaces = false })
+	os.WriteFile(filepath.Join(tr.workspace, "left"), []byte("secret-of-a"), 0o666)
+	wipeErr, err := tr.runner.startUp()
+	if wipeErr != nil || err != nil {
+		t.Fatalf("start: wipe %v, start %v", wipeErr, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(tr.workspace, "left")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the workspace keeps an earlier process's file: %v", statErr)
+	}
+	if tr.runner.State() == StateBroken {
+		t.Fatal("a clean start left the runner broken")
 	}
 }

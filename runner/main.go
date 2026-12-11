@@ -91,21 +91,17 @@ func main() {
 				"legacyKeyFile", config.AuthPublicKeysFile != "")
 		}
 	}
-	// session namespaces: planned once, then proven by a start check (a namespace set and the probe); a runner that
-	// cannot give its sessions their own namespaces does not start (RUNNER_SESSION_NAMESPACES=0 for development only)
-	if err := runner.setUpSessionNamespaces(); err != nil {
-		logger.Error("session namespaces unavailable; the runner does not start (RUNNER_SESSION_NAMESPACES=0 is for "+
-			"local development only)", "error", err.Error())
+	// the start: wipe what an earlier process left (a container restart keeps the volumes), then plan and prove the
+	// session namespaces (a namespace set and the probe), then measure. A runner that cannot give its sessions their
+	// own namespaces does not start (RUNNER_SESSION_NAMESPACES=0 for development only); a failed wipe leaves it broken
+	wipeErr, err := runner.startUp()
+	if err != nil {
+		logger.Error("session namespaces unavailable or the runner cannot measure itself; the runner does not start "+
+			"(RUNNER_SESSION_NAMESPACES=0 is for local development only)", "error", err.Error())
 		os.Exit(2)
 	}
-	if err := runner.measure(); err != nil {
-		logger.Error("the runner cannot measure itself; it does not start", "error", err.Error())
-		os.Exit(2)
-	}
-	// a container restart keeps the emptyDir: wipe what an earlier process left
-	if err := runner.Wipe(); err != nil {
-		runner.state = StateBroken
-		logger.Error("startup wipe failed; runner takes no sessions", "state", runner.state)
+	if wipeErr != nil {
+		logger.Error("startup wipe failed; runner takes no sessions", "state", runner.state, "error", wipeErr.Error())
 	}
 
 	server := &http.Server{

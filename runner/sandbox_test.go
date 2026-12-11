@@ -496,3 +496,59 @@ func TestWS8FusePerBind(t *testing.T) {
 	}
 	tr.call("DELETE", "/v1/sessions/"+second, nil)
 }
+
+// A restart with leftovers (a crash with a bound session, a broken release, the liveness restart): the start wipes
+// before the start check, so the probe finds an empty workspace and the runner starts with its namespaces.
+func TestStartUpWipesBeforeTheStartCheck(t *testing.T) {
+	tr := namespaceTestRunner(t, nil)
+	os.WriteFile(filepath.Join(tr.workspace, "left-by-the-last-process"), []byte("secret-of-a"), 0o666)
+	os.MkdirAll(filepath.Join(tr.workspace, "work", "deep"), 0o777)
+	os.WriteFile(filepath.Join(tr.workspace, "work", "deep", "file"), []byte("x"), 0o666)
+	tr.runner.sandboxPlan = nil
+	wipeErr, err := tr.runner.startUp()
+	if wipeErr != nil || err != nil {
+		t.Fatalf("a restart with a populated workspace must start: wipe %v, start %v", wipeErr, err)
+	}
+	if tr.runner.sandboxPlan == nil || !tr.runner.measurement.SessionNamespaces {
+		t.Fatal("the start check did not run after the wipe")
+	}
+	entries, _ := os.ReadDir(tr.workspace)
+	for _, entry := range entries {
+		if entry.Name() != lostAndFound {
+			t.Fatalf("the workspace still holds %s", entry.Name())
+		}
+	}
+}
+
+// The release's survivor check fails closed: only a process that is gone is passed over; a process whose namespaces
+// cannot be read (another uid) is reported (the teardown waits for it and fails at its bound); any other read error or
+// an unlistable /proc is an error (the release then leaves the runner broken).
+func TestSandboxSurvivorsFailClosed(t *testing.T) {
+	sandbox := &sessionSandbox{inodes: map[string]uint64{"net": 1 << 40}}
+	previousStat, previousRead, previousExited := statNamespace, readProcDirectory, processExited
+	t.Cleanup(func() { statNamespace, readProcDirectory, processExited = previousStat, previousRead, previousExited })
+	processExited = func(string) bool { return false }
+	statNamespace = func(path string, stat *syscall.Stat_t) error { return syscall.ENOENT }
+	if survivors, unreadable, err := sandbox.survivors(); err != nil || len(survivors) != 0 || len(unreadable) != 0 {
+		t.Fatalf("gone processes: %v %v %v", survivors, unreadable, err)
+	}
+	statNamespace = func(path string, stat *syscall.Stat_t) error { return syscall.EACCES }
+	if _, unreadable, err := sandbox.survivors(); err != nil || len(unreadable) == 0 {
+		t.Fatalf("an unreadable namespace entry must be reported: %v %v", unreadable, err)
+	}
+	// a zombie's entries are unreadable under gVisor: it holds no namespace and is passed over
+	processExited = func(string) bool { return true }
+	if _, unreadable, err := sandbox.survivors(); err != nil || len(unreadable) != 0 {
+		t.Fatalf("a zombie must be passed over: %v %v", unreadable, err)
+	}
+	processExited = func(string) bool { return false }
+	statNamespace = func(path string, stat *syscall.Stat_t) error { return syscall.EIO }
+	if _, _, err := sandbox.survivors(); err == nil {
+		t.Fatal("a namespace entry that cannot be read counted as no survivor")
+	}
+	statNamespace = previousStat
+	readProcDirectory = func(string) ([]os.DirEntry, error) { return nil, syscall.EIO }
+	if _, _, err := sandbox.survivors(); err == nil {
+		t.Fatal("an unlistable /proc counted as no survivor")
+	}
+}

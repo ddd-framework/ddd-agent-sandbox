@@ -288,12 +288,63 @@ type sessionSandbox struct {
 
 // namespaceInode answers the inode of a namespace of a process (0 when it cannot be read, e.g. the process is gone).
 func namespaceInode(pid string, kind string) uint64 {
-	var stat syscall.Stat_t
-	if err := syscall.Stat("/proc/"+pid+"/ns/"+kind, &stat); err != nil {
-		return 0
-	}
-	return stat.Ino
+	inode, _ := readNamespaceInode(pid, kind)
+	return inode
 }
+
+// readNamespaceInode answers the inode of a namespace of a process; gone: the process does not exist (any more), the
+// only answer a release check may pass over. Every other error is an error.
+func readNamespaceInode(pid string, kind string) (inode uint64, err error) {
+	var stat syscall.Stat_t
+	if err := statNamespace("/proc/"+pid+"/ns/"+kind, &stat); err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH) {
+			return 0, errProcessGone
+		}
+		return 0, fmt.Errorf("read the %s namespace of process %s: %w", kind, pid, err)
+	}
+	return stat.Ino, nil
+}
+
+// processExited: /proc/<pid>/stat (world-readable) says the process is a zombie or dead, or it is gone (a variable
+// for the tests).
+var processExited = func(pid string) bool {
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	}
+	// "pid (comm) S …": the state follows the last ')'
+	if end := strings.LastIndexByte(string(stat), ')'); end >= 0 && end+2 < len(stat) {
+		state := stat[end+2]
+		return state == 'Z' || state == 'X'
+	}
+	return false
+}
+
+// describeProcess: name, state and uids of a process from its world-readable status (for an error message).
+func describeProcess(pid int) string {
+	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return strconv.Itoa(pid) + " (gone)"
+	}
+	var parts []string
+	for _, line := range strings.Split(string(status), "\n") {
+		for _, field := range []string{"Name:", "State:", "Uid:", "NSpid:"} {
+			if strings.HasPrefix(line, field) {
+				parts = append(parts, strings.Join(strings.Fields(line), " "))
+			}
+		}
+	}
+	return strconv.Itoa(pid) + " (" + strings.Join(parts, "; ") + ")"
+}
+
+// errProcessGone: the process of a /proc entry no longer exists.
+var errProcessGone = errors.New("the process is gone")
+
+// statNamespace and readProcDirectory are variables for the tests (an unreadable entry must fail a release check).
+var (
+	statNamespace     = syscall.Stat
+	readProcDirectory = os.ReadDir
+)
 
 // startSandbox starts the init of a new namespace set for uid and waits until it built the session's file system.
 func (runner *Runner) startSandbox(uid int) (*sessionSandbox, error) {
@@ -415,35 +466,67 @@ func (sandbox *sessionSandbox) teardown(timeout time.Duration) error {
 		return fmt.Errorf("the session init did not end within %s", timeout)
 	}
 	for {
-		survivors := sandbox.survivors()
-		if len(survivors) == 0 {
+		survivors, unreadable, err := sandbox.survivors()
+		if err != nil {
+			return fmt.Errorf("the session's namespaces cannot be checked after the teardown: %w", err)
+		}
+		if len(survivors) == 0 && len(unreadable) == 0 {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%d processes still in the session's namespaces after %s (pids %v)", len(survivors), timeout,
-				survivors)
+			var described []string
+			for _, pid := range append(append([]int{}, survivors...), unreadable...) {
+				described = append(described, describeProcess(pid))
+			}
+			return fmt.Errorf("%d processes still in the session's namespaces and %d whose namespaces cannot be read "+
+				"after %s: %s", len(survivors), len(unreadable), timeout, strings.Join(described, ", "))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
 
-// survivors answers the processes that are in a namespace of the set (zombies have none and do not count).
-func (sandbox *sessionSandbox) survivors() []int {
-	var pids []int
-	entries, _ := os.ReadDir("/proc")
+// survivors answers the processes that are in a namespace of the set (zombies have none and do not count) and the
+// processes whose namespaces the core may not read (another uid's process: the core has no CAP_SYS_PTRACE; a process
+// of the session that is still dying looks like this for a moment). Only a process that is gone is passed over: the
+// teardown waits until both lists are empty and fails at its bound (fail closed); a /proc that cannot be listed or a
+// namespace entry that cannot be read for another reason is an error at once.
+func (sandbox *sessionSandbox) survivors() (survivors []int, unreadable []int, err error) {
+	entries, err := readProcDirectory("/proc")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list /proc: %w", err)
+	}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
 		for _, kind := range sessionNamespaceKinds {
-			if inode := sandbox.inodes[kind]; inode != 0 && namespaceInode(entry.Name(), kind) == inode {
-				pids = append(pids, pid)
+			inode := sandbox.inodes[kind]
+			if inode == 0 {
+				continue
+			}
+			current, err := readNamespaceInode(entry.Name(), kind)
+			if errors.Is(err, errProcessGone) {
+				break
+			}
+			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+				// a zombie holds no namespace any more (gVisor answers EACCES for its entries, Linux ENOENT)
+				if processExited(entry.Name()) {
+					break
+				}
+				unreadable = append(unreadable, pid)
+				break
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			if current == inode {
+				survivors = append(survivors, pid)
 				break
 			}
 		}
 	}
-	return pids
+	return survivors, unreadable, nil
 }
 
 // enterCommand prepares `<runner> <arguments…>` inside the set as uid: nsenter into every namespace of the init
@@ -553,12 +636,17 @@ func (runner *Runner) probe(uids []int) error {
 	return nil
 }
 
-func (runner *Runner) probeAs(uid int) error {
+func (runner *Runner) probeAs(uid int) (err error) {
 	sandbox, err := runner.startSandbox(uid)
 	if err != nil {
 		return fmt.Errorf("probe as uid %d: %w", uid, err)
 	}
-	defer sandbox.teardown(sessionTeardownTimeout)
+	// the probe's own set must end like a session's: a teardown error fails the probe (fail closed)
+	defer func() {
+		if teardownErr := sandbox.teardown(sessionTeardownTimeout); teardownErr != nil {
+			err = errors.Join(err, fmt.Errorf("probe as uid %d: teardown: %w", uid, teardownErr))
+		}
+	}()
 	arguments := []string{"probe", runner.sandboxPlan.layout.Workspace}
 	command := runner.helperInside(sandbox, uid, runner.baseEnvironment(), arguments...)
 	output, code, err := runHelperCommand(command, nil, nil)
@@ -955,6 +1043,22 @@ func helperProbe(workspace string) error {
 		os.Exit(helperExitFailed)
 	}
 	return nil
+}
+
+// startUp prepares the runner at its start. The wipe comes first: a container restart keeps the workspace volume and
+// the emptyDirs, and the start check's probe requires them empty, so a restart after a crash or a broken release would
+// otherwise stop at the probe on every start (a crash loop that never wipes). A failed wipe leaves the runner broken
+// (it takes no session; /healthz answers 503) and skips the start check, which could only report the residue. Answers
+// the wipe's error and the error that stops the start (start check, measurement).
+func (runner *Runner) startUp() (wipeErr error, err error) {
+	if wipeErr = runner.Wipe(); wipeErr != nil {
+		runner.mutex.Lock()
+		runner.state = StateBroken
+		runner.mutex.Unlock()
+	} else if err = runner.setUpSessionNamespaces(); err != nil {
+		return nil, err
+	}
+	return wipeErr, runner.measure()
 }
 
 // setUpSessionNamespaces plans the session namespaces and proves them once (start check): a namespace set is built
