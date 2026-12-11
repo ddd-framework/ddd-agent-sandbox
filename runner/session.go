@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -42,7 +44,15 @@ var (
 	ErrSessionNotFound = errors.New("session not found")
 	// ErrRunnerDraining: the runner is draining after SIGTERM and takes no bind (503).
 	ErrRunnerDraining = errors.New("runner draining")
+	// errSessionReleased: the session is being released (or was): no call is admitted and no process of its uid is
+	// started any more. It counts as ErrSessionNotFound for the routes.
+	errSessionReleased = fmt.Errorf("%w: the session is being released", ErrSessionNotFound)
 )
+
+// releaseDrainTimeout bounds how long a release waits for the calls admitted before it to end (after it killed the
+// session's processes and refused every new helper). Past it the runner leaves service (state broken). A variable for
+// the tests.
+var releaseDrainTimeout = 15 * time.Second
 
 // Runner owns at most one session at a time.
 type Runner struct {
@@ -78,6 +88,15 @@ type Runner struct {
 	drainDeadline time.Time
 	gone          []string
 	metrics       *runnerMetrics
+	// generations counts the binds (under mutex); liveGeneration is the generation of the session that may start
+	// processes now (0 from the start of a release until the next bind). A session's helpers start only while it
+	// matches the session's own generation (Session.startGated).
+	generations    uint64
+	liveGeneration atomic.Uint64
+	// killProcesses replaces the kill of every process of a uid (tests: a kill that fails); nil: the killall helper
+	killProcesses func(uid int) error
+	// ipcUnlistedLogged: /proc/sysvipc is missing (gVisor may not list it); logged once
+	ipcUnlistedLogged atomic.Bool
 }
 
 // goneMemory: how many released sandbox ids the runner remembers.
@@ -171,11 +190,23 @@ func (session *Session) processCommand(environment []string, arguments ...string
 
 // runHelper runs a helper to completion; stdin may be nil. Answers its stdout and exit code.
 func (runner *Runner) runHelper(uid int, environment []string, stdin io.Reader, arguments ...string) ([]byte, int, error) {
-	command := runner.helperCommand(uid, environment, arguments...)
+	return runHelperCommand(runner.helperCommand(uid, environment, arguments...), stdin, nil)
+}
+
+// runHelperCommand runs a prepared helper to completion; gate (nil: none) starts it (Session.startGated).
+func runHelperCommand(command *exec.Cmd, stdin io.Reader, gate func(start func() error) error) ([]byte, int, error) {
 	var stdout bytes.Buffer
 	command.Stdin = stdin
 	command.Stdout = &stdout
-	err := command.Run()
+	var err error
+	if gate != nil {
+		err = gate(command.Start)
+	} else {
+		err = command.Start()
+	}
+	if err == nil {
+		err = command.Wait()
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return stdout.Bytes(), exitCodeOf(exitErr.ProcessState), nil
@@ -198,80 +229,198 @@ func (runner *Runner) sessionOwned(uid int) bool {
 	return uid != runner.ownUID
 }
 
-// Wipe removes everything a session left: the whole workspace, and every entry of the wipe directories that belongs
-// to a session uid. In privileged mode it first kills every process of each uid it finds.
+// Wipe removes everything a session left: the whole workspace, every entry of the wipe directories that belongs to a
+// session uid (also below a runner-owned directory there), and the SysV IPC objects of session uids. In privileged
+// mode it first kills every process of each uid it finds. It is fail-closed: a failed kill, removal, listing or
+// verification answers an error, and the caller takes the runner out of service.
 func (runner *Runner) Wipe() error {
 	defer TidyLostAndFound(runner.config.Workspace, runner.ownUID)
 	// drive mode: the root-only state (emptied, the directory may be a mount point) and the CLI socket
-	os.Remove(runner.config.DriveSocket)
+	if err := os.Remove(runner.config.DriveSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the drive socket: %w", err)
+	}
 	if _, err := clearStateDir(runner.config.DriveStateDir); err != nil {
 		return err
 	}
 	directories := append([]string{runner.config.Workspace}, runner.config.WipeDirs...)
 	for index, directory := range directories {
-		isWorkspace := index == 0
-		entries, err := os.ReadDir(directory)
-		if errors.Is(err, os.ErrNotExist) && !isWorkspace {
-			continue
-		}
+		found, err := runner.scanWipeDirectory(directory, index == 0, true)
 		if err != nil {
-			return fmt.Errorf("read wipe directory: %w", err)
+			return err
 		}
-		byUID := map[int][]string{}
-		for _, entry := range entries {
-			info, err := os.Lstat(filepath.Join(directory, entry.Name()))
-			if err != nil {
-				continue
-			}
-			uid := int(info.Sys().(*syscall.Stat_t).Uid)
-			if isWorkspace && entry.Name() == lostAndFound && uid == runner.ownUID && info.IsDir() {
-				continue
-			}
-			if !runner.sessionOwned(uid) {
-				if isWorkspace {
-					if err := os.RemoveAll(filepath.Join(directory, entry.Name())); err != nil {
-						return fmt.Errorf("remove runner-owned workspace entry: %w", err)
-					}
-				}
-				continue
-			}
-			byUID[uid] = append(byUID[uid], entry.Name())
-		}
-		for uid, names := range byUID {
-			if runner.privileged {
-				runner.killAll(uid)
-			}
-			arguments := append([]string{"wipe", directory}, names...)
-			if _, code, err := runner.runHelper(uid, runner.baseEnvironment(), nil, arguments...); err != nil || code != 0 {
-				return fmt.Errorf("wipe helper failed (exit %d)", code)
+		for _, parent := range found.parents() {
+			if err := runner.wipeEntries(parent, found[parent]); err != nil {
+				return err
 			}
 		}
 	}
-	// verify
-	for index, directory := range directories {
-		entries, err := os.ReadDir(directory)
-		if err != nil {
+	if err := runner.wipeSysvIPC(); err != nil {
+		return err
+	}
+	return runner.verifyWiped(directories)
+}
+
+// sessionEntries: directory → session uid → names of entries in it that belong to that uid.
+type sessionEntries map[string]map[int][]string
+
+func (entries sessionEntries) add(directory string, uid int, name string) {
+	if entries[directory] == nil {
+		entries[directory] = map[int][]string{}
+	}
+	entries[directory][uid] = append(entries[directory][uid], name)
+}
+
+// parents answers the directories in a stable order (deepest last does not matter: a session entry is never below
+// another one, its whole tree goes with it).
+func (entries sessionEntries) parents() []string {
+	parents := make([]string, 0, len(entries))
+	for parent := range entries {
+		parents = append(parents, parent)
+	}
+	sort.Strings(parents)
+	return parents
+}
+
+// scanWipeDirectory finds what a session left in one wipe directory: its entries of session uids, and the entries of
+// session uids anywhere below a runner-owned directory in it (on the same file system: a mount point is not entered).
+// In the workspace every runner-owned entry but lost+found is removed when removeRunnerOwned is set (the wipe) and
+// reported as a leftover otherwise (the verification). A wipe directory other than the workspace may be missing.
+func (runner *Runner) scanWipeDirectory(directory string, isWorkspace, removeRunnerOwned bool) (sessionEntries, error) {
+	found := sessionEntries{}
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) && !isWorkspace {
+		return found, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read wipe directory %s: %w", directory, err)
+	}
+	for _, entry := range entries {
+		target := filepath.Join(directory, entry.Name())
+		info, err := os.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		for _, entry := range entries {
-			info, err := os.Lstat(filepath.Join(directory, entry.Name()))
-			if err != nil {
-				continue
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", target, err)
+		}
+		uid := int(info.Sys().(*syscall.Stat_t).Uid)
+		if isWorkspace && entry.Name() == lostAndFound && uid == runner.ownUID && info.IsDir() {
+			continue
+		}
+		if runner.sessionOwned(uid) {
+			found.add(directory, uid, entry.Name())
+			continue
+		}
+		if isWorkspace {
+			if !removeRunnerOwned {
+				return nil, fmt.Errorf("wipe left %s behind", target)
 			}
-			owner := int(info.Sys().(*syscall.Stat_t).Uid)
-			if index == 0 && entry.Name() == lostAndFound && owner == runner.ownUID {
-				continue
+			if err := os.RemoveAll(target); err != nil {
+				return nil, fmt.Errorf("remove runner-owned workspace entry: %w", err)
 			}
-			if index == 0 || runner.sessionOwned(owner) {
-				return fmt.Errorf("wipe left entries behind")
+			continue
+		}
+		if info.IsDir() {
+			if err := runner.scanBelowRetained(target, found); err != nil {
+				return nil, err
 			}
 		}
+	}
+	return found, nil
+}
+
+// scanBelowRetained walks a runner-owned directory that stays (in a wipe directory) and records every entry of a
+// session uid below it; such an entry's tree is not entered (it is removed whole). Other file systems are not
+// entered. Any error that is not a vanished entry fails the scan.
+func (runner *Runner) scanBelowRetained(root string, found sessionEntries) error {
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect %s: %w", root, err)
+	}
+	device := rootInfo.Sys().(*syscall.Stat_t).Dev
+	return filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("walk %s: %w", current, walkErr)
+		}
+		if current == root {
+			return nil
+		}
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", current, err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		uid := int(stat.Uid)
+		if runner.sessionOwned(uid) {
+			found.add(filepath.Dir(current), uid, filepath.Base(current))
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() && stat.Dev != device {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+}
+
+// wipeEntries kills every process of each uid and removes its entries of one directory as that uid.
+func (runner *Runner) wipeEntries(directory string, byUID map[int][]string) error {
+	uids := make([]int, 0, len(byUID))
+	for uid := range byUID {
+		uids = append(uids, uid)
+	}
+	sort.Ints(uids)
+	for _, uid := range uids {
+		if err := runner.killAll(uid); err != nil {
+			return fmt.Errorf("kill the processes of uid %d: %w", uid, err)
+		}
+		arguments := append([]string{"wipe", directory}, byUID[uid]...)
+		if _, code, err := runner.runHelper(uid, runner.baseEnvironment(), nil, arguments...); err != nil || code != 0 {
+			return fmt.Errorf("wipe helper failed in %s for uid %d (exit %d)", directory, uid, code)
+		}
+	}
+	return nil
+}
+
+// verifyWiped scans every wipe directory again (with the descendants of the runner-owned directories) and checks the
+// SysV IPC objects: anything of a session uid left fails the wipe.
+func (runner *Runner) verifyWiped(directories []string) error {
+	for index, directory := range directories {
+		found, err := runner.scanWipeDirectory(directory, index == 0, false)
+		if err != nil {
+			return fmt.Errorf("wipe verification: %w", err)
+		}
+		if len(found) > 0 {
+			parent := found.parents()[0]
+			return fmt.Errorf("wipe left entries of session uids behind in %s", parent)
+		}
+	}
+	left, err := runner.sessionSysvIPCObjects()
+	if err != nil {
+		return fmt.Errorf("wipe verification: %w", err)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("wipe left %d SysV IPC objects of session uids behind", len(left))
 	}
 	return nil
 }
 
 // killAll kills every process of uid (privileged mode only: kill(-1) as that uid).
 func (runner *Runner) killAll(uid int) error {
+	if runner.killProcesses != nil {
+		return runner.killProcesses(uid)
+	}
 	if !runner.privileged {
 		return nil
 	}
@@ -341,19 +490,24 @@ func (runner *Runner) claim(spec claimSpec) (*Session, bool, error) {
 	if spec.service != nil {
 		id = spec.service.SandboxID
 	}
+	runner.generations++
+	lifetime, cancelLifetime := context.WithCancel(context.Background())
 	session := &Session{
-		ID:           id,
-		UID:          uid,
-		service:      spec.service,
-		WorkspaceKey: spec.workspaceKey,
-		runner:       runner,
-		config:       config,
-		transfer:     transfer,
-		created:      time.Now(),
-		shells:       map[string]*Shell{},
-		jobs:         map[string]*Job{},
-		runs:         map[int64]*execRun{},
-		stopWatch:    make(chan struct{}),
+		ID:             id,
+		UID:            uid,
+		generation:     runner.generations,
+		lifetime:       lifetime,
+		cancelLifetime: cancelLifetime,
+		service:        spec.service,
+		WorkspaceKey:   spec.workspaceKey,
+		runner:         runner,
+		config:         config,
+		transfer:       transfer,
+		created:        time.Now(),
+		shells:         map[string]*Shell{},
+		jobs:           map[string]*Job{},
+		runs:           map[int64]*execRun{},
+		stopWatch:      make(chan struct{}),
 	}
 	session.env = session.buildEnvironment(spec.environment)
 	session.history = newSessionHistory(spec.environment)
@@ -368,6 +522,7 @@ func (runner *Runner) claim(spec claimSpec) (*Session, bool, error) {
 	session.memoryMeasure = session.memoryUsage
 	runner.session = session
 	runner.state = StateBusy
+	runner.liveGeneration.Store(session.generation)
 	go session.watchQuota()
 	go session.watchMemory()
 	return session, true, nil
@@ -404,6 +559,11 @@ func (runner *Runner) Release(id, reason string) error {
 // move to releasing; nil: always) holds. The lock makes it exclusive with PATCH (adjustSandbox) and new calls, so a
 // deadline extended a moment before is seen. Answers ErrSessionNotFound when the session is not there (or the
 // condition does not hold).
+//
+// The order keeps a call admitted before the release from acting as the old uid after the wipe: admission and every
+// new process of the session stop first (atomically with the move to releasing), the session's processes are killed
+// (which ends the calls waiting on them), the release waits (bounded) until no admitted call is left, then it wipes
+// and kills the uid once more. A kill, wipe or drain that fails leaves the runner broken (out of service).
 func (runner *Runner) releaseWhen(id, reason string, condition func(session *Session) bool) error {
 	runner.mutex.Lock()
 	session := runner.session
@@ -412,6 +572,8 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 		return ErrSessionNotFound
 	}
 	runner.state = StateReleasing
+	runner.liveGeneration.Store(0)
+	session.closeGate()
 	runner.mutex.Unlock()
 
 	started := time.Now()
@@ -422,9 +584,12 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 		killCgroup(runner.memory.directory)
 	}
 	killErr := runner.killAll(session.UID)
+	drainErr := session.awaitAdmittedCalls(releaseDrainTimeout)
 	// no session process is left inside the placeholder file system's namespace: its bind goes
 	session.detachFuse()
 	wipeErr := runner.Wipe()
+	// a process that a call started a moment before the gate closed, and forked since: killed before the next bind
+	finalKillErr := runner.killAll(session.UID)
 
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
@@ -436,10 +601,10 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 		}
 	}
 	runner.metrics.released(reason, time.Since(started), session)
-	if err := errors.Join(driveErr, killErr, wipeErr); err != nil {
+	if err := errors.Join(driveErr, killErr, drainErr, wipeErr, finalKillErr); err != nil {
 		runner.state = StateBroken
 		runner.logger.Error("session release failed", "session", session.ID, "uid", session.UID,
-			"reason", reason, "durationMs", time.Since(started).Milliseconds(), "state", runner.state)
+			"reason", reason, "durationMs", time.Since(started).Milliseconds(), "state", runner.state, "error", err.Error())
 		return err
 	}
 	runner.state = StateIdle
@@ -549,6 +714,56 @@ type Session struct {
 	history *sessionHistory
 	// service: the sandbox this session is in service mode (nil for a direct session); its id is the session id
 	service *serviceBinding
+	// generation: the bind this session is (Runner.liveGeneration while it may start processes). gate guards
+	// gateClosed and the admission of calls (inflight) and every start of a process of the session uid; the release
+	// closes it first. lifetime is cancelled then (drive transfers of the session stop).
+	generation     uint64
+	gate           sync.Mutex
+	gateClosed     bool
+	lifetime       context.Context
+	cancelLifetime context.CancelFunc
+}
+
+// startGated starts a process of the session uid (start is the command's Start) only while the session is open and
+// still the runner's live bind, under the gate: a release closes the gate before it kills the uid, so every process
+// of the session either started before that kill or not at all.
+func (session *Session) startGated(start func() error) error {
+	session.gate.Lock()
+	defer session.gate.Unlock()
+	if session.gateClosed || session.runner.liveGeneration.Load() != session.generation {
+		return errSessionReleased
+	}
+	return start()
+}
+
+// closeGate stops the admission of calls and the start of processes, and cancels the session's lifetime.
+func (session *Session) closeGate() {
+	session.gate.Lock()
+	session.gateClosed = true
+	session.gate.Unlock()
+	if session.cancelLifetime != nil {
+		session.cancelLifetime()
+	}
+}
+
+// lifetimeContext answers the session's lifetime (cancelled at the release); Background for a session made without one.
+func (session *Session) lifetimeContext() context.Context {
+	if session.lifetime == nil {
+		return context.Background()
+	}
+	return session.lifetime
+}
+
+// awaitAdmittedCalls waits until no admitted call of the session is in flight; an error after timeout.
+func (session *Session) awaitAdmittedCalls(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for session.inflight.Load() > 0 {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%d calls of the session still in flight after %s", session.inflight.Load(), timeout)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
 }
 
 // QuotaReport is the answer part of a quota excess: usage below the quota directories, the limit, the largest files.
@@ -794,14 +1009,29 @@ func (session *Session) touch() {
 	session.lastActivity.Store(time.Now().UnixNano())
 }
 
-// Begin marks a call in flight (the idle reaper waits); the returned function ends it.
-func (session *Session) Begin() func() {
-	session.inflight.Add(1)
+// Begin admits a call and marks it in flight (the idle reaper and the release wait); the returned function ends it.
+// false: the session is being released, the call is refused (nothing to end).
+func (session *Session) Begin() (func(), bool) {
+	end, admitted := session.observe()
+	if !admitted {
+		return nil, false
+	}
 	session.touch()
 	return func() {
 		session.touch()
-		session.inflight.Add(-1)
+		end()
+	}, true
+}
+
+// observe admits a call without recording activity (administration reads); false while the session is released.
+func (session *Session) observe() (func(), bool) {
+	session.gate.Lock()
+	defer session.gate.Unlock()
+	if session.gateClosed {
+		return nil, false
 	}
+	session.inflight.Add(1)
+	return func() { session.inflight.Add(-1) }, true
 }
 
 func (session *Session) buildEnvironment(extra map[string]string) []string {
@@ -832,7 +1062,7 @@ func (session *Session) buildEnvironment(extra map[string]string) []string {
 
 // helper runs one helper of this session to completion.
 func (session *Session) helper(stdin io.Reader, arguments ...string) ([]byte, int, error) {
-	return session.runner.runHelper(session.UID, session.env, stdin, arguments...)
+	return runHelperCommand(session.runner.helperCommand(session.UID, session.env, arguments...), stdin, session.startGated)
 }
 
 // ResolveCwd turns the cwd of a call into an absolute path: relative paths are below the workspace.
@@ -904,7 +1134,8 @@ func (session *Session) spillOpener(relativePath string) SpillOpener {
 		if err != nil {
 			return nil, err
 		}
-		if err := command.Start(); err != nil {
+		if err := session.startGated(command.Start); err != nil {
+			stdin.Close()
 			return nil, err
 		}
 		return &helperWriter{stdin: stdin, command: command}, nil

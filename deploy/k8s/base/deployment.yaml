@@ -45,7 +45,11 @@ spec:
             limits:
               cpu: "2"
               memory: 3Gi
+          # read-only root: a session writes only below /workspace and /tmp (HOME, caches, the drive state, the CLI
+          # socket and the FUSE root live in /tmp), and in /dev/shm and /dev/mqueue (runtime mounts); the runner wipes
+          # all of them at release. /var/tmp and /run/lock stay read-only, so nothing outlives a session there.
           securityContext:
+            readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
@@ -61,12 +65,15 @@ spec:
               port: http
             periodSeconds: 30
             failureThreshold: 6
+          # the only writable paths of the runner and its sessions (readOnlyRootFilesystem above)
           volumeMounts:
             - name: workspace
               mountPath: /workspace
             - name: tmp
               mountPath: /tmp
       volumes:
+        # /tmp: HOME of the sessions, their temporary files, the drive state (RUNNER_DRIVE_STATE_DIR), the drive CLI
+        # socket (RUNNER_DRIVE_SOCKET) and the FUSE root (RUNNER_FUSE_ROOT)
         - name: tmp
           emptyDir:
             medium: Memory

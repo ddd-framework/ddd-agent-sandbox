@@ -32,7 +32,7 @@ output or file names.
 | `GET /v1/sessions/{id}/files/{path}` | the bytes, `application/octet-stream` with `Content-Length` |
 | `PUT /v1/sessions/{id}/files/{path}?mode=0644&mtime=…` | body = the bytes, `Content-Length` required; `200 {path, size, sha256}`; `413 QUOTA_EXCEEDED {totalBytes, limitBytes, fileBytes}` when the file would push the workspace past its limit |
 | `GET /v1/sessions/{id}/manifest` | every regular file: `{files: [{path, size, sha256, mtime, mode}], count, totalBytes, usedBytes, limitBytes, skippedSymlinks, skippedOther, unreadable?}` |
-| `DELETE /v1/sessions/{id}` | kills every process of the uid, wipes `/workspace`, HOME, `/tmp` and `/dev/shm`, frees the runner: `200 {released, durationMs}` |
+| `DELETE /v1/sessions/{id}` | kills every process of the uid, wipes `/workspace`, HOME and the wipe directories (`/tmp`, `/dev/shm`, `/var/tmp`, `/run/lock`, `/dev/mqueue`) and the session's SysV IPC objects, frees the runner: `200 {released, durationMs}` (README › "Release and wipe") |
 
 ### Sessions
 
@@ -150,6 +150,37 @@ when the mount holds less. `quotaBytes` and `freeBytes` come with it.
   still shows in the pod cgroup as `file` memory (reclaimable). The volume's `ENOSPC` is the hard
   limit; the quota at 3.6 GiB and the free-space reserve answer earlier and readably. tmpfs stays the way for local
   Docker tests (`--tmpfs /workspace:…,size=…`); it behaves the same towards the runner.
+
+### Release and wipe
+
+A release (DELETE, the internal release, the idle or deadline reaper, the drain) runs in this order:
+
+1. **Admission stops**, atomically with the move to `releasing`: no new call of the session is admitted (`404` /
+   `410`), and no process of the session uid starts any more (shells, jobs, file and drive helpers, the quota and
+   memory helpers). Every start of a session process checks, under the session's gate, that the session is still
+   open and still the runner's bind (its generation). The session's lifetime is cancelled: drive transfers and
+   waiting service calls (events, the wait of a start) end.
+2. The session's jobs, shells and every process of its uid are killed; that ends the calls waiting on them.
+3. The release **waits for the calls admitted before it** to end, at most 15 s. A call that started a helper did so
+   before the kill; a call that comes later to a helper is refused. Past the bound the runner leaves service.
+4. **Wipe** of `/workspace`, HOME and every wipe directory (`RUNNER_WIPE_DIRS`, default
+   `/tmp,/dev/shm,/var/tmp,/run/lock,/dev/mqueue`: every world-writable directory of the image; a missing one is
+   skipped). Every entry of a session uid goes, also below a runner-owned directory there (the walk does not enter
+   another file system); POSIX message queues are the files of `/dev/mqueue`. SysV IPC objects (shared memory,
+   semaphores, message queues) a session uid created or owns are removed as that uid (`ipcwipe`: the runner holds no
+   `CAP_IPC_OWNER`, the creator or owner may always remove them); the listing is `/proc/sysvipc`. Where the kernel
+   does not list them (`SysV IPC objects are not listed` in the log, once) they cannot be cleaned: a per-session IPC
+   namespace is the intended fix. The wipe then **verifies** the same scope: any entry or IPC object of a session uid
+   left, or any error of a kill, removal, listing or verification, fails it.
+5. The uid is killed once more (a process forked in the last moment), then the runner is idle.
+
+Any failure of 2 to 5 leaves the runner `broken` (`/healthz` `503`, no further session; the liveness probe restarts
+the pod, and the start wipes again). Files a session writes are created with umask 022, readable by every uid; the
+wipe is what keeps them from the next session.
+
+The deployment runs the runner with `readOnlyRootFilesystem: true` (`deploy/k8s/base/deployment.yaml`): the only
+writable paths are the volumes `/workspace` and `/tmp` (HOME, `RUNNER_DRIVE_STATE_DIR`, `RUNNER_DRIVE_SOCKET`,
+`RUNNER_FUSE_ROOT`) and the runtime's `/dev/shm` and `/dev/mqueue`. `/var/tmp` and `/run/lock` stay read-only there.
 
 ### Memory
 

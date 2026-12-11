@@ -318,8 +318,12 @@ func (api *API) observedSession(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
 		return nil, nil, false
 	}
-	session.inflight.Add(1)
-	return session, func() { session.inflight.Add(-1) }, true
+	end, admitted := session.observe()
+	if !admitted {
+		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
+		return nil, nil, false
+	}
+	return session, end, true
 }
 
 // queryLimit reads ?limit= (1 … ceiling, default ceiling); ok false: it answered 400.
@@ -450,9 +454,10 @@ func (api *API) listSessions(writer http.ResponseWriter, _ *http.Request) {
 	sessions := []SessionSummary{}
 	// the direct listing leaves a bound sandbox out (the internal port lists it)
 	if session != nil && state == StateBusy && (api.service || session.service == nil) {
-		session.inflight.Add(1)
-		sessions = append(sessions, session.summary())
-		session.inflight.Add(-1)
+		if end, admitted := session.observe(); admitted {
+			sessions = append(sessions, session.summary())
+			end()
+		}
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"pod": podName(), "state": state, "sessions": sessions})
 }

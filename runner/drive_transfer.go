@@ -15,6 +15,7 @@ package main
 // from scratch, README "Limits").
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/json"
@@ -65,7 +66,7 @@ func newTransferClient(config Config) (*transferClient, error) {
 // request builds a request for a transfer URL in absolute form: the scheme becomes http (the proxy originates TLS
 // where the upstream needs it). headers are PHP's, sent unchanged; a `#driveToken=` fragment becomes X-Drive-Token
 // (a header PHP set wins) and the fragment is dropped.
-func (client *transferClient) request(method, rawURL string, body io.Reader, size int64, headers map[string]string) (*http.Request, error) {
+func (client *transferClient) request(ctx context.Context, method, rawURL string, body io.Reader, size int64, headers map[string]string) (*http.Request, error) {
 	target, err := url.Parse(rawURL)
 	if err != nil || (target.Scheme != "https" && target.Scheme != "http") || target.Host == "" {
 		return nil, fmt.Errorf("invalid transfer url")
@@ -78,7 +79,7 @@ func (client *transferClient) request(method, rawURL string, body io.Reader, siz
 		target.Fragment, target.RawFragment = "", ""
 	}
 	target.Scheme = "http"
-	request, err := http.NewRequest(method, target.String(), body)
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -100,9 +101,10 @@ func (client *transferClient) request(method, rawURL string, body io.Reader, siz
 	return request, nil
 }
 
-// download fetches one blob into the cache; its bytes must hash to sha.
-func (client *transferClient) download(state *DriveState, sha string, size int64, rawURL string, limit int64) error {
-	request, err := client.request(http.MethodGet, rawURL, nil, 0, nil)
+// download fetches one blob into the cache; its bytes must hash to sha. ctx is the session's lifetime: a release
+// stops the transfer.
+func (client *transferClient) download(ctx context.Context, state *DriveState, sha string, size int64, rawURL string, limit int64) error {
+	request, err := client.request(ctx, http.MethodGet, rawURL, nil, 0, nil)
 	if err != nil {
 		return errTransfer
 	}
@@ -144,7 +146,7 @@ type UploadOutcome struct {
 	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
-func (client *transferClient) upload(state *DriveState, item UploadItem) UploadOutcome {
+func (client *transferClient) upload(ctx context.Context, state *DriveState, item UploadItem) UploadOutcome {
 	outcome := UploadOutcome{SHA256: item.SHA256}
 	if !state.hasBlob(item.SHA256) {
 		outcome.Error = "BLOB_NOT_STAGED"
@@ -183,7 +185,7 @@ func (client *transferClient) upload(state *DriveState, item UploadItem) UploadO
 			return outcome
 		}
 	}
-	request, err := client.request(http.MethodPut, item.URL, io.NewSectionReader(file, offset, length), length, item.Headers)
+	request, err := client.request(ctx, http.MethodPut, item.URL, io.NewSectionReader(file, offset, length), length, item.Headers)
 	if err != nil {
 		outcome.Error = "INVALID_URL"
 		return outcome
@@ -255,7 +257,7 @@ func (session *Session) Upload(items []UploadItem) ([]UploadOutcome, error) {
 		go func() {
 			defer group.Done()
 			for index := range work {
-				outcomes[index] = client.upload(state, items[index])
+				outcomes[index] = client.upload(session.lifetimeContext(), state, items[index])
 			}
 		}()
 	}
@@ -292,7 +294,7 @@ func (session *Session) prefetch(state *DriveState, changes []DriveChange, resul
 		go func() {
 			defer group.Done()
 			for change := range work {
-				if err := client.download(state, change.SHA256, change.Size, change.URL, limit); err != nil {
+				if err := client.download(session.lifetimeContext(), state, change.SHA256, change.Size, change.URL, limit); err != nil {
 					mutex.Lock()
 					result.Failed = append(result.Failed, PathFailure{Path: change.Path, Reason: reasonOf(err)})
 					mutex.Unlock()

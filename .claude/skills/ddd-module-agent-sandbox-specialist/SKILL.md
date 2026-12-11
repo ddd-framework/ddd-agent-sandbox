@@ -80,6 +80,11 @@ metadata:
 - After a call the change is in the runner session and marked; a detached `app:agent-sandbox:sessions --flush=<key>`
   uploads it. A session lost in that window loses the call's change (logged as an error). The sweep saves overdue marks.
 - One session per pod; all busy → idle sessions released once → `ConflictException` "Every sandbox slot is in use".
+- A release stops admission and every new process of the session first, kills the uid, waits (bounded) for the calls
+  admitted before, wipes `/workspace`, HOME, the wipe directories (`/tmp`, `/dev/shm`, `/var/tmp`, `/run/lock`,
+  `/dev/mqueue`, also below runner-owned folders) and the session's SysV IPC objects, verifies, kills again. Any
+  failure leaves the runner `broken` (out of service). The runner runs with `readOnlyRootFilesystem: true`; its
+  writable paths are the `/workspace` and `/tmp` volumes (`runner/README.md` "Release and wipe").
 - `/workspace/.preload`, `node_modules`, `.cache`, `.runner` and other `EXCLUDED_PATH_SEGMENTS` are never saved.
 - Lifetimes of a MANIFEST workspace (`SandboxWorkspaceZones::SCRATCH_DAYS`, `RESULT_DAYS`, `HANDED_OUT_DAYS`, removed by
   `--expire`): `work/<conversation>/` and the root after the last activity, `out/` and `inbox/` after the last change,
@@ -144,6 +149,7 @@ metadata:
 | a pod passes a key's `sourceRanges` with a forged `X-Forwarded-For` | set `BROKER_INGRESS_LISTEN`, point the Ingress at that port and admit only the ingress controller to it; on the main listener the header then never counts |
 | the agent polls a running background command or sets wake-ups for it | the host overrides `Agent.Sandbox.Shell` with a stale copy: copy the package's new wording |
 | an own `SandboxLiveWorkspaceStore` fails to load after 0.8 (signature mismatch) | add the optional `?callable $continueExec` to `answerPausedCommand()` and continue through it when given |
+| `/healthz` `503` `state: broken` after a release, log `session release failed` with `error` | a kill, wipe, IPC listing or verification failed, or a call admitted before the release outlived the 15-s bound: the pod leaves service by design; the liveness probe restarts it (`runner/README.md` "Release and wipe") |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
 | `The object store "sandbox-workspaces" … is not configured` | `PLATFORM_STORAGE_SANDBOX_WORKSPACES_*` |
 | tools answer "sandbox is not enabled" | `AI.Sandbox.runner.enabled` true (a stage file) |

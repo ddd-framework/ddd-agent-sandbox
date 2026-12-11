@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// DefaultWipeDirs: the world-writable directories of the runner image besides the workspace (a session may leave
+// files there that the next session could read).
+const DefaultWipeDirs = "/tmp,/dev/shm,/var/tmp,/run/lock,/dev/mqueue"
+
 // Config holds every setting of the runner. All values come from the environment (RUNNER_*), with defaults that fit
 // the pod of the README.
 type Config struct {
@@ -16,8 +20,9 @@ type Config struct {
 	Workspace string
 	// Home is HOME of every session process; it lives on the memory disk and is wiped at release.
 	Home string
-	// WipeDirs are further directories whose entries a session may have created (/tmp, /dev/shm); entries owned by a
-	// session uid are removed at release.
+	// WipeDirs are further directories whose entries a session may have created: every world-writable directory of
+	// the image (/tmp, /dev/shm, /var/tmp, /run/lock, and /dev/mqueue for POSIX message queues). Entries owned by a
+	// session uid are removed at release, also below a runner-owned directory there; a missing one is skipped.
 	WipeDirs []string
 	// UIDBase and UIDSpan: sessions get uids UIDBase … UIDBase+UIDSpan-1, a new one per session.
 	UIDBase int
@@ -163,7 +168,7 @@ func LoadConfig() (Config, error) {
 		Home:      envString("RUNNER_HOME", "/tmp/home"),
 		Path:      envString("RUNNER_SESSION_PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
 	}
-	config.WipeDirs = splitList(envString("RUNNER_WIPE_DIRS", "/tmp,/dev/shm"))
+	config.WipeDirs = splitList(envString("RUNNER_WIPE_DIRS", DefaultWipeDirs))
 	config.QuotaDirs = splitList(envString("RUNNER_QUOTA_DIRS", config.Workspace+",/tmp"))
 	config.SessionPassEnv = splitList(envString("RUNNER_SESSION_PASS_ENV", "PLAYWRIGHT_BROWSERS_PATH,BROWSER_PATH"))
 	integers := []struct {

@@ -131,6 +131,8 @@ func RunHelper(arguments []string) {
 		err = helperWipe(arguments[1], arguments[2:])
 	case "killall":
 		err = helperKillAll()
+	case "ipcwipe":
+		err = helperIPCWipe(arguments[1])
 	case "usage":
 		err = helperUsage(arguments[1], arguments[2:])
 	case "list":

@@ -185,7 +185,7 @@ func (session *Session) startAdopted(command *exec.Cmd) error {
 			break
 		}
 	}
-	startErr := command.Start()
+	startErr := session.startGated(command.Start)
 	syncReader.Close()
 	if startErr != nil {
 		syncWriter.Close()
@@ -412,7 +412,8 @@ func (session *Session) removeShmFiles() int64 {
 	if len(names) == 0 {
 		return 0
 	}
-	session.runner.runHelper(session.UID, session.runner.baseEnvironment(), nil, append([]string{"wipe", shm}, names...)...)
+	runHelperCommand(session.runner.helperCommand(session.UID, session.runner.baseEnvironment(), append([]string{"wipe", shm}, names...)...),
+		nil, session.startGated)
 	return total
 }
 

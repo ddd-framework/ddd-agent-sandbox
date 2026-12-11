@@ -174,7 +174,8 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null; \
 ENV PORT=8080 \
     LANG=C.UTF-8
 # root inside gVisor with only SETUID, SETGID and KILL (Kubernetes securityContext); every session command runs under
-# its own unprivileged uid. Read-only root: /workspace and /tmp are emptyDirs.
+# its own unprivileged uid. Read-only root (readOnlyRootFilesystem in deploy/k8s/base): /workspace and /tmp are the
+# pod's volumes; the world-writable /var/tmp and /run/lock stay read-only there and are wipe directories anyway.
 USER 0:0
 WORKDIR /
 EXPOSE 8080

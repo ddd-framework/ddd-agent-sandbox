@@ -1180,7 +1180,10 @@ func (session *Session) driveHelper(stdin io.Reader, extra []*os.File, arguments
 	command.Stdin = stdin
 	command.Stdout = &stdout
 	command.ExtraFiles = extra
-	err := command.Run()
+	err := session.startGated(command.Start)
+	if err == nil {
+		err = command.Wait()
+	}
 	for _, file := range extra {
 		file.Close()
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -129,6 +130,8 @@ func (api *API) guard(scopes []string, next http.HandlerFunc) http.HandlerFunc {
 }
 
 // withSession adapts a handler of execs.go: the session resolved and marked in flight, as every other route does.
+// The request's context also ends with the session's lifetime: a release cancels the calls that wait (events, the
+// wait of a start) instead of waiting for them.
 func (api *API) withSession(handler sessionHandler) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		session, end, ok := api.session(writer, request)
@@ -136,7 +139,13 @@ func (api *API) withSession(handler sessionHandler) http.HandlerFunc {
 			return
 		}
 		defer end()
-		handler(writer, request, session)
+		ctx, cancel := context.WithCancel(request.Context())
+		stop := context.AfterFunc(session.lifetimeContext(), cancel)
+		defer func() {
+			stop()
+			cancel()
+		}()
+		handler(writer, request.WithContext(ctx), session)
 	}
 }
 
@@ -243,7 +252,16 @@ func (api *API) session(writer http.ResponseWriter, request *http.Request) (*Ses
 		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
 		return nil, nil, false
 	}
-	return session, session.Begin(), true
+	end, admitted := session.Begin()
+	if !admitted && api.service {
+		writeError(writer, http.StatusGone, "SANDBOX_GONE", "the sandbox was released")
+		return nil, nil, false
+	}
+	if !admitted {
+		writeError(writer, http.StatusNotFound, "SESSION_NOT_FOUND", "no such session on this runner")
+		return nil, nil, false
+	}
+	return session, end, true
 }
 
 type createSessionRequest struct {
@@ -597,7 +615,8 @@ func (api *API) readFile(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusInternalServerError, "FILE_OPERATION_FAILED", "could not start the reader")
 		return
 	}
-	if err := command.Start(); err != nil {
+	if err := session.startGated(command.Start); err != nil {
+		stdout.Close()
 		writeError(writer, http.StatusInternalServerError, "FILE_OPERATION_FAILED", "could not start the reader")
 		return
 	}

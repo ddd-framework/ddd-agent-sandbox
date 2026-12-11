@@ -480,9 +480,13 @@ func peerCredentials(connection *net.UnixConn) (*syscall.Ucred, error) {
 
 func (session *Session) handleDriveConnection(connection *net.UnixConn) {
 	defer connection.Close()
-	end := session.Begin()
-	defer end()
 	writeReply := func(reply cliReply) { json.NewEncoder(connection).Encode(reply) }
+	end, admitted := session.Begin()
+	if !admitted {
+		writeReply(cliReply{ExitCode: 1, Stderr: "drive: the session is being released\n"})
+		return
+	}
+	defer end()
 	credentials, err := peerCredentials(connection)
 	if err != nil || int(credentials.Uid) != session.UID {
 		writeReply(cliReply{ExitCode: 1, Stderr: "drive: not a process of this session\n"})
