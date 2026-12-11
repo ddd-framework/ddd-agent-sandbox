@@ -31,6 +31,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,8 @@ type Config struct {
 	GatewayIDHeader       string
 	PollInterval          time.Duration
 	LogFormat             string
+	// TransferStreamsPerReplica: the transfer streams one replica carries at once (all tenants; 0 = the default)
+	TransferStreamsPerReplica int
 }
 
 // Broker holds the state of every role of one process.
@@ -99,6 +102,9 @@ type Broker struct {
 
 	// streamIdle: the longest a body read or an answer write may make no progress (a stalled client is cut)
 	streamIdle time.Duration
+
+	// transfers: the transfer budgets of this replica (streams, bytes, lifetime, minimum rate; transfer.go)
+	transfers *transferBudgets
 }
 
 // Stream and upstream bounds (review round 0.7): a body read or answer write without progress for streamIdleTimeout
@@ -163,6 +169,8 @@ func readConfig(arguments []string) (Config, error) {
 	gatewayIDHeader := flags.String("gateway-id-header", envOr("BROKER_GATEWAY_ID_HEADER", ""), "header with a gateway's token id, written to the audit line")
 	pollInterval := flags.Duration("poll-interval", 2*time.Second, "interval of the runner polls")
 	logFormat := flags.String("log-format", envOr("BROKER_LOG_FORMAT", "json"), "json or text (operational log on stderr)")
+	transferStreams := flags.String("transfer-streams-per-replica", envOr("BROKER_TRANSFER_STREAMS_PER_REPLICA", strconv.Itoa(defaultTransferStreamsPerReplica)),
+		"transfer streams one replica carries at once, all tenants together")
 	if value := os.Getenv("BROKER_POLL_INTERVAL"); value != "" {
 		parsed, err := time.ParseDuration(value)
 		if err != nil {
@@ -177,6 +185,11 @@ func readConfig(arguments []string) (Config, error) {
 		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants, SigningKeyFile: *signingKey, SigningKeyID: *signingKeyID, PublicKeysFile: *publicKeys,
 		PublicURL: strings.TrimRight(*publicURL, "/"), TransferURL: strings.TrimRight(*transferURL, "/"),
 		GatewayIDHeader: *gatewayIDHeader, PollInterval: *pollInterval, LogFormat: *logFormat}
+	streamsPerReplica, err := strconv.Atoi(strings.TrimSpace(*transferStreams))
+	if err != nil || streamsPerReplica < 1 || streamsPerReplica > 100000 {
+		return Config{}, fmt.Errorf("BROKER_TRANSFER_STREAMS_PER_REPLICA must be a number 1-100000")
+	}
+	config.TransferStreamsPerReplica = streamsPerReplica
 	for _, role := range strings.Split(*roles, ",") {
 		role = strings.TrimSpace(role)
 		if role != "api" && role != "edge" && role != "transfer" {
@@ -282,7 +295,7 @@ func newBroker(config Config, tenants *TenantFile, signer *Signer, verifier *Ver
 	broker := &Broker{config: config, signer: signer, verifier: verifier, limiter: newRateLimiter(),
 		audit: newAuditWriter(auditOutput), metrics: newMetrics(), logger: logger, now: time.Now,
 		pending: map[string]int{}, released: map[string]releasedSandbox{},
-		locks: newKeyedLocks(), streamIdle: streamIdleTimeout}
+		locks: newKeyedLocks(), streamIdle: streamIdleTimeout, transfers: newTransferBudgets()}
 	broker.tenants.Store(tenants)
 	broker.edgeTransport = &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -326,6 +339,7 @@ func serve(config Config) error {
 		if err := broker.loadCredentials(); err != nil {
 			return err
 		}
+		broker.checkTransferCapacity(broker.tenantFile())
 	}
 	broker.tenantsDigest = broker.sourceDigest(content, tenants)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

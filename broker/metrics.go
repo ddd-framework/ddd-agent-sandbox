@@ -23,11 +23,43 @@ type metrics struct {
 	// one stays in force
 	reloads           map[string]float64
 	tenantFileInvalid float64
+	// transfer budgets (transfer.go): open streams by tenant, bytes by tenant and direction (upload: to the drive,
+	// download: from it), cuts by reason, refusals by code
+	transferStreams map[string]float64
+	transferBytes   map[string]float64
+	transferCuts    map[string]float64
+	transferRefused map[string]float64
 }
 
 func newMetrics() *metrics {
 	return &metrics{calls: map[string]float64{}, refusals: map[string]float64{}, creations: map[string]float64{},
-		waitSum: map[string]float64{}, waitCount: map[string]float64{}, reloads: map[string]float64{}}
+		waitSum: map[string]float64{}, waitCount: map[string]float64{}, reloads: map[string]float64{},
+		transferStreams: map[string]float64{}, transferBytes: map[string]float64{}, transferCuts: map[string]float64{},
+		transferRefused: map[string]float64{}}
+}
+
+func (registry *metrics) setTransferStreams(tenant string, open int) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.transferStreams[labels("tenant", tenant)] = float64(open)
+}
+
+func (registry *metrics) addTransferBytes(tenant, direction string, count int) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.transferBytes[labels("tenant", tenant, "direction", direction)] += float64(count)
+}
+
+func (registry *metrics) addTransferCut(tenant, reason string) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.transferCuts[labels("tenant", tenant, "reason", reason)]++
+}
+
+func (registry *metrics) observeTransferRefused(tenant, code string) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.transferRefused[labels("tenant", tenant, "code", code)]++
 }
 
 func labels(pairs ...string) string {
@@ -93,6 +125,10 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 	writeSeries(&builder, "sandbox_broker_capacity_wait_seconds_count", "counter", "Creates that bound a runner.", registry.waitCount)
 	writeSeries(&builder, "sandbox_broker_tenant_reloads_total", "counter", "Reloads of the tenant file by result (ok, error: refused, the previous file stays).", registry.reloads)
 	writeSeries(&builder, "sandbox_broker_tenant_file_invalid", "gauge", "1 while the tenant file on disk is refused and the previous one stays in force.", map[string]float64{"": registry.tenantFileInvalid})
+	writeSeries(&builder, "sandbox_transfer_streams", "gauge", "Open transfer streams by tenant.", registry.transferStreams)
+	writeSeries(&builder, "sandbox_transfer_bytes_total", "counter", "Transfer body bytes by tenant and direction (upload: to the drive, download: from it).", registry.transferBytes)
+	writeSeries(&builder, "sandbox_transfer_cut_total", "counter", "Transfer streams cut by tenant and reason (lifetime, min_rate, budget).", registry.transferCuts)
+	writeSeries(&builder, "sandbox_transfer_refused_total", "counter", "Transfers refused at admission by tenant and code (TRANSFER_STREAMS, TRANSFER_BUDGET).", registry.transferRefused)
 	registry.mutex.Unlock()
 	if broker.table != nil {
 		live := map[string]float64{}

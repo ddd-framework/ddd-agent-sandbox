@@ -43,6 +43,16 @@ const (
 	DefaultMaxTokenTTLSeconds = 86400
 	DefaultInternalPort       = 8081
 	DefaultDataPort           = 8080
+
+	// transfer budgets (transfer.go): concurrent streams, bytes per minute in both directions, the bounded lifetime of
+	// one stream
+	DefaultTransferStreams        = 8
+	DefaultTransferBytesPerMinute = int64(2 << 30)
+	DefaultTransferMaxSeconds     = 1800
+	maxTransferStreams            = 1024
+	minTransferBytesPerMinute     = int64(1 << 20)
+	maxTransferBytesPerMinute     = int64(1 << 40)
+	maxTransferMaxSeconds         = 86400
 )
 
 var (
@@ -120,6 +130,11 @@ type TenantLimits struct {
 	MemoryBytes        int64 `json:"memoryBytes,omitempty"`
 	WorkspaceBytes     int64 `json:"workspaceBytes,omitempty"`
 	MaxTokenTTLSeconds int   `json:"maxTokenTtlSeconds,omitempty"`
+	// transfer role: concurrent streams, bytes per minute (both directions) and the lifetime of one stream (not
+	// renewed by progress)
+	TransferStreams        int   `json:"transferStreams,omitempty"`
+	TransferBytesPerMinute int64 `json:"transferBytesPerMinute,omitempty"`
+	TransferMaxSeconds     int   `json:"transferMaxSeconds,omitempty"`
 }
 
 // TenantDrive: the tenant's drive service. The transfer role forwards the working-copy routes to `upstream` with the
@@ -254,6 +269,9 @@ func (tenant *Tenant) validate(file *TenantFile) error {
 		tenant.Limits.WorkspaceBytes < 0 {
 		return fmt.Errorf("quota and limits must be positive (lifetime, idle and token ceilings at least 60 s)")
 	}
+	if err := tenant.Limits.validateTransfer(); err != nil {
+		return err
+	}
 	if tenant.Network == nil {
 		tenant.Network = &TenantNetwork{Mode: "none"}
 	}
@@ -329,6 +347,25 @@ func (drive *TenantDrive) validate() error {
 			return fmt.Errorf("drive.hosts entries are bare host names")
 		}
 		drive.allowedHosts[host] = true
+	}
+	return nil
+}
+
+// validateTransfer fills the transfer limits a tenant file leaves out and refuses negative or absurd values.
+func (limits *TenantLimits) validateTransfer() error {
+	defaultInt(&limits.TransferStreams, DefaultTransferStreams)
+	if limits.TransferBytesPerMinute == 0 {
+		limits.TransferBytesPerMinute = DefaultTransferBytesPerMinute
+	}
+	defaultInt(&limits.TransferMaxSeconds, DefaultTransferMaxSeconds)
+	if limits.TransferStreams < 1 || limits.TransferStreams > maxTransferStreams {
+		return fmt.Errorf("limits.transferStreams must be 1-%d", maxTransferStreams)
+	}
+	if limits.TransferBytesPerMinute < minTransferBytesPerMinute || limits.TransferBytesPerMinute > maxTransferBytesPerMinute {
+		return fmt.Errorf("limits.transferBytesPerMinute must be %d (1 MiB) to %d (1 TiB)", minTransferBytesPerMinute, maxTransferBytesPerMinute)
+	}
+	if limits.TransferMaxSeconds < 60 || limits.TransferMaxSeconds > maxTransferMaxSeconds {
+		return fmt.Errorf("limits.transferMaxSeconds must be 60-%d", maxTransferMaxSeconds)
 	}
 	return nil
 }
