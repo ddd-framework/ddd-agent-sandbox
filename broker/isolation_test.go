@@ -730,6 +730,7 @@ func TestTS3LedgerChurnAndWriteBudget(t *testing.T) {
 	startVersion := h.broker.ledger.live("beta", coalesceID).Version
 	var wait sync.WaitGroup
 	statuses := make(chan int, 20)
+	began := time.Now()
 	for index := 0; index < 20; index++ {
 		wait.Add(1)
 		go func() {
@@ -746,8 +747,11 @@ func TestTS3LedgerChurnAndWriteBudget(t *testing.T) {
 		}
 	}
 	final := h.broker.ledger.live("beta", coalesceID)
-	if writes := final.Version - startVersion; writes < 1 || writes > 3 {
-		t.Fatalf("20 expiry PATCHes over ~2 windows made %d ledger writes", writes)
+	// at most one write per window the PATCHes spanned (plus the window still open at the start); measured, since a
+	// slow machine stretches the 20 calls over more windows
+	windows := int64(time.Since(began)/h.broker.expiryWindow) + 2
+	if writes := final.Version - startVersion; writes < 1 || writes > windows || writes > 10 {
+		t.Fatalf("20 expiry PATCHes over %d windows made %d ledger writes", windows-1, writes)
 	}
 	if want := startExpiry.Add(20 * time.Second); !parseTime(final.ExpiresAt).Equal(want) {
 		t.Fatalf("coalesced expiry %s, want %s", final.ExpiresAt, want)

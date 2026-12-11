@@ -302,6 +302,25 @@ func (ledger *Ledger) mutate(ctx context.Context, tenant, sandboxID string, rele
 	if !ledger.ready() {
 		return LedgerShard{}, errLedgerNotLoaded
 	}
+	for {
+		shard, wait, err := ledger.mutateOnce(ctx, tenant, sandboxID, release, change)
+		if wait <= 0 {
+			return shard, err
+		}
+		// a release waits for budget WITHOUT its shard: other writes of the shard are answered meanwhile (a refusal
+		// or a write), and the release is computed afresh from the shard as it then is
+		select {
+		case <-ctx.Done():
+			// a release must reach the ledger: its caller's context is never canceled (WithoutCancel)
+			return LedgerShard{}, errLedgerUnavailable
+		case <-time.After(min(wait, time.Second)):
+		}
+	}
+}
+
+// mutateOnce applies one mutation under the shard's write lock. A release without room in the budget answers how
+// long to wait (and changes nothing); every other mutation without room is refused.
+func (ledger *Ledger) mutateOnce(ctx context.Context, tenant, sandboxID string, release bool, change ledgerMutation) (LedgerShard, time.Duration, error) {
 	state, held, index := ledger.shardFor(tenant, sandboxID)
 	name := ledgerShardName(tenant, index)
 	state.write.Lock()
@@ -317,36 +336,39 @@ func (ledger *Ledger) mutate(ctx context.Context, tenant, sandboxID string, rele
 			if !refreshed && (errors.Is(err, errLedgerEntryGone) || errors.Is(err, errLedgerIDTaken)) {
 				refreshed = true
 				if refreshErr := ledger.refreshShard(ctx, tenant, index, name); refreshErr != nil {
-					return LedgerShard{}, refreshErr
+					return LedgerShard{}, 0, refreshErr
 				}
 				continue
 			}
-			return LedgerShard{}, err
+			return LedgerShard{}, 0, err
 		}
 		next.Epoch = ledgerEpoch
 		pruneTombstones(&next, now)
 		data, err := json.Marshal(next)
 		if err != nil {
-			return LedgerShard{}, err
+			return LedgerShard{}, 0, err
 		}
 		payload, err := ledger.store.Encode(name, data, version)
 		if err != nil {
-			return LedgerShard{}, err
+			return LedgerShard{}, 0, err
 		}
 		if len(payload) > maxShardBytes {
 			ledger.metrics.observeLedgerWrite(tenant, "too_large", 0)
-			return LedgerShard{}, errShardTooLarge
+			return LedgerShard{}, 0, errShardTooLarge
 		}
-		if err := ledger.admit(ctx, tenant, held, len(payload), release); err != nil {
+		if wait := ledger.admit(tenant, held, len(payload)); wait > 0 {
+			if release {
+				return LedgerShard{}, wait, nil
+			}
 			ledger.metrics.observeLedgerWrite(tenant, "budget", 0)
-			return LedgerShard{}, err
+			return LedgerShard{}, 0, &ledgerBudgetError{retryAfter: wait}
 		}
 		newVersion, err := ledger.store.Put(ctx, name, payload, version)
 		ledger.metrics.observeLedgerBytes(tenant, len(payload))
 		if errors.Is(err, errLedgerConflict) {
 			ledger.metrics.observeLedgerWrite(tenant, "conflict", 0)
 			if refreshErr := ledger.refreshShard(ctx, tenant, index, name); refreshErr != nil {
-				return LedgerShard{}, refreshErr
+				return LedgerShard{}, 0, refreshErr
 			}
 			// another writer won the shard: back off a little (jittered) before the next attempt
 			time.Sleep(time.Duration(1+rand.IntN(10*(attempt+1))) * time.Millisecond)
@@ -355,16 +377,16 @@ func (ledger *Ledger) mutate(ctx context.Context, tenant, sandboxID string, rele
 		if err != nil {
 			ledger.metrics.observeLedgerWrite(tenant, "unavailable", 0)
 			ledger.logger.Error("ledger write failed", "tenant", tenant, "shard", name, "error", err.Error())
-			return LedgerShard{}, errLedgerUnavailable
+			return LedgerShard{}, 0, errLedgerUnavailable
 		}
 		ledger.mutex.Lock()
 		state.committed, state.version, state.payloadBytes = next, newVersion, len(payload)
 		ledger.observeShardsLocked()
 		ledger.mutex.Unlock()
 		ledger.metrics.observeLedgerWrite(tenant, "ok", 0)
-		return next, nil
+		return next, 0, nil
 	}
-	return LedgerShard{}, errLedgerUnavailable
+	return LedgerShard{}, 0, errLedgerUnavailable
 }
 
 // refreshShard reads one shard from the store after a conflict.
@@ -394,45 +416,31 @@ func (ledger *Ledger) refreshShard(ctx context.Context, tenant string, index int
 	return nil
 }
 
-// admit takes room for one write of size bytes in the tenant's sliding minute. A release waits for room; every other
-// mutation is refused (ledgerBudgetError). A single write larger than the budget passes only into an empty window.
-func (ledger *Ledger) admit(ctx context.Context, tenant string, held *tenantLedger, size int, release bool) error {
+// admit takes room for one write of size bytes in the tenant's sliding minute and answers 0, or answers how long
+// until there is room (and takes none). A single write larger than the budget passes only into an empty window. It
+// never blocks: a release waits in mutate, without holding its shard.
+func (ledger *Ledger) admit(tenant string, held *tenantLedger, size int) time.Duration {
 	limit := ledger.budgetOf(tenant)
 	if limit <= 0 {
 		limit = DefaultLedgerWriteBytesPerMinute
 	}
-	for {
-		now := ledger.now()
-		held.budgetMutex.Lock()
-		kept := held.writes[:0]
-		sum := 0
-		for _, write := range held.writes {
-			if now.Sub(write.at) < ledgerBudgetWindow {
-				kept = append(kept, write)
-				sum += write.bytes
-			}
-		}
-		held.writes = kept
-		if int64(sum+size) <= limit || len(held.writes) == 0 {
-			held.writes = append(held.writes, budgetWrite{at: now, bytes: size})
-			held.budgetMutex.Unlock()
-			return nil
-		}
-		wait := held.writes[0].at.Add(ledgerBudgetWindow).Sub(now)
-		held.budgetMutex.Unlock()
-		if wait < 10*time.Millisecond {
-			wait = 10 * time.Millisecond
-		}
-		if !release {
-			return &ledgerBudgetError{retryAfter: wait}
-		}
-		select {
-		case <-ctx.Done():
-			// a release must reach the ledger: its caller's context is never canceled (WithoutCancel)
-			return errLedgerUnavailable
-		case <-time.After(min(wait, time.Second)):
+	now := ledger.now()
+	held.budgetMutex.Lock()
+	defer held.budgetMutex.Unlock()
+	kept := held.writes[:0]
+	sum := 0
+	for _, write := range held.writes {
+		if now.Sub(write.at) < ledgerBudgetWindow {
+			kept = append(kept, write)
+			sum += write.bytes
 		}
 	}
+	held.writes = kept
+	if int64(sum+size) <= limit || len(held.writes) == 0 {
+		held.writes = append(held.writes, budgetWrite{at: now, bytes: size})
+		return 0
+	}
+	return max(held.writes[0].at.Add(ledgerBudgetWindow).Sub(now), 10*time.Millisecond)
 }
 
 // pruneTombstones drops tombstones whose tokens have all ended.

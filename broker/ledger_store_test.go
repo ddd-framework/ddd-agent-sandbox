@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -321,5 +322,61 @@ func TestConfigMapPayloadCountsAgainstTheShardLimit(t *testing.T) {
 		if _, _, ok := parseLedgerShardName(name); ok {
 			t.Fatalf("%s parsed", name)
 		}
+	}
+}
+
+// A release waiting for budget never holds its shard: another write to the same shard is answered at once (here
+// refused with LEDGER_BUDGET), not queued behind the waiting release.
+func TestWaitingReleaseDoesNotBlockItsShard(t *testing.T) {
+	store, err := newFileLedgerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := newLedger(store, newMetrics(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(string) int64 { return 1 })
+	frozen := time.Now()
+	var offset atomic.Int64
+	ledger.now = func() time.Time { return frozen.Add(time.Duration(offset.Load())) }
+	if err := ledger.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ids := sameShardIDs(3)
+	// the first write of the window always passes; the budget (1 byte) is then spent
+	if err := ledger.bindEntry(context.Background(), "alpha", testEntry(ids[0])); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() {
+		_, err := ledger.release(context.Background(), "alpha", ids[0], nil)
+		released <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-released:
+		t.Fatalf("the release did not wait for budget: %v", err)
+	default:
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- ledger.bindEntry(context.Background(), "alpha", testEntry(ids[1])) }()
+	select {
+	case err := <-answered:
+		var budget *ledgerBudgetError
+		if !errors.As(err, &budget) {
+			t.Fatalf("a write beside a waiting release: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		offset.Add(int64(time.Hour))
+		t.Fatal("a write to the shard of a waiting release was blocked")
+	}
+	offset.Add(int64(2 * time.Minute))
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatalf("release after the window: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the release never landed")
+	}
+	if !ledger.tombstoned("alpha", ids[0]) {
+		t.Fatal("no tombstone")
 	}
 }
