@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes;
 
+use DDD\Domain\Base\Repo\DB\Doctrine\EntityManagerFactory;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryEntry;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerExecRecord;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerSessionSummary;
@@ -683,6 +684,15 @@ class SandboxAdministrationService extends Service
     }
 
     /**
+     * The cache key of the stored workspace keys, behind the active database scope's prefix
+     * ({@see EntityManagerFactory::getActiveScopeCacheKeyPrefix()}; unchanged without an active scope).
+     */
+    protected function buildStoredKeysCacheKey(): string
+    {
+        return EntityManagerFactory::getActiveScopeCacheKeyPrefix() . 'sandboxWorkspace.administration.storedKeys';
+    }
+
+    /**
      * The keys of the workspace store (reserved keys left out), cached for {@see STORED_KEYS_CACHE_SECONDS}: the
      * listing walks every object of the store.
      *
@@ -692,7 +702,7 @@ class SandboxAdministrationService extends Service
     {
         $sandboxWorkspacesService = $this->getSandboxWorkspacesService();
         $cache = $sandboxWorkspacesService->getWorkspaceCache();
-        $cacheKey = 'sandboxWorkspace.administration.storedKeys';
+        $cacheKey = $this->buildStoredKeysCacheKey();
         $cachedKeys = $cache->get($cacheKey);
         if (is_array($cachedKeys)) {
             return array_values(array_map('strval', $cachedKeys));

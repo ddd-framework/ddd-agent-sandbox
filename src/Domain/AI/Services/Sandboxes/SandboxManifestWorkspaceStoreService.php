@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes;
 
+use DDD\Domain\Base\Repo\DB\Doctrine\EntityManagerFactory;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifest;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
 use DDD\Infrastructure\ObjectStorage\ObjectStorageSettings;
@@ -227,7 +228,8 @@ class SandboxManifestWorkspaceStoreService extends Service implements SandboxWor
      */
     protected function buildContentCacheKey(string $workspaceKey, string $sha256): string
     {
-        return 'sandboxWorkspace.content.' . $workspaceKey . '.' . $sha256;
+        // behind the active database scope's prefix (unchanged without an active scope)
+        return EntityManagerFactory::getActiveScopeCacheKeyPrefix() . 'sandboxWorkspace.content.' . $workspaceKey . '.' . $sha256;
     }
 
     /**

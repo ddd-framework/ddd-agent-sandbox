@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes;
 
+use DDD\Domain\Base\Repo\DB\Doctrine\EntityManagerFactory;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallChangeBudget;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCallContext;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxCommandRun;
@@ -3253,13 +3254,17 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
+     * A cache key or lock name of the workspaces (sessions, marks, the session index, locks). The active database
+     * scope's prefix goes in front ({@see EntityManagerFactory::getActiveScopeCacheKeyPrefix()}): a worker that serves
+     * several tenants keeps their entries apart; without an active scope the key is unchanged.
+     *
      * @param string $kind
      * @param string $name
      * @return string
      */
     protected function buildCacheKey(string $kind, string $name): string
     {
-        return 'sandboxWorkspace.' . $kind . '.' . $name;
+        return EntityManagerFactory::getActiveScopeCacheKeyPrefix() . 'sandboxWorkspace.' . $kind . '.' . $name;
     }
 
     /**

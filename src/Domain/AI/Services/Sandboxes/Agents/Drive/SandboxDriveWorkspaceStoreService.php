@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Domain\AI\Services\Sandboxes\Agents\Drive;
 
+use DDD\Domain\Base\Repo\DB\Doctrine\EntityManagerFactory;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveCommittedFile;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveCommittedFiles;
 use DDD\Domain\AI\Entities\Sandboxes\Drive\SandboxDriveFolderKnownCheck;
@@ -3398,9 +3399,13 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         return (int)(Config::get('AI.Sandbox.drive.mountTextMaxBytes') ?? 256 * 1024);
     }
 
+    /**
+     * A cache key of the drive store, behind the active database scope's prefix
+     * ({@see EntityManagerFactory::getActiveScopeCacheKeyPrefix()}; unchanged without an active scope).
+     */
     protected function buildCacheKey(string $kind, string $name): string
     {
-        return 'sandboxDrive.' . $kind . '.' . $name;
+        return EntityManagerFactory::getActiveScopeCacheKeyPrefix() . 'sandboxDrive.' . $kind . '.' . $name;
     }
 
     /**

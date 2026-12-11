@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- fix(cache): every cache key and lock name of the PHP side that holds tenant data carries the active database scope
+  (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()` in front): sessions, the session index
+  (`sandboxWorkspace.sessionIndex.all`), unsaved marks, manifests, activity, detached commands, the claim and sync
+  locks, the manifest store's content cache, the stored workspace keys of the administration and the drive store's
+  keys (`sandboxDrive.*`). A worker that serves several tenant databases keeps their entries apart by key; a process
+  without an active scope keeps its keys byte-identical (no host step, no cache flush). Requires `mgamadeus/ddd`
+  ^4.1.0.
+
 ## 1.0.2
 
 - fix(security): the runner's release no longer lets one session's leftovers reach the next account. Takes effect with
