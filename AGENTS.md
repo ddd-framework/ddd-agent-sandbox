@@ -21,8 +21,10 @@ agent's shell tools and document skills. Full guide: skill `ddd-module-agent-san
 | `src/Symfony/Commands/Sandbox/` | `app:agent-sandbox:check-runner`, `:sessions`, `:seed`, `:render-deploy`, `:build-image` |
 | `config/app/AI/Sandbox/` | `runner.php`, `workspaces.php` (`AI.Sandbox.*`) |
 | `config/app/AI/Skills/Agent/Sandbox/` | `Shell`, `Documents`, `Pptx`, `Pdf`, `Excel` |
-| `deploy/k8s/` | Kustomize base and the optional egress proxy component; `broker/` and `service-mode/` for the sandbox service |
+| `deploy/k8s/` | Kustomize base and the optional egress proxy component; `broker/`, `broker-state/` (ledger namespace, RBAC) and `service-mode/` for the sandbox service |
 | `broker/` | Go broker of the sandbox service API v1 (roles `api,edge`, `transfer`), image `ddd-agent-sandbox-broker` |
+| `runner/test/` | `integration.sh` (runc), `gvisor-namespaces.sh` (Go tests under runsc, session namespaces), `service-e2e.sh` |
+| `docs/operations.md` | deploy and upgrade steps, S0 measurements of the hardening |
 | `deploy/compose/` | compose test of the service (`up.sh`, `down.sh`, test kit `fakedrive` / `sbxtool`; run by `runner/test/service-e2e.sh`) |
 | `web/` | npm `@mgamadeus/ddd-agent-sandbox` (client `.`, screens `./screen`) |
 

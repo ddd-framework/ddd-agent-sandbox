@@ -264,6 +264,11 @@ by 0.6 reads as a `direct` handle (`SandboxRunnerHandle::forDirectSession()`). H
 The service is the broker (`broker/`, roles `api,edge` and `transfer`) in front of a runner pool in `RUNNER_API_MODE`
 `service` or `both` (`runner/README.md` "Service mode"). Contract of the API: `broker/README.md`.
 
+**1.1 (single-tenant hardening):** sessions run in namespaces of their own (`runner/README.md` "Session
+namespaces"); the service signs per audience, binds tokens to the runner, records every binding in a ledger
+(`BROKER_LEDGER`) and limits transfers per tenant (`broker/README.md`). The upgrade has required steps, in order:
+`docs/operations.md` "Upgrade to 1.1".
+
 **Prerequisite of 0.7: exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`;
 the renderer refuses `brokerReplicas` other than 1). Two replicas could bind one workspace key twice; the list of known
 limits is in `broker/README.md` "Not in version 1". `transfer` holds no state and may run with more replicas.
@@ -273,13 +278,21 @@ limits is in `broker/README.md` "Not in version 1". `transfer` holds no state an
 prints the release). Hosts pin it by digest (`brokerDigest`).
 
 **Rendering** (`app:agent-sandbox:render-deploy`, `AI.Sandbox.runner.deploy.service`, mode `both` or `service`):
-required besides `tenantsFile` and `publicKeysFile` are `brokerDigest` (`sha256:<64 hex>`: the broker image is rendered
-with tag and digest) and `transferClusterIP` (the fixed ClusterIP of `sandbox-transfer`: the runners have no DNS and
-reach the transfer only by that address), plus `driveUpstreams`. The command prints the apply steps; the order is:
+required besides `tenantsFile` and `publicKeysDirectory` (since 1.1: the folder with `<audience>-public-keys.json` for
+data, internal, receipt, transfer and status (`SandboxDeployRenderService::KEY_AUDIENCES`; the runner's ConfigMap gets
+`SandboxDeployRenderService::RUNNER_KEY_AUDIENCES`), from `broker keygen -audiences`; the single `publicKeysFile` of
+1.0 is refused) are `brokerDigest` (`sha256:<64 hex>`: the broker image is rendered with tag and digest) and
+`transferClusterIP` (the fixed ClusterIP of `sandbox-transfer`: the runners have no DNS and reach the transfer only by
+that address), plus `driveUpstreams`. Optional: `ledgerNamespace` (default `SandboxDeployRenderService::DEFAULT_LEDGER_NAMESPACE`, `sandbox-broker-state`),
+`kubernetesApiCidrs` (the API server's addresses the broker may reach for the ledger; default `0.0.0.0/0` on 443/6443),
+and for the upgrade from 1.0 only `legacyPublicKeysFile` (the running broker's single key: the runners then also accept
+it and do not yet require bound tokens; remove it once the 1.1 broker runs, `docs/operations.md`). The command prints
+the apply steps; the order is:
 
-1. `kubectl apply -k <overlay>/broker` (broker with one replica, transfer);
-2. `kubectl apply -k <overlay>` (the runner pool in mode `both` or `service`);
-3. let the transfer pods into the drive service: `<overlay>/drive-ingress-from-transfer.example.yaml` is a
+1. `kubectl apply -k <overlay>/broker-state` (the binding ledger's namespace and RBAC);
+2. `kubectl apply -k <overlay>/broker` (broker with one replica, transfer; the Secret `sandbox-signing-keys` exists);
+3. `kubectl apply -k <overlay>` (the runner pool in mode `both` or `service`);
+4. let the transfer pods into the drive service: `<overlay>/drive-ingress-from-transfer.example.yaml` is a
    NetworkPolicy per `driveUpstreams` entry in the drive's namespace (pods from `podLabels`, e.g.
    `app: clouddrive-server, role: web`; ingress from `sandbox-transfer` in the broker namespace). It is an example in no
    overlay: apply it only where an ingress policy already isolates the drive pods (policies add up), otherwise merge the

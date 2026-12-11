@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+Single-tenant hardening of the runner and the sandbox service. **Breaking for operators:** the runner needs a runtime
+with user namespaces (gVisor), and a service-mode installation needs keys per audience, the ledger state and a new
+order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". The PHP API is unchanged.
+
+- feat(runner): **session namespaces** (`RUNNER_SESSION_NAMESPACES`, default on). Every session runs in its own user,
+  mount, PID, IPC, UTS and network namespace: a read-only root of image binds, its own tmpfs for `/tmp`, `/var/tmp`,
+  `/dev/shm`, `/run/lock` (`RUNNER_SESSION_TMPFS_BYTES` 256 MiB, `RUNNER_SESSION_TMPFS_INODES`), a minimal `/dev`, a new
+  `/proc`, loopback only, host name `sandbox`. Session processes enter through `nsenter` and `setpriv` (no groups, empty
+  bounding set, `no_new_privs`). At claim and release the runner checks the session init's mounts, descriptors and
+  namespaces against the planned allowlist; the release waits until no process holds the namespaces (15 s) and then
+  probes a fresh set as the next uid, the released uid and `RUNNER_PROBE_UID`. Any finding or error leaves the runner
+  `broken`. No cgroup namespace (gVisor answers `EINVAL`; the session has no `/sys` at all). The placeholder FUSE holder
+  runs per session inside its namespaces. New env: `RUNNER_SESSION_ROOT`, `RUNNER_SESSION_SOCKET_DIR`,
+  `RUNNER_SETPRIV`, `RUNNER_PROBE_UID`. A runner that cannot create user namespaces exits with code 2.
+- fix(runner): SysV IPC objects are counted with `SHM_INFO`, `MSG_INFO`, `SEM_INFO` where `/proc/sysvipc` is missing
+  (gVisor); a count that cannot be read, or any object the runner cannot list, fails the release (before: logged once,
+  nothing removed).
+- feat(runner): runner identity (key pair and boot id per process), status signed over the broker's nonce with
+  `measurement` (binary SHA-256, session namespaces, allowlist digest), public keys per audience
+  (`RUNNER_<DATA|INTERNAL|RECEIPT|STATUS>_PUBLIC_KEYS_FILE`), tokens bound to the runner's key and boot
+  (`RUNNER_REQUIRE_BOUND_TOKENS`), versioned receipts on bind and change (`RECEIPT_REQUIRED`, `RECEIPT_INVALID`,
+  `RECEIPT_STALE`).
+- feat(broker)!: signing keys per audience (`BROKER_<AUDIENCE>_SIGNING_KEY_FILE` / `_KEY_ID`, `broker keygen
+  -audiences`); the binding ledger (`BROKER_LEDGER` `configmap` or `file`, required for the api role): shards of at
+  most 64 KiB per tenant, a write budget `limits.ledgerWriteBytesPerMinute` (4 MiB, `429 LEDGER_BUDGET`), expiry-only
+  changes coalesced, receipts with anti-rollback, tombstones, `503 LEDGER_UNAVAILABLE`, `CAPACITY_EXHAUSTED`
+  `LEDGER_SHARD_FULL`; the transfer role reads the api's bindings feed (`BROKER_API_URL`, `GET /internal/v1/bindings`)
+  and refuses a released sandbox's token; a view older than 5 s answers `503 ROUTING_STALE`. Metrics
+  `sandbox_broker_ledger_*`, `sandbox_runner_suspect`, `sandbox_broker_routing_feed_age_seconds`.
+- feat(broker): per-tenant transfer budgets: `limits.transferStreams` (8), `limits.transferBytesPerMinute` (2 GiB),
+  `limits.transferMaxSeconds` (1800), a minimum rate of 16 KiB per 60 s, `BROKER_TRANSFER_STREAMS_PER_REPLICA` (64);
+  `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET`, cuts; metrics `sandbox_transfer_*`.
+- feat(deploy)!: `deploy/k8s/broker-state` (namespace `sandbox-broker-state`, Role and RoleBinding
+  `sandbox-ledger-writer`), Secret `sandbox-signing-keys` and ConfigMap `sandbox-auth-public-keys` per audience,
+  network rules for the bindings feed and the Kubernetes API; the runner base sets `RUNNER_SESSION_NAMESPACES=1`.
+  `app:agent-sandbox:render-deploy` renders `publicKeysDirectory`, `broker-state/`, `ledgerNamespace`,
+  `kubernetesApiCidrs` and the upgrade window `legacyPublicKeysFile`; `publicKeysFile` alone is refused.
+- test: `runner/test/gvisor-namespaces.sh` runs the runner's Go tests under gVisor as in the pod (residue, uid reuse,
+  probe, survivor, FUSE per session, extra mount); compose and `integration.sh` run under runc with
+  `RUNNER_SESSION_NAMESPACES=0`.
+
+Not in this release (next minor): recycling a suspect runner by a reaper, broker-counted tenant changes, the epoch
+stamp; privilege separation of the drive socket server and the FUSE parsing out of the runner's core (they stay in the
+core process); a `TRANSFER` credential kind towards the drive.
+
+BREAKING CHANGE: the runner refuses to start without user namespaces (set `RUNNER_SESSION_NAMESPACES=0` only for
+development); the broker reads signing keys per audience and needs `BROKER_LEDGER` for the api role (the single
+`BROKER_SIGNING_KEY_FILE` is refused), the transfer role needs `BROKER_API_URL`; apply `deploy/k8s/broker-state`
+before the broker; `render-deploy` needs `publicKeysDirectory`. Steps in `docs/operations.md`.
+
 - fix(cache): every cache key and lock name of the PHP side that holds tenant data carries the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()` in front): sessions, the session index
   (`sandboxWorkspace.sessionIndex.all`), unsaved marks, manifests, activity, detached commands, the claim and sync
