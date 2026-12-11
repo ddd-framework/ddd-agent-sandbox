@@ -146,8 +146,10 @@ No restart and no gap for the tenants already served. **Before anything else:** 
 5. **Application**: `AI.Sandbox.runner` with `transport => service`, the service URL and the API key (from the secret
    manager), then `app:agent-sandbox:check-runner`.
 
-Removing a tenant is the reverse; a removed pool's sandboxes leave the table at the next poll (the edge answers `410`
-for them) and a removed key answers `401` at the next call.
+Removing a tenant is the reverse. From the reload on, its keys answer `401`, its data tokens `404 SANDBOX_NOT_FOUND`
+at the edge and new transfers `403 TRANSFER_REFUSED`; the broker does not release its sandboxes (they end by idle
+timeout or lifetime), so `app:agent-sandbox:sessions --offload` in the application first. A removed pool's sandboxes
+leave the table at the next poll.
 
 ### Moving an application from direct mode to service mode
 
