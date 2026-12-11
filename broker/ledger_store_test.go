@@ -380,3 +380,91 @@ func TestWaitingReleaseDoesNotBlockItsShard(t *testing.T) {
 		t.Fatal("no tombstone")
 	}
 }
+
+// A tombstone is kept minutes, not until the sandbox's hard deadline: a tenant's churn cannot fill its shards. A bind
+// the runner refused leaves no tombstone at all (discard).
+func TestTombstonesAreShortAndFailedBindsLeaveNone(t *testing.T) {
+	store, err := newFileLedgerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := testLedger(t, store)
+	now := time.Now()
+	ledger.now = func() time.Time { return now }
+	ids := sameShardIDs(2)
+	released, failed := testEntry(ids[0]), testEntry(ids[1])
+	released.ExpiresAt = now.Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	for _, entry := range []LedgerEntry{released, failed} {
+		if err := ledger.bindEntry(context.Background(), "alpha", entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := ledger.release(context.Background(), "alpha", released.SandboxID, nil); !ok || err != nil {
+		t.Fatalf("release: %v %v", ok, err)
+	}
+	if err := ledger.discard(context.Background(), "alpha", failed.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	if !ledger.tombstoned("alpha", released.SandboxID) || ledger.tombstoned("alpha", failed.SandboxID) || ledger.live("alpha", failed.SandboxID) != nil {
+		t.Fatal("release keeps a tombstone, discard none and no entry")
+	}
+	for _, tombstone := range ledger.tombstones() {
+		if until := parseTime(tombstone.Until); until.After(now.Add(ledgerTombstoneLifetime)) {
+			t.Fatalf("a tombstone lives until %s (the sandbox's deadline), not minutes", tombstone.Until)
+		}
+	}
+	// past its lifetime the next write of the shard prunes it
+	now = now.Add(ledgerTombstoneLifetime + time.Second)
+	if err := ledger.bindEntry(context.Background(), "alpha", testEntry(sameShardIDsLike(released.SandboxID))); err != nil {
+		t.Fatal(err)
+	}
+	if ledger.tombstoned("alpha", released.SandboxID) {
+		t.Fatal("the tombstone outlived its lifetime")
+	}
+}
+
+// sameShardIDsLike answers a new sandbox id in the shard of id.
+func sameShardIDsLike(id string) string {
+	for {
+		candidate := newSandboxID()
+		if ledgerShardIndex(candidate) == ledgerShardIndex(id) {
+			return candidate
+		}
+	}
+}
+
+// committedThenFailingStore commits a Put and then answers an error (a timeout after the commit).
+type committedThenFailingStore struct {
+	LedgerStore
+	fail atomic.Bool
+}
+
+func (store *committedThenFailingStore) Put(ctx context.Context, name string, payload []byte, version string) (string, error) {
+	newVersion, err := store.LedgerStore.Put(ctx, name, payload, version)
+	if err == nil && store.fail.Load() {
+		return "", errors.New("timeout after the commit")
+	}
+	return newVersion, err
+}
+
+// An unclear write (the store committed, the answer failed): the caller gets 503, and the ledger reads the shard back,
+// so a release that landed ends the binding in memory too (it is not routed on until some later write).
+func TestUnclearLedgerWriteReadsTheShardBack(t *testing.T) {
+	fileStore, err := newFileLedgerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &committedThenFailingStore{LedgerStore: fileStore}
+	ledger := testLedger(t, store)
+	entry := testEntry(newSandboxID())
+	if err := ledger.bindEntry(context.Background(), "alpha", entry); err != nil {
+		t.Fatal(err)
+	}
+	store.fail.Store(true)
+	if _, err := ledger.release(context.Background(), "alpha", entry.SandboxID, nil); !errors.Is(err, errLedgerUnavailable) {
+		t.Fatalf("the unclear release: %v", err)
+	}
+	if ledger.live("alpha", entry.SandboxID) != nil || !ledger.tombstoned("alpha", entry.SandboxID) {
+		t.Fatal("the release that landed in the store is still live in memory")
+	}
+}

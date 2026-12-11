@@ -535,6 +535,16 @@ func (table *Table) judgeIdentityLocked(pool string, entry *RunnerEntry, restart
 		record = &addressRecord{pool: pool, identity: proof.identity}
 		table.identities[url] = record
 	}
+	// one runner process answers at one address: the same key and boot at another address is a relayed status (a
+	// runner forwarding another's signed answer to draw its tokens), so both addresses turn suspect
+	for otherURL, other := range table.identities {
+		if otherURL != url && other.identity == proof.identity && proof.identity.known() {
+			table.suspectLocked(other, otherURL, "its key and boot answered at another address too")
+			table.suspectLocked(record, url, "its key and boot answered at another address too")
+			entry.verified = false
+			return
+		}
+	}
 	switch {
 	case record.identity == proof.identity:
 	case record.identity.BootID == proof.identity.BootID:

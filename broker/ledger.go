@@ -377,6 +377,11 @@ func (ledger *Ledger) mutateOnce(ctx context.Context, tenant, sandboxID string, 
 		if err != nil {
 			ledger.metrics.observeLedgerWrite(tenant, "unavailable", 0)
 			ledger.logger.Error("ledger write failed", "tenant", tenant, "shard", name, "error", err.Error())
+			// the outcome is unclear (a timeout may follow the commit): read the shard back, so memory routes on what
+			// the store holds (a release that landed ends the binding here too); the caller still gets 503
+			if refreshErr := ledger.refreshShard(context.WithoutCancel(ctx), tenant, index, name); refreshErr != nil {
+				ledger.logger.Error("ledger shard not read back after an unclear write", "tenant", tenant, "shard", name)
+			}
 			return LedgerShard{}, 0, errLedgerUnavailable
 		}
 		ledger.mutex.Lock()
@@ -640,14 +645,16 @@ func (ledger *Ledger) settled(sandboxID string, since time.Time) bool {
 
 // --- mutations ------------------------------------------------------------------------------------------------------
 
-// tombstoneUntil: the end of the longest token of a sandbox (data tokens end at its expiry at the latest, transfer
-// tokens transferTokenGraceAfter later).
-func tombstoneUntil(expiresAt string, now time.Time) time.Time {
-	until := parseTime(expiresAt)
-	if until.Before(now) {
-		until = now
-	}
-	return until.Add(transferTokenGraceAfter)
+// ledgerTombstoneLifetime: how long a tombstone is kept. Liveness never hangs on it (the edge, the transfer role and
+// the runners admit only a live binding of the ledger, so a released sandbox's tokens fail without it); it serves the
+// 410 of a second DELETE or GET, the release a runner still owes, and the feed's "known and ended". Kept short so a
+// tenant's churn does not fill its shards (a tombstone until the sandbox's hard deadline let about 400 creates per
+// day fill a shard).
+const ledgerTombstoneLifetime = 10 * time.Minute
+
+// tombstoneUntil: the end of a tombstone written now.
+func tombstoneUntil(now time.Time) time.Time {
+	return now.Add(ledgerTombstoneLifetime)
 }
 
 // bindEntry writes version 1 of a new binding (before the runner's bind).
@@ -681,6 +688,22 @@ func (ledger *Ledger) update(ctx context.Context, tenant, sandboxID string, chan
 	return &updated, nil
 }
 
+// discard removes a live entry without a tombstone: a bind that the runner refused or never received (the sandbox
+// id was never handed to the caller); never refused for budget (it waits).
+func (ledger *Ledger) discard(ctx context.Context, tenant, sandboxID string) error {
+	_, err := ledger.mutate(context.WithoutCancel(ctx), tenant, sandboxID, true, func(shard *LedgerShard, _ time.Time) error {
+		if shard.entry(sandboxID) == nil {
+			return errLedgerEntryGone
+		}
+		shard.removeEntry(sandboxID)
+		return nil
+	})
+	if errors.Is(err, errLedgerEntryGone) {
+		return nil
+	}
+	return err
+}
+
 var (
 	errLedgerEntryGone = errors.New("the ledger holds no live entry of this sandbox")
 	errLedgerIDTaken   = errors.New("the sandbox id is taken in the ledger")
@@ -698,7 +721,7 @@ func (ledger *Ledger) release(ctx context.Context, tenant, sandboxID string, onl
 		if onlyIdentity != nil && entry.identity() != *onlyIdentity {
 			return errLedgerEntryGone
 		}
-		until := tombstoneUntil(entry.ExpiresAt, now)
+		until := tombstoneUntil(now)
 		shard.removeEntry(sandboxID)
 		shard.Tombstones = append(shard.Tombstones, LedgerTombstone{SandboxID: sandboxID,
 			ReleasedAt: now.UTC().Format(time.RFC3339), Until: until.UTC().Format(time.RFC3339)})

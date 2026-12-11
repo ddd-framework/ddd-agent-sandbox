@@ -45,7 +45,7 @@ func ledgerFailure(err error) *apiError {
 		return newAPIError(429, "LEDGER_BUDGET", "the tenant's ledger write budget (limits.ledgerWriteBytesPerMinute) is spent for this minute").
 			header("Retry-After", strconv.Itoa(seconds))
 	case errors.Is(err, errShardTooLarge):
-		return newAPIError(503, "CAPACITY_EXHAUSTED", "the tenant's binding ledger is full; release sandboxes or ask for shorter token lifetimes").
+		return newAPIError(503, "CAPACITY_EXHAUSTED", "the tenant's binding ledger shard is full; release sandboxes (a release's tombstone takes room for 10 minutes)").
 			header("Retry-After", capacityRetryAfter)
 	case errors.Is(err, errLedgerNotLoaded):
 		return newAPIError(503, "UNAVAILABLE", "the broker is starting (its binding ledger is not loaded); nothing was changed").

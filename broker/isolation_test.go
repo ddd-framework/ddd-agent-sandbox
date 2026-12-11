@@ -1024,3 +1024,81 @@ func TestRunnerAcceptingUnboundTokensIsCounted(t *testing.T) {
 		t.Fatalf("metric after:\n%s", metricsText(h.broker))
 	}
 }
+
+// A runner that left the table (gone from discovery, silent past the grace): the control plane's 410 ends its binding
+// at once, and a create of the same workspace key binds anew instead of answering 503 until lostRunnerSeconds; when the
+// runner returns it is told to release the old sandbox, which never comes back.
+func TestLostRunnerBindingEndsAtTheFirst410AndCreateBindsAnew(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	id, _ := h.create("alpha", "ws-gone")
+	lost := h.runnerHolding(id)
+	h.broker.table.lostAfter = 0
+	h.discoverer.mutex.Lock()
+	all := h.discoverer.pools["default"]
+	var kept []RunnerAddress
+	for _, address := range all {
+		if address.InternalURL != lost.address.InternalURL {
+			kept = append(kept, address)
+		}
+	}
+	h.discoverer.pools["default"] = kept
+	h.discoverer.mutex.Unlock()
+	var silent atomic.Bool
+	silent.Store(true)
+	wrapInternal(lost, func(inner http.Handler) http.Handler {
+		return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if silent.Load() {
+				writer.WriteHeader(503)
+				return
+			}
+			inner.ServeHTTP(writer, request)
+		})
+	})
+	h.broker.table.refresh(context.Background())
+	if h.broker.ledger.live("alpha", id) == nil {
+		t.Fatal("the poll already tombstoned it (lostRunnerSeconds is 60 s)")
+	}
+	expectError(t, h.control("alpha", "GET", "/v1/sandboxes/"+id, nil), 410, "SANDBOX_GONE")
+	if h.broker.ledger.live("alpha", id) != nil || !h.broker.ledger.tombstoned("alpha", id) {
+		t.Fatal("the 410 left the binding live")
+	}
+	again := h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "ws-gone"})
+	if again.status != 201 || again.body["sandboxId"] == id {
+		t.Fatalf("create of the workspace key after the loss: %d %s", again.status, again.raw)
+	}
+	silent.Store(false)
+	h.discoverer.mutex.Lock()
+	h.discoverer.pools["default"] = all
+	h.discoverer.mutex.Unlock()
+	h.broker.table.refresh(context.Background())
+	h.settle()
+	eventually(t, "the returned runner releases its old sandbox", func() bool {
+		lost.mutex.Lock()
+		defer lost.mutex.Unlock()
+		return lost.sandbox == nil && lost.released[id]
+	})
+	if h.broker.table.sandbox(id) != nil {
+		t.Fatal("the old sandbox came back")
+	}
+}
+
+// A runner that relays another runner's signed status (the same key and boot at a second address) draws nothing:
+// both addresses turn suspect and neither is offered for a bind.
+func TestDuplicateRunnerIdentityMakesBothSuspect(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	h.broker.table.refresh(context.Background())
+	original, relay := h.runners[0], h.runners[1]
+	original.mutex.Lock()
+	privateKey, publicKey, bootID := original.privateKey, original.publicKey, original.bootID
+	original.mutex.Unlock()
+	relay.mutex.Lock()
+	relay.privateKey, relay.publicKey, relay.bootID = privateKey, publicKey, bootID
+	relay.mutex.Unlock()
+	h.broker.table.refresh(context.Background())
+	if !h.broker.table.isSuspect(original.address) || !h.broker.table.isSuspect(relay.address) {
+		t.Fatalf("suspect: original %v, relay %v", h.broker.table.isSuspect(original.address), h.broker.table.isSuspect(relay.address))
+	}
+	if idle := h.broker.table.idleRunners("default"); len(idle) != 0 {
+		t.Fatalf("offered for a bind: %v", idle)
+	}
+}

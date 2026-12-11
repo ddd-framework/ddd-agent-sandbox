@@ -186,12 +186,31 @@ func (broker *Broker) ownSandbox(ctx context.Context, key *APIKey, id string) (*
 		if broker.ledger.live(key.tenant.ID, id) == nil {
 			return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (released, expired or its pod was lost)")
 		}
-		// the same answer as the edge: the runner is not in the table (gone from discovery and silent past the
-		// grace, or restarted); the ledger binding ends at the latest after lostRunnerSeconds, and a runner that
-		// returns is told to release it, so the sandbox never comes back
+		// the binding's runner is not in the table (gone from discovery and silent past the grace, or restarted): the
+		// binding ends here and now, so the 410 holds (a runner that returns is told to release it, never resumed)
+		// and a create of the workspace key binds anew at once; before the table's first complete poll: 503
+		if !broker.endLostBinding(ctx, key.tenant.ID, id) {
+			return nil, newAPIError(503, "UNAVAILABLE", "the sandbox's runner does not answer").header("Retry-After", "2")
+		}
 		return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (its pod was lost)")
 	}
 	return entry, nil
+}
+
+// endLostBinding releases a live binding whose runner the table does not hold (gone from discovery and silent past the
+// grace): only after the table's first complete poll and while no mutation of the sandbox runs, and only while the
+// ledger still names that runner. Answers whether the binding is no longer live.
+func (broker *Broker) endLostBinding(ctx context.Context, tenant, sandboxID string) bool {
+	live := broker.ledger.live(tenant, sandboxID)
+	if live == nil {
+		return true
+	}
+	identity := live.identity()
+	if !broker.table.ready() || !broker.ledger.settled(sandboxID, time.Now()) || broker.table.runnerOf(identity) != nil {
+		return false
+	}
+	broker.runAction(tableAction{kind: "tombstone", tenant: tenant, sandboxID: sandboxID, reason: "runner lost", identity: identity})
+	return broker.ledger.live(tenant, sandboxID) == nil
 }
 
 func (broker *Broker) sandboxURL(request *http.Request, id string) string {
@@ -423,7 +442,9 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 	if bound := broker.ledger.findByWorkspace(tenant.ID, body.WorkspaceKey); bound != nil {
 		existing := broker.table.lookup(request.Context(), bound.SandboxID)
 		if existing == nil || existing.Runner.Identity != bound.identity() {
-			if broker.ledger.live(tenant.ID, bound.SandboxID) != nil {
+			// a runner gone from the table: its binding ends now and the create binds anew (as the 410 of the
+			// control plane and the edge says); a runner still in the table that does not confirm it yet: 503
+			if broker.ledger.live(tenant.ID, bound.SandboxID) != nil && !broker.endLostBinding(request.Context(), tenant.ID, bound.SandboxID) {
 				writeAPIError(writer, request, newAPIError(503, "UNAVAILABLE", "the workspace's sandbox is on a runner that does not answer").
 					with("sandboxId", bound.SandboxID).header("Retry-After", "2"))
 				return
@@ -592,7 +613,7 @@ func (broker *Broker) attemptBind(ctx context.Context, spec *bindSpec, address R
 	}
 	receipt, err := broker.mintReceipt(tenant.ID, &ledgerEntry)
 	if err != nil {
-		broker.ledger.release(own, tenant.ID, sandboxID, nil)
+		broker.ledger.discard(own, tenant.ID, sandboxID)
 		return "", nil, false, newAPIError(500, "INTERNAL", "the receipt could not be signed")
 	}
 	bind := spec.request
@@ -600,7 +621,7 @@ func (broker *Broker) attemptBind(ctx context.Context, spec *bindSpec, address R
 	if tenant.Drive != nil && broker.config.TransferURL != "" {
 		transfer, err := broker.mintTransfer(tenant.ID, sandboxID, 1, spec.expiresAt)
 		if err != nil {
-			broker.ledger.release(own, tenant.ID, sandboxID, nil)
+			broker.ledger.discard(own, tenant.ID, sandboxID)
 			return "", nil, false, newAPIError(500, "INTERNAL", "the transfer token could not be signed")
 		}
 		bind.Transfer = &bindTransfer{URL: broker.config.TransferURL, Token: transfer}
@@ -614,8 +635,10 @@ func (broker *Broker) attemptBind(ctx context.Context, spec *bindSpec, address R
 		// the runner may hold it: the binding stays; a poll confirms it (receipt) or releases it (runner without it)
 		return sandboxID, nil, false, apiErr
 	}
-	if _, err := broker.ledger.release(own, tenant.ID, sandboxID, nil); err != nil {
-		broker.logger.Error("ledger release after a failed bind did not land; the next poll retries it", "sandbox", sandboxID, "error", err.Error())
+	// the runner refused the bind or never took it (an unclear one was released on the runner): the id was never
+	// handed out, so the entry goes without a tombstone (a failed attempt must not fill the tenant's shard)
+	if err := broker.ledger.discard(own, tenant.ID, sandboxID); err != nil {
+		broker.logger.Error("ledger discard after a failed bind did not land; the next poll retries it", "sandbox", sandboxID, "error", err.Error())
 	}
 	return sandboxID, nil, next, apiErr
 }
