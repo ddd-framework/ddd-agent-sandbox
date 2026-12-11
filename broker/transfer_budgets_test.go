@@ -28,6 +28,8 @@ type transferFixture struct {
 	client *http.Client
 	port   string
 	logs   *syncBuffer
+	// content: the tenant file for the given limits of tenant-a and tenant-b (reloadLimits)
+	content func(limitsA, limitsB string) string
 }
 
 // newTransferFixture serves the transfer role in front of upstream for the tenants tenant-a and tenant-b (both with a
@@ -47,9 +49,11 @@ func newTransferFixture(t *testing.T, upstream http.Handler, limitsA, limitsB st
 		}
 		return block
 	}
-	content := "apiVersion: v1\nissuer: sandbox.test\npools: {default: {service: runner.svc}}\ntenants:\n" +
-		tenantBlock("tenant-a", "tenantakey01", "a", limitsA) + tenantBlock("tenant-b", "tenantbkey01", "b", limitsB)
-	tenants, err := parseTenantFile([]byte(content))
+	content := func(limitsA, limitsB string) string {
+		return "apiVersion: v1\nissuer: sandbox.test\npools: {default: {service: runner.svc}}\ntenants:\n" +
+			tenantBlock("tenant-a", "tenantakey01", "a", limitsA) + tenantBlock("tenant-b", "tenantbkey01", "b", limitsB)
+	}
+	tenants, err := parseTenantFile([]byte(content(limitsA, limitsB)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +82,18 @@ func newTransferFixture(t *testing.T, upstream http.Handler, limitsA, limitsB st
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), MaxIdleConnsPerHost: 256}
 	t.Cleanup(transport.CloseIdleConnections)
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(drive.URL, "http://"))
-	return &transferFixture{t: t, broker: broker, signer: signer, client: &http.Client{Transport: transport}, port: port, logs: logs}
+	return &transferFixture{t: t, broker: broker, signer: signer, client: &http.Client{Transport: transport}, port: port, logs: logs,
+		content: content}
+}
+
+// reloadLimits puts a tenant file with new limits in force, as a reload does.
+func (fixture *transferFixture) reloadLimits(limitsA, limitsB string) {
+	fixture.t.Helper()
+	file, err := fixture.broker.checkTenantFile([]byte(fixture.content(limitsA, limitsB)), nil, fixture.broker.tenantFile())
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	fixture.broker.tenants.Store(file)
 }
 
 // shortenWindow sets the minimum rate's window (and a check interval of a twentieth of it) for a test.
@@ -595,4 +610,76 @@ func TestTransferMinimumRateIsSixteenKiBPerSecond(t *testing.T) {
 	if got := budgets.minimumBytesPerWindow(); got != 32<<10 {
 		t.Fatalf("bytes per 2-s window: %d", got)
 	}
+}
+
+// a reload that lowers transferBytesPerMinute holds for the streams admitted before it too: a stream admitted under the
+// old limit never puts the old rate back on the tenant's shared bucket, old and new streams together stay under the
+// new limit.
+func TestTransferLoweredByteBudgetHoldsForOldStreams(t *testing.T) {
+	var chunks atomic.Int64
+	drive := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		chunk := bytes.Repeat([]byte("l"), 64<<10)
+		for {
+			if _, err := writer.Write(chunk); err != nil {
+				return
+			}
+			writer.(http.Flusher).Flush()
+			chunks.Add(1)
+			select {
+			case <-request.Context().Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	})
+	fixture := newTransferFixture(t, drive, "{transferBytesPerMinute: 2147483648}", "", nil)
+	tenantBytes := func() float64 {
+		registry := fixture.broker.metrics
+		registry.mutex.Lock()
+		defer registry.mutex.Unlock()
+		total := 0.0
+		for series, value := range registry.transferBytes {
+			if strings.Contains(series, "tenant-a") {
+				total += value
+			}
+		}
+		return total
+	}
+	bucketRate := func() float64 {
+		fixture.broker.transfers.mutex.Lock()
+		defer fixture.broker.transfers.mutex.Unlock()
+		return fixture.broker.transfers.buckets["tenant-a"].perMinute
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	outcomes := make(chan transferOutcome, 2)
+	go func() { outcomes <- fixture.do(fixture.request(ctx, "tenant-a", http.MethodGet, "blobs/old", nil)) }()
+	// the old stream moves under the old limit (2 GiB per minute)
+	for deadline := time.Now().Add(5 * time.Second); chunks.Load() < 20; {
+		if time.Now().After(deadline) {
+			t.Fatal("the old stream did not move")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	fixture.reloadLimits("{transferBytesPerMinute: 1048576}", "")
+	go func() { outcomes <- fixture.do(fixture.request(ctx, "tenant-a", http.MethodGet, "blobs/new", nil)) }()
+	fixture.waitForStreams("tenant-a", 2)
+	movedAtReload := tenantBytes()
+	for end := time.Now().Add(600 * time.Millisecond); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		if rate := bucketRate(); rate != 1<<20 {
+			t.Fatalf("the tenant's bucket runs at %v bytes per minute after the reload lowered it to 1 MiB", rate)
+		}
+	}
+	// at most the bucket's 1 MiB (clamped at the lowering), its refill and one chunk per stream in flight; under the old
+	// rate the two streams would move several MiB in these 600 ms
+	if moved := tenantBytes() - movedAtReload; moved > float64(1<<20+64<<10*4) {
+		t.Fatalf("old and new streams moved %v bytes in 600 ms after the lowering to 1 MiB per minute", moved)
+	}
+	if got := fixture.metric(throttledOf, "tenant", "tenant-a"); got < 1 {
+		t.Fatalf("no stream was throttled under the lowered budget: %v", got)
+	}
+	cancel()
+	<-outcomes
+	<-outcomes
+	fixture.expectNoStreams()
 }

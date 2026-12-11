@@ -237,20 +237,35 @@ func newTransferBudgets() *transferBudgets {
 		window: transferMinRateWindow, minBytesPerSecond: transferMinRateBytesPerSecond, tick: transferMinRateWindow / 12, lifetimeUnit: time.Second}
 }
 
-// bucketLocked answers the tenant's byte bucket, refilled to now (the limit in force counts after a reload).
+// bucketLocked answers the tenant's byte bucket, refilled to now. perMinute is the limit of the tenant file in force
+// (currentTransferBytesPerMinute), never one a stream stored when it was admitted: a lowered limit holds for the
+// streams admitted before the reload too. perMinute 0 (the tenant left the file) keeps the bucket's rate.
 func (budgets *transferBudgets) bucketLocked(tenant string, perMinute int64) *byteBucket {
 	now := budgets.now()
 	held := budgets.buckets[tenant]
 	if held == nil {
-		held = &byteBucket{tokens: float64(perMinute), last: now}
+		held = &byteBucket{tokens: float64(perMinute), perMinute: float64(perMinute), last: now}
 		budgets.buckets[tenant] = held
 	}
-	held.perMinute = float64(perMinute)
+	if perMinute > 0 {
+		held.perMinute = float64(perMinute)
+	}
 	if elapsed := now.Sub(held.last); elapsed > 0 {
 		held.tokens = math.Min(held.perMinute, held.tokens+elapsed.Seconds()*held.perMinute/60)
 	}
 	held.last = now
 	return held
+}
+
+// currentTransferBytesPerMinute: the tenant's limits.transferBytesPerMinute in the tenant file in force (0 when the
+// tenant is no longer in it). The one source of a stream's byte rate.
+func (broker *Broker) currentTransferBytesPerMinute(tenant string) int64 {
+	if file := broker.tenantFile(); file != nil {
+		if found := file.tenantsByID[tenant]; found != nil {
+			return found.Limits.TransferBytesPerMinute
+		}
+	}
+	return 0
 }
 
 func (broker *Broker) transferStreamsPerReplica() int {
@@ -313,7 +328,7 @@ func (broker *Broker) admitTransfer(tenant *Tenant, writer http.ResponseWriter, 
 	budgets.mutex.Unlock()
 	broker.metrics.setTransferStreams(tenant.ID, open)
 	ctx, cancel := context.WithCancelCause(request.Context())
-	stream := &transferStream{broker: broker, tenant: tenant.ID, bytesPerMinute: tenant.Limits.TransferBytesPerMinute,
+	stream := &transferStream{broker: broker, tenant: tenant.ID,
 		ctx: ctx, cancel: cancel, controller: http.NewResponseController(writer), uploading: true,
 		done: make(chan struct{}), watcherEnded: make(chan struct{})}
 	stream.resetWindowLocked(budgets.now())
@@ -323,12 +338,11 @@ func (broker *Broker) admitTransfer(tenant *Tenant, writer http.ResponseWriter, 
 
 // transferStream is one admitted transfer: its slot, its cut and its minimum-rate window.
 type transferStream struct {
-	broker         *Broker
-	tenant         string
-	bytesPerMinute int64
-	ctx            context.Context
-	cancel         context.CancelCauseFunc
-	controller     *http.ResponseController
+	broker     *Broker
+	tenant     string
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	controller *http.ResponseController
 
 	mutex    sync.Mutex
 	released bool
@@ -395,11 +409,11 @@ func (stream *transferStream) cutReason() string {
 func (stream *transferStream) consume(count int, direction string) bool {
 	budgets := stream.broker.transfers
 	budgets.mutex.Lock()
-	budgets.bucketLocked(stream.tenant, stream.bytesPerMinute).tokens -= float64(count)
+	budgets.bucketLocked(stream.tenant, stream.broker.currentTransferBytesPerMinute(stream.tenant)).tokens -= float64(count)
 	budgets.mutex.Unlock()
 	for throttled := false; ; throttled = true {
 		budgets.mutex.Lock()
-		bucket := budgets.bucketLocked(stream.tenant, stream.bytesPerMinute)
+		bucket := budgets.bucketLocked(stream.tenant, stream.broker.currentTransferBytesPerMinute(stream.tenant))
 		deficit, perSecond := -bucket.tokens, bucket.perMinute/60
 		budgets.mutex.Unlock()
 		if deficit <= 0 {

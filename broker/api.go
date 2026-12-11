@@ -466,7 +466,11 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 		}
 	}
 
-	// a tenant whose ledger shard is near its 64 KiB is refused alone; the others go on
+	// a tenant whose ledger shard is near its 64 KiB is refused alone; the others go on. Expired tombstones are pruned
+	// first: no other mutation may come to a full shard without a live binding
+	if broker.ledger.tenantFull(tenant.ID) {
+		broker.ledger.pruneFullShards(context.WithoutCancel(request.Context()), tenant.ID)
+	}
 	if broker.ledger.tenantFull(tenant.ID) {
 		writeAPIError(writer, request, newAPIError(503, "CAPACITY_EXHAUSTED", "the tenant's binding ledger is near its limit; release sandboxes or use shorter token lifetimes").
 			with("reason", "LEDGER_SHARD_FULL").header("Retry-After", capacityRetryAfter))

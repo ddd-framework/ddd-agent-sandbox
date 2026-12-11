@@ -791,6 +791,61 @@ func TestTS3LedgerChurnAndWriteBudget(t *testing.T) {
 	}
 }
 
+// A shard at 80 % that keeps only expired tombstones and no live binding does not refuse the tenant's creates for
+// good: the create prunes it (compare-and-set, size recomputed) before its capacity check.
+func TestLedgerFullShardOfExpiredTombstonesIsPrunedBeforeACreate(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	var offset atomic.Int64
+	frozen := time.Now()
+	h.broker.ledger.now = func() time.Time { return frozen.Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { offset.Add(int64(time.Hour)) })
+	until := frozen.Add(ledgerTombstoneLifetime).UTC().Format(time.RFC3339)
+	shard := LedgerShard{Epoch: 1}
+	for len(mustJSON(shard)) < shardAlertBytes {
+		shard.Tombstones = append(shard.Tombstones, LedgerTombstone{SandboxID: newSandboxID(),
+			ReleasedAt: frozen.UTC().Format(time.RFC3339), Until: until})
+	}
+	name := ledgerShardName("alpha", 3)
+	payload, err := h.store.Encode(name, mustJSON(shard), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Put(context.Background(), name, payload, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.broker.ledger.refreshShard(context.Background(), "alpha", 3, name); err != nil {
+		t.Fatal(err)
+	}
+	if !h.broker.ledger.tenantFull("alpha") || len(h.broker.ledger.entries("alpha")) != 0 {
+		t.Fatal("the fixture is not a full shard without live bindings")
+	}
+	// the tombstones still count: refused, nothing written
+	writes := len(h.store.writeSizes())
+	expectError(t, h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "alpha-before"}), 503, "CAPACITY_EXHAUSTED")
+	if got := len(h.store.writeSizes()); got != writes {
+		t.Fatalf("a refused create wrote the ledger: %d → %d writes", writes, got)
+	}
+	// past the tombstones' time: the create prunes the shard and binds
+	offset.Store(int64(ledgerTombstoneLifetime + time.Second))
+	if created := h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "alpha-after"}); created.status != 201 {
+		t.Fatalf("create after the tombstones expired: %d %s", created.status, created.raw)
+	}
+	if h.broker.ledger.tenantFull("alpha") {
+		t.Fatal("the pruned shard still counts as full")
+	}
+	h.broker.ledger.mutex.RLock()
+	pruned := h.broker.ledger.tenant["alpha"].shards[3]
+	tombstones, size := len(pruned.committed.Tombstones), pruned.payloadBytes
+	h.broker.ledger.mutex.RUnlock()
+	if tombstones != 0 || size >= shardAlertBytes {
+		t.Fatalf("pruned shard: %d tombstones, %d bytes", tombstones, size)
+	}
+	stored, found, err := h.store.Get(context.Background(), name)
+	if err != nil || !found || strings.Contains(string(stored.Data), until) {
+		t.Fatalf("the store still keeps the expired tombstones (found %v, error %v)", found, err)
+	}
+}
+
 // ledgerBytes reads sandbox_broker_ledger_write_bytes_total of a tenant.
 func ledgerBytes(broker *Broker, tenant string) float64 {
 	broker.metrics.mutex.Lock()

@@ -286,11 +286,10 @@ func (ledger *Ledger) shardLocked(tenant string, index int) *shardState {
 	return held.shards[index]
 }
 
-func (ledger *Ledger) shardFor(tenant, sandboxID string) (*shardState, *tenantLedger, int) {
-	index := ledgerShardIndex(sandboxID)
+func (ledger *Ledger) shardAt(tenant string, index int) (*shardState, *tenantLedger) {
 	ledger.mutex.Lock()
 	defer ledger.mutex.Unlock()
-	return ledger.shardLocked(tenant, index), ledger.tenant[tenant], index
+	return ledger.shardLocked(tenant, index), ledger.tenant[tenant]
 }
 
 // ledgerMutation changes one shard; it answers an error to abort the write (nothing is written).
@@ -299,11 +298,16 @@ type ledgerMutation func(shard *LedgerShard, now time.Time) error
 // mutate applies one mutation of a sandbox's shard and writes it with compare-and-set (retrying from a fresh read on
 // a conflict). release: never refused for budget, it waits. It answers the shard as written.
 func (ledger *Ledger) mutate(ctx context.Context, tenant, sandboxID string, release bool, change ledgerMutation) (LedgerShard, error) {
+	return ledger.mutateShard(ctx, tenant, ledgerShardIndex(sandboxID), release, change)
+}
+
+// mutateShard: mutate on the shard with the given index.
+func (ledger *Ledger) mutateShard(ctx context.Context, tenant string, index int, release bool, change ledgerMutation) (LedgerShard, error) {
 	if !ledger.ready() {
 		return LedgerShard{}, errLedgerNotLoaded
 	}
 	for {
-		shard, wait, err := ledger.mutateOnce(ctx, tenant, sandboxID, release, change)
+		shard, wait, err := ledger.mutateOnce(ctx, tenant, index, release, change)
 		if wait <= 0 {
 			return shard, err
 		}
@@ -320,8 +324,8 @@ func (ledger *Ledger) mutate(ctx context.Context, tenant, sandboxID string, rele
 
 // mutateOnce applies one mutation under the shard's write lock. A release without room in the budget answers how
 // long to wait (and changes nothing); every other mutation without room is refused.
-func (ledger *Ledger) mutateOnce(ctx context.Context, tenant, sandboxID string, release bool, change ledgerMutation) (LedgerShard, time.Duration, error) {
-	state, held, index := ledger.shardFor(tenant, sandboxID)
+func (ledger *Ledger) mutateOnce(ctx context.Context, tenant string, index int, release bool, change ledgerMutation) (LedgerShard, time.Duration, error) {
+	state, held := ledger.shardAt(tenant, index)
 	name := ledgerShardName(tenant, index)
 	state.write.Lock()
 	defer state.write.Unlock()
@@ -457,6 +461,57 @@ func pruneTombstones(shard *LedgerShard, now time.Time) {
 		}
 	}
 	shard.Tombstones = kept
+}
+
+// hasExpiredTombstones: the shard keeps a tombstone whose time is over (pruneTombstones would drop it).
+func hasExpiredTombstones(shard *LedgerShard, now time.Time) bool {
+	for _, tombstone := range shard.Tombstones {
+		if until := parseTime(tombstone.Until); !until.IsZero() && !now.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+// errNothingToPrune aborts a prune write whose shard (read afresh) keeps no expired tombstone any more.
+var errNothingToPrune = errors.New("the ledger shard keeps no expired tombstone")
+
+// pruneFullShards rewrites every shard of the tenant at or above 80 % of 64 KiB that keeps expired tombstones, without
+// them (compare-and-set like every mutation, its size recomputed). Tombstones are otherwise pruned only by a mutation
+// of their own shard, and a create is refused on a full shard before it mutates anything: a shard full of expired
+// tombstones and without a live binding would refuse the tenant's creates for good. Called before the capacity check
+// of a create; a failed prune (store, budget) leaves the shard as it is and the create refused.
+func (ledger *Ledger) pruneFullShards(ctx context.Context, tenant string) error {
+	if !ledger.ready() {
+		return errLedgerNotLoaded
+	}
+	now := ledger.now()
+	var indexes []int
+	ledger.mutex.RLock()
+	if held := ledger.tenant[tenant]; held != nil {
+		for index, state := range held.shards {
+			if state != nil && state.payloadBytes >= shardAlertBytes && hasExpiredTombstones(&state.committed, now) {
+				indexes = append(indexes, index)
+			}
+		}
+	}
+	ledger.mutex.RUnlock()
+	var failed error
+	for _, index := range indexes {
+		_, err := ledger.mutateShard(ctx, tenant, index, false, func(shard *LedgerShard, now time.Time) error {
+			if !hasExpiredTombstones(shard, now) {
+				return errNothingToPrune
+			}
+			// mutateOnce prunes before it encodes
+			return nil
+		})
+		if err != nil && !errors.Is(err, errNothingToPrune) {
+			ledger.logger.Warn("ledger shard with expired tombstones not pruned", "tenant", tenant,
+				"shard", ledgerShardName(tenant, index), "error", err.Error())
+			failed = err
+		}
+	}
+	return failed
 }
 
 // observeShardsLocked: the largest shard of every tenant (metric, capacity).

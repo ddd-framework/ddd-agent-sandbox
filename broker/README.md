@@ -239,7 +239,9 @@ write fails releases nothing on the runner).
   tombstones[]}`. One shard is written per mutation with compare-and-swap (`resourceVersion`; a `409` re-reads the
   shard and applies the change again, with jittered back-off). A shard is at most 64 KiB: a larger write is refused
   whole (`503 CAPACITY_EXHAUSTED`, never cut); a shard at 80 % answers the tenant's creates
-  `503 CAPACITY_EXHAUSTED` (reason `LEDGER_SHARD_FULL`), other tenants are unaffected.
+  `503 CAPACITY_EXHAUSTED` (reason `LEDGER_SHARD_FULL`), other tenants are unaffected. Before that check a create
+  rewrites each full shard of its tenant that keeps expired tombstones without them (compare-and-set, size
+  recomputed): a shard full of expired tombstones and without a live binding would otherwise never be written again.
 - **Write budget**: `limits.ledgerWriteBytesPerMinute` (4 MiB) in a sliding minute; above it a create, PATCH or
   revocation answers `429 LEDGER_BUDGET` with `Retry-After`. A release is never refused: it waits for room without
   holding its shard (other writes of the shard are answered meanwhile).
@@ -368,7 +370,7 @@ Each replica of the `transfer` role admits a stream before any byte goes upstrea
 |---|---|---|---|
 | concurrent streams of a tenant | `limits.transferStreams` (1–1024) | 4 × `quota.liveSandboxes` (the runner's transfer workers per live sandbox; 16 by default) | `429 TRANSFER_STREAMS` with `Retry-After` (the runner waits and repeats) |
 | concurrent streams of all tenants | `BROKER_TRANSFER_STREAMS_PER_REPLICA` | 64 | `429 TRANSFER_STREAMS` |
-| bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is throttled (it waits for the bucket, the wait does not count against the minimum rate), never cut |
+| bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is throttled (it waits for the bucket, the wait does not count against the minimum rate), never cut. One bucket per tenant and replica, always at the limit of the tenant file in force: a reload that lowers it holds for streams already open too |
 | duration of a stream | `limits.transferMaxSeconds` (60–86400) | 1800 | cut (not renewed by progress) |
 | minimum rate | fixed | 16 KiB/s, measured over every 60-s window (960 KiB) | cut (request body until its end, then the answer body; the wait for answer headers is not counted) |
 
