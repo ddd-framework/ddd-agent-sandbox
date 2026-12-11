@@ -534,3 +534,19 @@ func TestTransferLimitsInTheTenantFile(t *testing.T) {
 		t.Fatalf("default per replica: %d %v", config.TransferStreamsPerReplica, err)
 	}
 }
+
+// The minimum rate is 16 KiB/s (plan T-S1): a stream must move 960 KiB in a 60-s window; a trickle of 1 KiB/s (60 KiB
+// per window) is below it. A shortened test window scales the bytes with it.
+func TestTransferMinimumRateIsSixteenKiBPerSecond(t *testing.T) {
+	budgets := newTransferBudgets()
+	if got := budgets.minimumBytesPerWindow(); got != 960<<10 {
+		t.Fatalf("bytes per 60-s window: %d, want %d", got, 960<<10)
+	}
+	if trickle := int64(1<<10) * 60; trickle >= budgets.minimumBytesPerWindow() {
+		t.Fatal("a 1 KiB/s trickle passes the minimum rate")
+	}
+	budgets.window = 2 * time.Second
+	if got := budgets.minimumBytesPerWindow(); got != 32<<10 {
+		t.Fatalf("bytes per 2-s window: %d", got)
+	}
+}

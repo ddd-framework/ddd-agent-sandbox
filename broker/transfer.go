@@ -11,9 +11,9 @@ package main
 // Transfer budgets (per tenant, enforced in each replica): limits.transferStreams concurrent streams,
 // limits.transferBytesPerMinute (both directions, a byte bucket that refills per minute), limits.transferMaxSeconds as
 // the lifetime of one stream (not renewed by progress) and a fixed minimum rate (a stream whose body moves less than
-// 16 KiB in any 60 s window is cut; the request body counts until its end, then the answer body; the wait for the
-// upstream's answer headers does not count, the transport's header timeout bounds it). BROKER_TRANSFER_STREAMS_PER_REPLICA
-// caps the streams of all tenants together. Admission comes before any byte goes upstream: 429 TRANSFER_STREAMS or
+// 16 KiB/s on average over any 60-s window, i.e. 960 KiB, is cut; the request body counts until its end, then the
+// answer body; the wait for the upstream's answer headers does not count, the transport's header timeout bounds it).
+// BROKER_TRANSFER_STREAMS_PER_REPLICA caps the streams of all tenants together. Admission comes before any byte goes upstream: 429 TRANSFER_STREAMS or
 // TRANSFER_BUDGET with Retry-After. A cut ends the upstream request and closes the client's connection.
 //
 // Liveness: a transfer token counts only while its sandbox is a live binding of its tenant and its generation is not
@@ -188,9 +188,10 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 
 const (
 	defaultTransferStreamsPerReplica = 64
-	// the minimum rate: at least transferMinRateBytes in every transferMinRateWindow while a body moves
-	transferMinRateWindow = 60 * time.Second
-	transferMinRateBytes  = 16 << 10
+	// the minimum rate: at least transferMinRateBytesPerSecond on average over every transferMinRateWindow while a body
+	// moves (16 KiB/s, so 960 KiB per 60-s window)
+	transferMinRateWindow         = 60 * time.Second
+	transferMinRateBytesPerSecond = 16 << 10
 	// Retry-After of TRANSFER_STREAMS: a stream's end is not predictable
 	transferStreamsRetryAfterSeconds = 2
 )
@@ -213,11 +214,11 @@ type transferBudgets struct {
 
 	// overridable by tests: the clock of the byte buckets and rate windows (monotonic in production), the minimum
 	// rate's window, bytes and check interval, and the unit of limits.transferMaxSeconds
-	now          func() time.Time
-	window       time.Duration
-	minBytes     int64
-	tick         time.Duration
-	lifetimeUnit time.Duration
+	now               func() time.Time
+	window            time.Duration
+	minBytesPerSecond int64
+	tick              time.Duration
+	lifetimeUnit      time.Duration
 
 	// checkedFile: the tenant file whose reserved streams were last compared with the replica's capacity
 	checkedFile atomic.Pointer[TenantFile]
@@ -233,7 +234,7 @@ type byteBucket struct {
 
 func newTransferBudgets() *transferBudgets {
 	return &transferBudgets{streams: map[string]int{}, buckets: map[string]*byteBucket{}, now: time.Now,
-		window: transferMinRateWindow, minBytes: transferMinRateBytes, tick: transferMinRateWindow / 12, lifetimeUnit: time.Second}
+		window: transferMinRateWindow, minBytesPerSecond: transferMinRateBytesPerSecond, tick: transferMinRateWindow / 12, lifetimeUnit: time.Second}
 }
 
 // bucketLocked answers the tenant's byte bucket, refilled to now (the limit in force counts after a reload).
@@ -442,7 +443,7 @@ func (stream *transferStream) watch(lifetime time.Duration) {
 		case <-lifetimeTimer.C:
 			stream.cut(transferCutLifetime)
 		case <-ticker.C:
-			if stream.belowMinimumRate(budgets.now(), budgets.window, budgets.minBytes) {
+			if stream.belowMinimumRate(budgets.now(), budgets.window, budgets.minimumBytesPerWindow()) {
 				stream.cut(transferCutMinRate)
 			}
 			stream.mutex.Lock()
@@ -452,6 +453,11 @@ func (stream *transferStream) watch(lifetime time.Duration) {
 			stream.mutex.Unlock()
 		}
 	}
+}
+
+// minimumBytesPerWindow: the bytes a stream must move in one window of the minimum rate.
+func (budgets *transferBudgets) minimumBytesPerWindow() int64 {
+	return int64(float64(budgets.minBytesPerSecond) * budgets.window.Seconds())
 }
 
 // belowMinimumRate samples the bytes moved and answers whether the last full window moved fewer than minBytes.
