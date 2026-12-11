@@ -15,7 +15,7 @@ the binding ledger ("Binding ledger" below) before the broker answers. The api i
 access, and only to the ledger's ConfigMaps (`BROKER_LEDGER=configmap`).
 
 **Exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`). The ledger keeps
-the bindings across restarts, but two api writers have no lease or fencing yet (1.2). `transfer` holds no state and may run with several replicas.
+the bindings across restarts, but two api writers have no lease or fencing yet (a later release). `transfer` holds no state and may run with several replicas.
 
 ## Run
 
@@ -218,7 +218,7 @@ names. A runner is known by (key fingerprint, boot id), never by its address alo
 - **suspect** (never offered for a bind, metric `sandbox_runner_suspect{pool}`, a warning log with the reason): a
   changed key under the same boot id, the same key under a new boot id, an unsigned or badly signed status after a
   signed one, or a receipt that does not fit the ledger (below). Suspicion stays with the address until it has been
-  absent for 60 s. A suspect runner is only excluded and reported (no lease, fencing or reaping in 1.1);
+  absent for 60 s. A suspect runner is only excluded and reported (no lease, fencing or reaping in 2.0);
 - **restart** (new key and new boot id at an address): the old identity's bindings are tombstoned at once, never
   resumed on the new pod.
 
@@ -257,7 +257,7 @@ write fails releases nothing on the runner).
   transfer tokens' grace (300 s) and then pruned. A runner that reports a tombstoned sandbox is told to release it.
 - **Lost runner**: a runner absent from the DNS and silent for 60 s has its bindings tombstoned; if it returns, they
   are released, never resumed. The control plane and the edge answer `410 SANDBOX_GONE` once the runner is out of the
-  table. A sandbox a runner reports that the ledger never recorded (bound by a broker before 1.1) is released at the
+  table. A sandbox a runner reports that the ledger never recorded (bound by a broker before 2.0) is released at the
   first poll.
 - **Bindings feed** (`GET /internal/v1/bindings`, status token, `ETag` / `If-None-Match` → `304`): the live bindings
   (tenant, sandbox, generation, revocation floor) and the tombstones. A `transfer` role without `api`
@@ -366,7 +366,7 @@ Each replica of the `transfer` role admits a stream before any byte goes upstrea
 | concurrent streams of all tenants | `BROKER_TRANSFER_STREAMS_PER_REPLICA` | 64 | `429 TRANSFER_STREAMS` |
 | bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is cut |
 | duration of a stream | `limits.transferMaxSeconds` (60–86400) | 1800 | cut (not renewed by progress) |
-| minimum rate | fixed | 16 KiB per 60-s window | cut (request body until its end, then the answer body; the wait for answer headers is not counted) |
+| minimum rate | fixed | 16 KiB/s, measured over every 60-s window (960 KiB) | cut (request body until its end, then the answer body; the wait for answer headers is not counted) |
 
 A cut cancels the upstream request and closes the client connection; a `429` on a request with a body closes the
 connection too. The slot is released once on every path. Reserved streams of all tenants above the replica capacity
@@ -388,7 +388,8 @@ pool and state; table age; tenant file reloads by result (`sandbox_broker_tenant
 `sandbox_broker_tenant_file_invalid` (1 while the file on disk is refused); the ledger:
 `sandbox_broker_ledger_write_bytes_total{tenant}`, `sandbox_broker_ledger_writes_total{tenant,result}` (`ok`,
 `conflict`, `budget`, `too_large`, `unavailable`), `sandbox_broker_ledger_shard_bytes_max{tenant}`;
-`sandbox_runner_suspect{pool}`; on a `transfer` role without `api` `sandbox_broker_routing_feed_age_seconds`. No
+`sandbox_runner_suspect{pool}`; `sandbox_runner_accepts_unbound_tokens{pool}` (verified runners with
+`RUNNER_REQUIRE_BOUND_TOKENS=0`, logged once per runner: the upgrade window only, alert when it stays above 0); on a `transfer` role without `api` `sandbox_broker_routing_feed_age_seconds`. No
 sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
 listener's `api`).
 
@@ -426,6 +427,6 @@ Warm-pool management, an audit API, queueing with fairness, network modes other 
 `none`, collecting the runners' `/metrics`, a limit of concurrent calls per tenant, lifecycle lines for expiry, drain
 and lost pods (needs a terminal event from the runner), a lease and fencing for several api replicas.
 
-More than one `api,edge` replica is still not supported in 1.1: the ledger makes every binding durable and
-answers a broker restart without loss, but two writers have no lease or fencing yet (1.2). Keep one replica and
+More than one `api,edge` replica is still not supported in 2.0: the ledger makes every binding durable and
+answers a broker restart without loss, but two writers have no lease or fencing yet (a later release). Keep one replica and
 strategy `Recreate`.

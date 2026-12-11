@@ -126,7 +126,7 @@ func generate(args []string) {
 	write(filepath.Join(*out, "public", "public-keys.json"), append(publicJSON, '\n'), 0o644)
 	write(filepath.Join(*out, "public", *kid+".pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix}), 0o644)
 
-	// one key per audience (broker 1.1.0, `broker keygen -audiences` layout), all with the same key id: the signing key
+	// one key per audience (broker 2.0.0, `broker keygen -audiences` layout), all with the same key id: the signing key
 	// signing/<audience>-signing-key.pem and the public set public/<audience>-public-keys.json; the single key above
 	// stays for the runners' 1.0 file (RUNNER_AUTH_PUBLIC_KEYS_FILE) and the negative cases
 	for _, audience := range []string{"data", "internal", "receipt", "transfer", "status"} {

@@ -187,7 +187,7 @@ writable paths are the volumes `/workspace` and `/tmp` (HOME, `RUNNER_DRIVE_STAT
 
 ### Session namespaces
 
-Since 1.1.0 every session runs in namespaces of its own, made at the claim and torn down at the release
+Since 2.0.0 every session runs in namespaces of its own, made at the claim and torn down at the release
 (`RUNNER_SESSION_NAMESPACES`, default on; `0` for development without user namespaces only). The runner's core (root
 with only `SETUID`, `SETGID`, `KILL`) creates a user, mount, PID, IPC, UTS and network namespace (no cgroup
 namespace: gVisor answers `EINVAL`); the uid map is `0 → <FuseHolderUID>` and `<session uid> → <session uid>`. A
@@ -557,7 +557,7 @@ to the service). `service` and `both` need the broker's public keys of every aud
 | `RUNNER_RECEIPT_PUBLIC_KEYS_FILE` | `sandbox-receipt` receipts (bind, PATCH) |
 | `RUNNER_STATUS_PUBLIC_KEYS_FILE` | `sandbox-status` tokens (only `GET /internal/v1/status`) |
 | `RUNNER_REQUIRE_BOUND_TOKENS` | `0` (default) or `1`, below |
-| `RUNNER_AUTH_PUBLIC_KEYS_FILE` | the single key file of 1.0: verifies every audience that has no file of its own, and only while `RUNNER_REQUIRE_BOUND_TOKENS` is `0` (the upgrade window) |
+| `RUNNER_AUTH_PUBLIC_KEYS_FILE` | the single key file of 1.0: verifies every audience (beside the audience's own file) only while `RUNNER_REQUIRE_BOUND_TOKENS` is `0` (the upgrade window) |
 
 A token verifies only with the keys of its audience: a key of one audience never makes a token of another. Without a
 file for an audience (and without the 1.0 file in force) the start is refused and names the variable.
@@ -580,9 +580,13 @@ decoded, the claims parsed, one signature check, against a dummy key for an unkn
 **Bound tokens.** Data and internal tokens carry the runner's key fingerprint (`rk`) and boot id (`boot`). A token
 bound to another key or boot is refused (`401 TOKEN_INVALID`, metric reason `RUNNER_MISMATCH`): a token captured on
 one runner is worthless on another and on the same pod after a restart. A token without them is accepted while
-`RUNNER_REQUIRE_BOUND_TOKENS=0` (a broker before 1.1 during the upgrade) and refused with `1` (reason
+`RUNNER_REQUIRE_BOUND_TOKENS=0` (a broker before 2.0 during the upgrade) and refused with `1` (reason
 `TOKEN_UNBOUND`). With `1` also: a status poll needs a nonce, bind and every PATCH that changes the deadline, the
-lifetime or the generation need a receipt, and `RUNNER_AUTH_PUBLIC_KEYS_FILE` is ignored.
+lifetime or the generation need a receipt, and `RUNNER_AUTH_PUBLIC_KEYS_FILE` is ignored. With `0` and
+`RUNNER_AUTH_PUBLIC_KEYS_FILE`, every audience's key set also takes the 1.0 keys (the old broker signs every audience
+with its single key; a key id that names two different keys refuses the start). `0` is the upgrade window only: the
+runner logs a warning at every start, its status says `requireBoundTokens: false`, and the broker counts such runners
+in `sandbox_runner_accepts_unbound_tokens{pool}`.
 
 Refusals: `401 TOKEN_INVALID` (missing, malformed, wrong algorithm, unknown key, bad signature, wrong audience or
 issuer, older generation), `401 TOKEN_EXPIRED` (refresh and repeat), `404 SANDBOX_NOT_FOUND` (another sandbox, another

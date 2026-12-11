@@ -1025,7 +1025,7 @@ func (sandbox *sessionSandbox) outerPID(inner int) int {
 
 // runnerMeasurement is what the runner states about its own build and isolation in the signed status: the SHA-256 of
 // its binary, whether sessions get their own namespaces and the digest of the mount allowlist they are checked
-// against. Reported only in 1.1.0; comparing it with expected values (an integrity trigger) is part of 1.2.0.
+// against. Reported only in 2.0.0; comparing it with expected values (an integrity trigger) is for a later release.
 type runnerMeasurement struct {
 	BinarySHA256      string `json:"binarySha256"`
 	SessionNamespaces bool   `json:"sessionNamespaces"`

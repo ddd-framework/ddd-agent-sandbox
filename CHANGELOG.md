@@ -4,7 +4,8 @@
 
 Single-tenant hardening of the runner and the sandbox service. **Breaking for operators:** the runner needs a runtime
 with user namespaces (gVisor), and a service-mode installation needs keys per audience, the ledger state and a new
-order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". The PHP API is unchanged.
+order of rollout. The steps, in order, with the rollback: `docs/operations.md` "Upgrade to 2.0". The PHP API and the
+runner's HTTP contract are unchanged.
 
 - feat(runner): **session namespaces** (`RUNNER_SESSION_NAMESPACES`, default on). Every session runs in its own user,
   mount, PID, IPC, UTS and network namespace: a read-only root of image binds, its own tmpfs for `/tmp`, `/var/tmp`,
@@ -23,7 +24,10 @@ order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". Th
   `measurement` (binary SHA-256, session namespaces, allowlist digest), public keys per audience
   (`RUNNER_<DATA|INTERNAL|RECEIPT|STATUS>_PUBLIC_KEYS_FILE`), tokens bound to the runner's key and boot
   (`RUNNER_REQUIRE_BOUND_TOKENS`), versioned receipts on bind and change (`RECEIPT_REQUIRED`, `RECEIPT_INVALID`,
-  `RECEIPT_STALE`).
+  `RECEIPT_STALE`). In the upgrade window (`RUNNER_REQUIRE_BOUND_TOKENS=0` with `RUNNER_AUTH_PUBLIC_KEYS_FILE`) every
+  audience also accepts the 1.0 broker's single key (a key id naming two keys refuses the start); `0` logs a warning at
+  every start, shows as `requireBoundTokens: false` in the status and counts in the broker's
+  `sandbox_runner_accepts_unbound_tokens{pool}`.
 - feat(broker)!: signing keys per audience (`BROKER_<AUDIENCE>_SIGNING_KEY_FILE` / `_KEY_ID`, `broker keygen
   -audiences`); the binding ledger (`BROKER_LEDGER` `configmap` or `file`, required for the api role): shards of at
   most 64 KiB per tenant, a write budget `limits.ledgerWriteBytesPerMinute` (4 MiB, `429 LEDGER_BUDGET`), expiry-only
@@ -34,7 +38,7 @@ order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". Th
   `410 SANDBOX_GONE` on the control plane as on the edge. Metrics
   `sandbox_broker_ledger_*`, `sandbox_runner_suspect`, `sandbox_broker_routing_feed_age_seconds`.
 - feat(broker): per-tenant transfer budgets: `limits.transferStreams` (8), `limits.transferBytesPerMinute` (2 GiB),
-  `limits.transferMaxSeconds` (1800), a minimum rate of 16 KiB per 60 s, `BROKER_TRANSFER_STREAMS_PER_REPLICA` (64);
+  `limits.transferMaxSeconds` (1800), a minimum rate of 16 KiB/s (960 KiB per 60-s window), `BROKER_TRANSFER_STREAMS_PER_REPLICA` (64);
   `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET`, cuts; metrics `sandbox_transfer_*`.
 - feat(deploy)!: `deploy/k8s/broker-state` (namespace `sandbox-broker-state`, Role and RoleBinding
   `sandbox-ledger-writer`), Secret `sandbox-signing-keys` and ConfigMap `sandbox-auth-public-keys` per audience,
@@ -44,16 +48,10 @@ order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". Th
 - test: `runner/test/gvisor-namespaces.sh` runs the runner's Go tests under gVisor as in the pod (residue, uid reuse,
   probe, survivor, FUSE per session, extra mount); compose and `integration.sh` run under runc with
   `RUNNER_SESSION_NAMESPACES=0`.
-
-Not in this release (next minor): recycling a suspect runner by a reaper, broker-counted tenant changes, the epoch
-stamp; privilege separation of the drive socket server and the FUSE parsing out of the runner's core (they stay in the
-core process); a `TRANSFER` credential kind towards the drive.
-
-BREAKING CHANGE: the runner refuses to start without user namespaces (set `RUNNER_SESSION_NAMESPACES=0` only for
-development); the broker reads signing keys per audience and needs `BROKER_LEDGER` for the api role (the single
-`BROKER_SIGNING_KEY_FILE` is refused), the transfer role needs `BROKER_API_URL`; apply `deploy/k8s/broker-state`
-before the broker; `render-deploy` needs `publicKeysDirectory`. Steps in `docs/operations.md`.
-
+- fix(contract): from 1.0 on, `SandboxRunnerContract::isCompatibleContractVersion()` accepts a runner from
+  `MINIMUM_CONTRACT_VERSION` (still 0.8.0: 2.0 does not change the runner's HTTP contract) up to the package's major,
+  so `check-runner` of 2.x reads 1.x runners; a later major is refused. A 1.0.x package's `check-runner` reports a 2.0
+  runner as not serving (it checks the major only; the calls work).
 - fix(cache): every cache key and lock name of the PHP side that holds tenant data carries the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()` in front): sessions, the session index
   (`sandboxWorkspace.sessionIndex.all`), unsaved marks, manifests, activity, detached commands, the claim and sync
@@ -61,6 +59,24 @@ before the broker; `render-deploy` needs `publicKeysDirectory`. Steps in `docs/o
   keys (`sandboxDrive.*`). A worker that serves several tenant databases keeps their entries apart by key; a process
   without an active scope keeps its keys byte-identical (no host step, no cache flush). Requires `mgamadeus/ddd`
   ^4.1.0.
+
+Limits of 2.0 (`docs/operations.md` "Limits of 2.0"; later releases):
+
+- **Privilege separation (plan S1-a) is not done:** the drive socket server and the FUSE request parsing stay in the
+  runner's core process; the plan's W-S10 is not met.
+- **W-S2 and W-S3 are not built:** no reaper deletes a suspect or broken pod (a broken runner only takes no sandbox),
+  and the broker does not refuse an unprivileged runner. Recycling by cause, broker-counted tenant changes,
+  retirement and the epoch stamp follow with the multi-tenant release.
+- **The `measurement`** of the signed status is reported, not compared with expected values.
+- **No cgroup namespace** (gVisor answers `EINVAL`); **no `TRANSFER` credential kind** towards the drive.
+- **Cluster runs are open:** the namespace tests ran under gVisor `runsc` in a helper container, the broker suites with
+  fake runners and a fake Kubernetes store, not with gVisor in a real cluster.
+
+BREAKING CHANGE: the runner refuses to start without user namespaces (set `RUNNER_SESSION_NAMESPACES=0` only for
+development); the broker reads signing keys per audience and needs `BROKER_LEDGER` for the api role (the single
+`BROKER_SIGNING_KEY_FILE` is refused), the transfer role needs `BROKER_API_URL`; apply `deploy/k8s/broker-state`
+before the broker; `render-deploy` needs `publicKeysDirectory`. Steps and rollback in `docs/operations.md` "Upgrade to
+2.0".
 
 ## 1.0.2
 

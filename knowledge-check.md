@@ -1,87 +1,126 @@
-# Knowledge check 1.0.2
+# Knowledge check 2.0.0
 
-Version: 1.0.2
-Since: v1.0.1
+Version: 2.0.0
+Since: v1.0.2
 
 ## Changelog entries
 
-- **fix(security): the runner's release no longer lets one session's leftovers reach the next account** (release
-  race, wipe completeness, fail-closed, read-only root) — `runner/README.md` › "Release and wipe" (the five steps,
-  the `broken` state, the writable paths under `readOnlyRootFilesystem`), the API table row of
-  `DELETE /v1/sessions/{id}`; `ddd-module-agent-sandbox-specialist` SKILL.md, the session-rules bullet on the release
-  and the troubleshooting row "`/healthz` `503` `state: broken` after a release"; `deploy/k8s/base/deployment.yaml`
-  comments on the writable paths. The follow-up of this pass (nsenter-started processes killed directly, a kill
-  before the wipe, `RUNNER_WIPE_DIRS` merged with the defaults) is in the same entry and in README steps 2 to 4.
-- **docs(drive): own-drive files written after the session's first pull never arrive** — SKILL.md troubleshooting
-  row "files written into the own drive after the session's first pull never arrive" (cause in
-  ddd-clouddrive-server, nothing to do in this package).
+- **feat(runner): session namespaces** (`RUNNER_SESSION_NAMESPACES`, tmpfs per session, allowlist at claim and
+  release, teardown and probe, FUSE holder per session, exit code 2 without user namespaces) — `runner/README.md`
+  "Session namespaces" (layout, allowlist, release order, env table); `docs/operations.md` "Upgrade to 2.0" step 2 and
+  "Measurements of the hardening (S0)"; `ddd-module-agent-sandbox-specialist` SKILL.md rule "Session namespaces 2.0"
+  and the troubleshooting rows "the runner exits with code 2" and "`/healthz` `503` `broken` after a release, error
+  names a mount, descriptor, namespace or probe finding".
+- **fix(runner): SysV IPC counted with `SHM_INFO`, `MSG_INFO`, `SEM_INFO`** — `runner/README.md` "Release and wipe"
+  and "Session namespaces"; `runner/ipc.go`, `runner/sysv_count.go` comments; `docs/operations.md` S0 row "SysV IPC
+  listing".
+- **feat(runner): runner identity, signed status, keys per audience, bound tokens, receipts**, and the upgrade window
+  (1.0 key merged into every audience while `RUNNER_REQUIRE_BOUND_TOKENS=0`, warning, status field, broker metric) —
+  `runner/README.md` "Runner identity and signed status", "Bound tokens", "Receipts", env table; `broker/README.md`
+  table states (suspect, unverified) and metrics (`sandbox_runner_accepts_unbound_tokens{pool}`);
+  `docs/operations.md` steps 2 and 5; SKILL.md rule "Service hardening 2.0" and the troubleshooting rows "during the
+  upgrade every call of the old broker answers `401 TOKEN_INVALID`" and "`sandbox_runner_accepts_unbound_tokens{pool}`
+  above 0".
+- **feat(broker)!: keys per audience, binding ledger, bindings feed, `410 SANDBOX_GONE` for a lost runner** —
+  `broker/README.md` "Keys and tokens", "Binding ledger", the API table (`DELETE`/`GET` `410`), "Transfer";
+  `docs/operations.md` steps 1, 3, 4; SKILL.md rule "Service hardening 2.0", troubleshooting rows `LEDGER_*`,
+  `ROUTING_STALE`, the broker refusing to start; the PHP side already treats `SANDBOX_GONE` as an ended session
+  (`SandboxRunnerException::ENDED_SESSION_CODES`; SKILL.md row "a command answers `NO_ANSWER` …" and "a `sandbox.exec`
+  job ends LOST").
+- **feat(broker): per-tenant transfer budgets** (minimum rate corrected in this pass to 16 KiB/s) —
+  `broker/README.md` "Transfer budgets" table; SKILL.md rule "Service hardening 2.0" and row "transfers answer `429
+  TRANSFER_STREAMS` / `TRANSFER_BUDGET` or are cut".
+- **feat(deploy)!: broker-state, Secret and ConfigMap per audience, render-deploy** (`publicKeysDirectory`,
+  `legacyPublicKeysFile`, `ledgerNamespace`, `kubernetesApiCidrs`) — README.md "Service mode" (render-deploy keys);
+  `SandboxDeployRenderService::renderServiceMode()` docblock; `deploy/k8s/broker-state/`, `deploy/k8s/service-mode/`
+  comments; `docs/operations.md` steps 1–5 and the rollback.
+- **test: `runner/test/gvisor-namespaces.sh`** — `docs/operations.md` "Tests of a release"; the script's header.
+- **fix(contract): `SandboxRunnerContract::isCompatibleContractVersion()` accepts runners up to the package's major
+  from `MINIMUM_CONTRACT_VERSION` on** — the class docblock; SKILL.md "Runner contract" row and troubleshooting row
+  "`contract … does not serve this package`"; `docs/operations.md` steps 2 and 7.
+- **fix(cache): scope-prefixed cache keys and locks** — SKILL.md rule "Cache keys and lock names built from tenant
+  data carry the active database scope"; `docs/operations.md` step 6; test `SandboxCacheKeyScopeTest`.
+- **Limits of 2.0** (privilege separation S1-a / W-S10, W-S2, W-S3, `measurement` not compared, no cgroup namespace,
+  no `TRANSFER` credential, cluster runs open, one api replica) — `docs/operations.md` "Limits of 2.0"; CHANGELOG
+  "Limits of 2.0"; SKILL.md rule "Service hardening 2.0" (names the limits section); `broker/README.md` (no lease,
+  fencing or reaping in 2.0); `runner/README.md` `measurement` row ("Reported only").
 
 ## New symbols
 
-None: no public PHP or TypeScript symbol is new since v1.0.1. The change is Go code of the runner
-(`Session::startGated`, `Session::startSessionProcess`, `ipc.go`, `DefaultWipeDirs`), which the knowledge check does
-not index; the README names the behaviour.
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `SandboxDeployRenderService::DEFAULT_LEDGER_NAMESPACE` | src/Domain/AI/Services/Sandboxes/SandboxDeployRenderService.php | README.md |
+| `SandboxDeployRenderService::KEY_AUDIENCES` | src/Domain/AI/Services/Sandboxes/SandboxDeployRenderService.php | README.md |
+| `SandboxDeployRenderService::RUNNER_KEY_AUDIENCES` | src/Domain/AI/Services/Sandboxes/SandboxDeployRenderService.php | README.md |
+
+The rest of the change is Go code of the runner and the broker (not indexed); the READMEs name its behaviour, env
+variables, codes and metrics.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Done by a session that did not build the change, over `git diff v1.0.1..HEAD` and `## Unreleased`, with an
-adversarial review of the security fix in code.
+Done by a session that did not build the change, over `git diff v1.0.2..HEAD`, `## Unreleased`, `docs/operations.md`,
+`runner/README.md`, `broker/README.md` and the plan's sandbox items S0–S3, with a review of the code.
 
-- **Verification in code:**
-  - **Every start of a session process goes through the gate.** Shells and jobs (`startAdopted` →
-    `startSessionProcess` → `startGated`), file read (`api.go` `readFile`), file write and every other session helper
-    (`Session.helper` → `runHelperCommand` with `startGated`), spill writer (`spillOpener`), drive helpers
-    (`driveHelper`), the memory watcher's `/dev/shm` removal. Ungated by design: `runner.runHelper` for `wipe`,
-    `killall` and `ipcwipe` (the release itself) and the FUSE holder (its own uid, one per runner, not per session).
-    `git merge-file` / `git diff` in `drive_helper.go` run inside a helper that already is the session uid.
-  - **Found and fixed in this pass (separate `fix:` commit):** a shell or job in placeholder-FUSE mode starts as
-    `nsenter`, the runner's own user, and switches to the session uid only after `setns`. A release in that moment
-    missed it with the kill of the uid (`kill(-1)` as the session uid); the process then switched and could write
-    while the wipe and its verification ran, or outlive the release (only the final kill could still catch it, and
-    only if the switch had happened by then). Such processes are now recorded under the gate and killed directly
-    (`os.Process.Kill`, pidfd-safe), and the release kills once more after the drain, before the wipe. Test
-    `TestReleaseKillsSessionProcessesThatHaveNotSwitchedTheirUID` (fails without the fix).
-  - **Found and fixed in this pass:** `RUNNER_WIPE_DIRS` replaced the default list, so a host override written for
-    1.0.1 (`/tmp,/dev/shm`) silently dropped `/var/tmp`, `/run/lock` and `/dev/mqueue`. It now adds to the defaults
-    (`TestWipeDirsOverrideKeepsTheDefaults`); the test runner sets its scratch list directly. CHANGELOG deploy note
-    and README updated (a host with an override changes nothing).
-  - **Calls admitted before the release:** counted in `inflight` (`Begin`/`observe` under the gate), drained before
-    the wipe. Goroutines that outlive a call (exec and job finishers, the quota and memory watchers, upload and
-    prefetch workers) start no process (gated) and transfers stop with the session's lifetime. A drive operation that
-    took the drive mutex after `closeDrive` writes into the state directory only before the drain ends; `Wipe` clears
-    that directory again. A paused `drive` CLI call ends when its exec ends (the shell is killed first).
-  - **Read-only root:** every runner write target is below `/workspace` (`.runner`, drive index files) or `/tmp`
-    (HOME `/tmp/home`, `RUNNER_DRIVE_STATE_DIR`, `RUNNER_DRIVE_SOCKET`, `RUNNER_FUSE_ROOT`, `TMPDIR` of the drive merge
-    and diff scratch), plus cgroupfs (`/sys/fs/cgroup`, its own mount). Logs go to stdout, no pid files. The
-    service-mode overlay and `render-deploy` build on `deploy/k8s/base`, so they inherit the setting.
-  - **Fail-closed and the broker:** a failed release sets `broken`; `claim` refuses (`ErrRunnerBroken`, 503), the
-    broker binds only runners its poll reports `idle` (a local `remove()` may mark it idle until the next poll; the
-    bind is then refused and marked busy). `/healthz` answers 503, the liveness probe restarts the pod, the start
-    wipes again (the IPC namespace and the volumes survive a container restart, the start wipe covers them).
-  - **SysV IPC and the next session:** listing, removal and verification run while the state is `releasing`; no bind
-    before `idle`; each session has its own uid. An object whose owner a session changed with `IPC_SET` keeps its
-    creator uid and is removed as the creator.
-  - **Open, not fixed (availability, not isolation):** a call that streams a large drive blob (`PUT`/`GET
-    /drive/blobs/{sha256}`) from or to a slow client is not ended by the release; past the 15-s drain bound the pod
-    leaves service. Worth a context on the blob copy in a later patch.
-- **Gates:** runner `gofmt`, `go vet`, `go test -count=1 ./...` as root in `golang:1.27.4-trixie` (as CI) green;
-  broker `go vet`, `go test -race` green; `ddd-knowledge-check release --since v1.0.1` green with every version field
-  set to 1.0.2 for the run.
-- **Skills new or updated, their `description` triggers:** `ddd-module-agent-sandbox-specialist` — body only (the
-  release bullet, the `broken` troubleshooting row, the drive cursor row). The description (1,020 of 1,024
-  characters) already names `/healthz` and session rules; no room and no need for a new trigger. No new skill.
-- **References and READMEs updated:** `runner/README.md` › "Release and wipe" (steps 2–4 extended in this pass), the
-  `DELETE` row; CHANGELOG entry.
-- **Stale knowledge removed:** the CHANGELOG deploy note asking hosts to extend `RUNNER_WIPE_DIRS` (no longer needed);
-  the older "wipes `/tmp` and `/dev/shm`" wording was already replaced in the build. `runner/test/integration.sh`
-  still checks `/tmp` and `/dev/shm` only — a narrower test, not a wrong statement.
-- **ddd-standards:** no own token, link or secret format; no setting moved into the environment (`RUNNER_*` are the
-  runner image's own variables, unchanged in kind).
-- **Trigger questions:**
-  - "After a sandbox release the runner pod answers `/healthz` 503 with `state: broken` — what happened and what do I
-    do?" → `ddd-module-agent-sandbox-specialist` (troubleshooting row "`state: broken` after a release",
-    `runner/README.md` › "Release and wipe").
-  - "Our runner manifest sets `RUNNER_WIPE_DIRS`; what do we change for `readOnlyRootFilesystem` and the new wipe
-    directories?" → `ddd-module-agent-sandbox-specialist` (release bullet; CHANGELOG 1.0.2 deploy note).
-  - "Files the agent saved to its own drive after the first pull never show up in `drive pull`" →
-    `ddd-module-agent-sandbox-specialist` (troubleshooting row on the drive service's cursor).
+- **Found and fixed in this pass (`fix:` commits):**
+  - **Upgrade window broken (runner):** with the audience key files present, the 1.0 key file was never consulted
+    (`keysOf()` took the audience set first), so every token of the 1.0 broker that still runs was refused from the
+    moment the 2.0 runners were rolled out (the documented order). The legacy keys now join every audience's set while
+    `RUNNER_REQUIRE_BOUND_TOKENS=0`; a key id naming two keys refuses the start. Test
+    `TestRunnerUpgradeWindowAcceptsTheOldBrokersKey` (fails without the fix).
+  - **`RUNNER_REQUIRE_BOUND_TOKENS=0` was not visible beyond one field of the start line:** a warning at every start,
+    a warning per runner in the broker and the gauge `sandbox_runner_accepts_unbound_tokens{pool}` (test
+    `TestRunnerAcceptingUnboundTokensIsCounted`).
+  - **Minimum transfer rate 60 times below the plan:** 16 KiB per 60 s instead of 16 KiB/s; a 1 KiB/s trickle (T-S1)
+    passed the real window and was cut only in the shortened test window. Now 16 KiB/s scaled with the window (test
+    `TestTransferMinimumRateIsSixteenKiBPerSecond`).
+  - **The release to 2.0.0 would fail its own checks:** with `CONTRACT_VERSION` 2.0.0, `isCompatibleContractVersion()`
+    refused every 1.x runner (only 2.x and 0.8.x) and `SandboxRunnerContractTest` refused a minimum below the 1.x
+    major. The rule is now "from the minimum up to the package's major" (test
+    `testAMajorThatKeepsTheContractAcceptsTheRunnersOfEarlierMajors`); the minimum stays 0.8.0 (the runner's HTTP
+    contract did not change).
+  - **Docs:** every "1.1" / "1.1.0" of the hardening renamed to 2.0; `docs/operations.md` upgrade order corrected
+    (the keys of step 2 were needed in step 1; the runner needs the 1.0 key file for the window), a rollback path per
+    step, "Limits of 2.0"; CHANGELOG limits and footer.
+- **Verified in code:** audiences are separate key sets on both sides (two audiences with one key refuse the broker's
+  start); receipts are accepted by the runner only for its own key and boot, the bound sandbox, tenant and change, and
+  only with a higher version; the broker accepts a runner's entry only with the ledger's current version and marks an
+  older or foreign receipt suspect; ledger writes fail closed (`503 LEDGER_UNAVAILABLE`, nothing routes or binds before
+  the load), budget refusals never hit a release (it waits without holding its shard); the transfer role refuses on a
+  view older than 5 s; a session's tmpfs, IPC and network namespace end with its last process, the release waits for
+  that (15 s) and probes as the next, the released and the probe uid; every error of claim or release leaves the runner
+  `broken`. The PHP cache-key prefix is empty without an active scope (keys byte-identical, `SandboxCacheKeyScopeTest`).
+- **Accepted as documented:** `410 SANDBOX_GONE` for a lost runner makes the PHP side drop the session and create
+  again; while the ledger binding is still live (up to `lostRunnerSeconds`) the create answers `503` and is repeated
+  over the outage window, a returning runner's sandbox is attached (`created: false`). The status signing key sits on
+  the edge and transfer roles too (a status token reads a runner's status, nothing else).
+- **Version fields of the release:** `composer.json` `version`, `web/package.json` `version`, `web/i18n-keys.json`
+  `version`, SKILL.md `metadata.version`, `SandboxRunnerContract::CONTRACT_VERSION` (release.yml checks it);
+  `MINIMUM_CONTRACT_VERSION` stays 0.8.0. The base image tags `deploy/k8s/base/kustomization.yaml` (runner `0.2.0`) and
+  `deploy/k8s/broker/kustomization.yaml` (broker `0.7.0`) are stale defaults (overlays and `render-deploy` set their
+  own); set them to 2.0.0 with the release.
+- **Compatibility ranges:** the sandbox admits `mgamadeus/ddd-agents` and `mgamadeus/ddd-clouddrive` `>=1.0.0 <2.0.0`
+  (1.1.6 and 1.0.6 pass); neither they nor `mgamadeus/ddd-agent-browser` (1.0.3) constrain the sandbox; the npm
+  package's peers (`@mgamadeus/ddd-admin-ui` `<1`, `@mgamadeus/ddd-web` `<1`) are unaffected.
+- **Standards:** the broker's Ed25519 JWTs are the Go service's own token format since 0.7 (outside PHP's
+  `JWTPayload`); no new PHP token, link or secret format.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` (rules "Session
+  namespaces 2.0", "Service hardening 2.0" with the upgrade order and limits, "Runner contract", troubleshooting rows
+  for the upgrade window and unbound tokens); its description already names session namespaces, keys per audience,
+  binding ledger, transfer budgets, "deploying or upgrading the service", "the runner exits at start or goes broken",
+  "LEDGER_* or ROUTING_STALE answers", "a 429 TRANSFER_*", "rollout order".
+- References and READMEs updated: `docs/operations.md` (new), `runner/README.md`, `broker/README.md`, README.md,
+  CHANGELOG.md.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): the single-key broker
+  variables (`BROKER_SIGNING_KEY_FILE`, `BROKER_SIGNING_KEY_ID`, `BROKER_PUBLIC_KEYS_FILE`) and `publicKeysFile` are
+  named only as refused; "1.1"/"1.2" release names of the hardening replaced; no other package names the sandbox's
+  deployment.
+- Trigger questions (1–2 per feature, a fresh session picks the right skill):
+  - "Our sandbox runner pod exits with code 2 right after the update, what is wrong?" → `ddd-module-agent-sandbox-specialist`
+  - "In which order do we roll out the sandbox broker, runners and keys for the new release, and how do we roll back?"
+    → `ddd-module-agent-sandbox-specialist` (→ `docs/operations.md`)
+  - "Every sandbox call answers 401 TOKEN_INVALID after we deployed the new runners" → `ddd-module-agent-sandbox-specialist`
+  - "Creates answer 429 LEDGER_BUDGET / 503 LEDGER_UNAVAILABLE" → `ddd-module-agent-sandbox-specialist`
+  - "Transfers of one tenant get cut or 429 TRANSFER_STREAMS" → `ddd-module-agent-sandbox-specialist`
+  - "check-runner says contract does not serve this package after the runner update" → `ddd-module-agent-sandbox-specialist`
+  - "A worker serves several tenant databases; are the sandbox's cache keys separated?" →
+    `ddd-module-agent-sandbox-specialist` (rule) with `ddd-service-specialist` (database scopes)

@@ -232,7 +232,7 @@ class SandboxDeployRenderService extends Service
             throw new BadRequestException('AI.Sandbox.runner.deploy.service.tenantsFile must name an issuer and at least one tenant');
         }
         if (isset($serviceConfig['publicKeysFile']) && !isset($serviceConfig['publicKeysDirectory'])) {
-            throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysFile is the single key of 1.0: since 1.1 the service signs per audience; set publicKeysDirectory (broker keygen -audiences) and, for the upgrade window only, legacyPublicKeysFile');
+            throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysFile is the single key of 1.0: since 2.0 the service signs per audience; set publicKeysDirectory (broker keygen -audiences) and, for the upgrade window only, legacyPublicKeysFile');
         }
         $publicKeysDirectory = trim((string)($serviceConfig['publicKeysDirectory'] ?? ''), '/');
         if ($publicKeysDirectory === '') {

@@ -27,7 +27,7 @@ spec:
               value: /etc/sandbox-auth/receipt-public-keys.json
             - name: RUNNER_STATUS_PUBLIC_KEYS_FILE
               value: /etc/sandbox-auth/status-public-keys.json
-            # "1" once every broker signs per audience and binds its tokens (broker 1.1.0): tokens without runner key
+            # "1" once every broker signs per audience and binds its tokens (broker 2.0.0): tokens without runner key
             # and boot, unsigned status polls and changes without a receipt are refused, and
             # RUNNER_AUTH_PUBLIC_KEYS_FILE (the single key of 1.0, still read while this is 0) is ignored. During the
             # upgrade the overlay adds RUNNER_AUTH_PUBLIC_KEYS_FILE for the broker that still runs.
