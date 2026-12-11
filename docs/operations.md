@@ -10,6 +10,19 @@ ledger, transfer).
 unchanged). A pool in **direct mode** (no broker) needs steps 1 and 3 only. A pool in **service mode** needs every
 step, in this order: PHP, keys, runners, ledger state, broker, bound tokens.
 
+**One tenant per broker until the upgrade is complete (hard rule).** The upgrade is complete when the 2.0 broker runs
+and every pool it serves has `RUNNER_REQUIRE_BOUND_TOKENS=1` (step 6 done everywhere). Until then:
+
+- **Never serve more than one tenant through a 1.0 broker.** A 1.0 broker takes the sandboxes a runner names in its
+  status without a ledger and reuses a workspace's sandbox without checking that its runner belongs to one of the
+  tenant's pools: a compromised runner of tenant A can claim a sandbox of tenant B with B's workspace key, and B's
+  next calls (data tokens, restored files) reach A. Separate runner pools do not prevent this.
+- **Never add a second tenant to a broker before its upgrade is complete.** Runners in the window
+  (`RUNNER_REQUIRE_BOUND_TOKENS=0`) still accept internal tokens that are not bound to them.
+- **A tenant that is still upgrading gets a broker of its own, or waits** until the shared broker's upgrade is
+  complete. An installation that already serves several tenants through a 1.0 broker splits them onto one broker
+  each before step 3, or stops the tenants it does not upgrade first.
+
 1. **PHP package** of the release first (`composer update mgamadeus/ddd-agent-sandbox -W`; needs `mgamadeus/ddd`
    ^4.1.0; beside `mgamadeus/ddd-agents` 1.x and `mgamadeus/ddd-clouddrive` 1.x as before). It works with the 1.0
    runners and broker (nothing on the wire changed), and its `check-runner` accepts runners from 0.8.0 up to 2.x — a
@@ -85,9 +98,13 @@ windows answer `503` / `UNAVAILABLE` and are repeated by the PHP client over its
 
 ## Several applications on one service (a pool per tenant)
 
-One broker can serve several applications (tenants) of a cluster. Until the multi-tenant release, each tenant gets
-**its own runner pool**: no runner ever runs sandboxes of two tenants, the broker and the nodes are the only things the
-tenants share. A pool shared by tenants needs what "Limits of 2.0" lists as not done (privilege separation in the
+One broker can serve several applications (tenants) of a cluster, **only once its upgrade to 2.0 is complete**: a
+2.0 broker and `RUNNER_REQUIRE_BOUND_TOKENS=1` on every pool it serves. Never more than one tenant on a 1.0 broker,
+never a second tenant before that point; a tenant still upgrading gets its own broker or waits ("Upgrade to 2.0" ›
+"One tenant per broker until the upgrade is complete"). A 2.0 broker takes a binding only from its ledger, never from
+a runner's status, and binds a tenant's sandbox only on a runner of that tenant's pools. Until the multi-tenant
+release, each tenant gets **its own runner pool**: no runner ever runs sandboxes of two tenants, the broker and the
+nodes are the only things the tenants share. A pool shared by tenants needs what "Limits of 2.0" lists as not done (privilege separation in the
 runner core, the reaper, the `measurement` comparison, the feed audience, the `TRANSFER` credential).
 
 What the tenants share and what that costs:
@@ -105,7 +122,9 @@ What the tenants share and what that costs:
 
 ### Adding a tenant
 
-No restart and no gap for the tenants already served:
+No restart and no gap for the tenants already served. **Before anything else:** the broker's upgrade is complete
+(2.0 broker, `RUNNER_REQUIRE_BOUND_TOKENS=1` and no `RUNNER_AUTH_PUBLIC_KEYS_FILE` on every pool,
+`sandbox_runner_accepts_unbound_tokens` at 0 for every pool); otherwise the new tenant gets a broker of its own.
 
 1. **Pool**: the runner Deployment and headless Service of the new tenant in its own namespace (the base and
    `deploy/k8s/service-mode/` overlays, or `app:agent-sandbox:render-deploy`), runner image of the broker's release,
@@ -139,7 +158,9 @@ The application runs direct against its pool today; afterwards it reaches the sa
 2. **Runners in `both`**: runner image of the release with `RUNNER_API_MODE=both`, the audience public key files and
    (in the upgrade window) the 1.0 key file with `RUNNER_REQUIRE_BOUND_TOKENS=0`. `both` serves the direct API
    unchanged beside the service API, so the application keeps working on direct. A runner rollout ends the sandboxes
-   of the replaced pods: `app:agent-sandbox:sessions --offload` before.
+   of the replaced pods: `app:agent-sandbox:sessions --offload` before. On a broker that already serves another
+   tenant, the window is closed: `RUNNER_REQUIRE_BOUND_TOKENS=1` and no 1.0 key file from this step on (the 2.0
+   broker signs only bound tokens).
 3. **Switch the application** to `transport => service` (URL and API key), after another `--offload`. Sessions opened
    in direct mode are not taken over by the broker: the next call creates a sandbox through the broker and restores
    the workspace from its last save. Files written since that save are lost, and commands running in such a session

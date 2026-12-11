@@ -108,7 +108,8 @@ metadata:
   throttled), `transferMaxSeconds`, minimum rate 16 KiB/s → `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET`, which the
   runner waits out per `Retry-After`, or a cut). Tombstones live 10 minutes. Upgrade order (PHP → keys → runners with
   the 1.0 key file and `RUNNER_REQUIRE_BOUND_TOKENS=0` → ledger state → broker → `1`), the outage of each step and the
-  rollback in `docs/operations.md`; its "Limits of 2.0" names what is not built (privilege separation of the drive
+  rollback in `docs/operations.md`; one tenant per broker until that upgrade is complete (never several tenants on a
+  1.0 broker, no second tenant before `1` on every pool: a tenant still upgrading gets its own broker or waits); its "Limits of 2.0" names what is not built (privilege separation of the drive
   socket and FUSE parsing, reaper and recycling, measurement comparison, a feed audience, cluster runs).
 - Cache keys and lock names built from tenant data carry the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()`, empty without a scope): a worker serving several tenant
@@ -183,7 +184,7 @@ metadata:
 | a runner pod restarts in a loop, log names a probe finding in `/workspace` or `/tmp` | the start wipes before its start check; a finding left after it means the wipe failed (log `startup wipe failed`, state `broken`): check the volume's permissions and the wipe error; `RUNNER_SESSION_NAMESPACES=0` is no fix |
 | `/healthz` `503` `broken` after a release, error names a mount, descriptor, namespace or probe finding | a session left something past its namespaces (extra mount, survivor, residue): by design out of service; the pod restarts |
 | the broker refuses to start naming `BROKER_<AUDIENCE>_SIGNING_KEY_FILE` or `BROKER_LEDGER` | 2.0 reads keys per audience and needs a ledger for the api role: `docs/operations.md` "Upgrade to 2.0" |
-| `503 LEDGER_UNAVAILABLE` / `429 LEDGER_BUDGET` / `503 CAPACITY_EXHAUSTED` `LEDGER_SHARD_FULL` | the ledger store is unreachable (RBAC `sandbox-ledger-writer`, NetworkPolicy to the API server), the tenant's ledger write budget is spent (Retry-After), or its shard is full (fewer live sandboxes or a higher limit) |
+| `503 LEDGER_UNAVAILABLE` / `429 LEDGER_BUDGET` / `503 CAPACITY_EXHAUSTED` `LEDGER_SHARD_FULL` | the ledger store is unreachable (RBAC `sandbox-ledger-writer`, NetworkPolicy to the API server), the tenant's ledger write budget is spent (Retry-After), or its shard is full of live bindings or of tombstones younger than 10 minutes (fewer live sandboxes, a higher limit, or wait; a create prunes expired tombstones first) |
 | during the upgrade every call of the old broker answers `401 TOKEN_INVALID` from the 2.0 runners | the runners lack `RUNNER_AUTH_PUBLIC_KEYS_FILE` (the 1.0 key) or run with `RUNNER_REQUIRE_BOUND_TOKENS=1`: set both for the window (renderer: `legacyPublicKeysFile`); a runner that exits naming a `kid` that names two keys needs another key id for the new audience keys |
 | `sandbox_runner_accepts_unbound_tokens{pool}` above 0, runner log `RUNNER_REQUIRE_BOUND_TOKENS=0` | the upgrade's step 5 was not done: set `RUNNER_REQUIRE_BOUND_TOKENS=1`, drop `RUNNER_AUTH_PUBLIC_KEYS_FILE` (renderer: remove `legacyPublicKeysFile`) |
 | transfers answer `503 ROUTING_STALE` | the transfer role cannot read the api's bindings feed (`BROKER_API_URL`, NetworkPolicy transfer → broker, the status key) |

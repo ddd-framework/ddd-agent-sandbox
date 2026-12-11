@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+- fix(broker): a reload that lowers a tenant's `limits.transferBytesPerMinute` now holds for the transfer streams
+  admitted before it. Such a stream put the limit it was admitted under back on the tenant's shared byte bucket at
+  every chunk, so old and new streams ran at alternating rates and the lowering was not enforced. The bucket now always
+  runs at the limit of the tenant file in force. **No host step.**
+- fix(broker): a ledger shard at 80 % that keeps only expired tombstones no longer refuses the tenant's creates for
+  good (`503 CAPACITY_EXHAUSTED`, reason `LEDGER_SHARD_FULL`). Tombstones were pruned only by a mutation of their own
+  shard, and the create was refused before it mutated anything, so a full shard without a live binding was never
+  written again. A create now rewrites each full shard of its tenant that keeps expired tombstones without them
+  (compare-and-set, size recomputed) before its capacity check. **No host step.**
+
 ### Documentation
+
+- `docs/operations.md` › "Upgrade to 2.0": **hard rule, one tenant per broker until the upgrade is complete** (a 2.0
+  broker and `RUNNER_REQUIRE_BOUND_TOKENS=1` on every pool). A 1.0 broker takes the sandboxes a runner claims in its
+  status without a ledger and does not check pool membership when it reuses a workspace's sandbox, and runners in the
+  window accept unbound internal tokens: never more than one tenant on a 1.0 broker, no second tenant before the
+  upgrade is complete, a tenant still upgrading gets its own broker or waits. The same rule in "Several applications on
+  one service", "Adding a tenant" and "Moving an application from direct mode to service mode". **Host step only for
+  an installation that serves several tenants through one broker in the window:** split them onto one broker each, or
+  finish the upgrade first. The 2.0 broker itself takes bindings only from its ledger (unchanged).
 
 - `docs/operations.md` › "Several applications on one service (a pool per tenant)": what tenants share, adding a
   tenant without a gap, moving an application from direct mode to service mode. No host step.
