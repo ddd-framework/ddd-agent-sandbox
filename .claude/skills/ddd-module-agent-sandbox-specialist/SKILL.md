@@ -53,6 +53,9 @@ metadata:
 - Service mode 0.7: exactly one broker replica (`Recreate`); `render-deploy` needs `brokerDigest` and
   `transferClusterIP` and prints the order broker → runner overlay → drive ingress example (README "Service mode").
   An upgrade rolls out runner → broker → PHP (to 2.0 the PHP goes first: `docs/operations.md`).
+  Several applications on one broker (a runner pool per tenant until the multi-tenant release), adding a tenant
+  without a gap, and moving an application from direct mode to service mode: `docs/operations.md` "Several
+  applications on one service".
 - Service operation 0.8: a tenant-file change needs no rollout: every broker role (`api`, `edge`, `transfer`, also its
   drive credential files) reloads it every `BROKER_TENANTS_RELOAD_INTERVAL` (`3s`; `0`/`off`: only on `SIGHUP`); only a
   valid file replaces the one in force (an invalid file or another `issuer` keeps it: log `tenant file not reloaded`,

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- `docs/operations.md` › "Several applications on one service (a pool per tenant)": what tenants share, adding a
+  tenant without a gap, moving an application from direct mode to service mode. No host step.
+
 ## 2.0.1
 
 - fix(runner): the runner starts on gVisor runsc release-20261102.0. Runner 2.0.0 exited with code 2 at every start

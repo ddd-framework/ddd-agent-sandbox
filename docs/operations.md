@@ -83,6 +83,73 @@ windows answer `503` / `UNAVAILABLE` and are repeated by the PHP client over its
 4. **PHP**, if wanted: the previous package version (the PHP API and the wire did not change; a 2.x package also
    works with 1.0 runners).
 
+## Several applications on one service (a pool per tenant)
+
+One broker can serve several applications (tenants) of a cluster. Until the multi-tenant release, each tenant gets
+**its own runner pool**: no runner ever runs sandboxes of two tenants, the broker and the nodes are the only things the
+tenants share. A pool shared by tenants needs what "Limits of 2.0" lists as not done (privilege separation in the
+runner core, the reaper, the `measurement` comparison, the feed audience, the `TRANSFER` credential).
+
+What the tenants share and what that costs:
+
+- **The `api,edge` process** (one replica, `Recreate`): a restart is a control-plane gap of about 15 s for every
+  tenant. Creates, token minting and data calls answer `503` / `UNAVAILABLE` and are repeated by the PHP client over
+  its outage window (60 s); bindings come back from the ledger before the broker judges anything. Running commands and
+  background jobs go on: an exec in service mode is a resource with an event log on the runner, a dropped connection
+  never ends it, and the client reads the log on after the gap.
+- **The `transfer` role**: it holds the drive credentials of every tenant (mounted from Secrets, reloaded on rotation)
+  and forwards a transfer only to the upstream of the tenant its token's binding names, on working-copy routes only.
+  Keep it reachable from runner pods only.
+- **The tenant file and the `issuer`**: one file for all tenants; the `issuer` is in every token, changing it needs a
+  restart of every role, so pick it once for the cluster.
+
+### Adding a tenant
+
+No restart and no gap for the tenants already served:
+
+1. **Pool**: the runner Deployment and headless Service of the new tenant in its own namespace (the base and
+   `deploy/k8s/service-mode/` overlays, or `app:agent-sandbox:render-deploy`), runner image of the broker's release,
+   `RUNNER_API_MODE=service`, the audience public key files of the service, its NetworkPolicy (only the broker reaches
+   the runners; the runners reach only the transfer role).
+2. **Drive path** (if the tenant uses the drive): the drive credential as a file in the transfer pod's Secret, and a
+   network path from the transfer role to the tenant's drive service (egress from the broker namespace, ingress at the
+   drive service for that path only).
+3. **Tenant file**: a `pools` entry (`<pool>: {service: <runner service>.<namespace>.svc, runtimeClass: gvisor}`) and a
+   `tenants` entry with its own `id`, an API key (only the key's `sha256` is in the file; `sourceRanges` narrowed to
+   the application's egress), `pools: [<its pool>]`, `quota`, `limits`, `drive: {upstream, credentialFile}`, `network`,
+   `audit`. Every role reloads the file within `BROKER_TENANTS_RELOAD_INTERVAL` (or on `SIGHUP`); the reload logs
+   `tenant file reloaded` with the counts. An invalid file leaves the previous one in force
+   (`sandbox_broker_tenant_reloads_total{result="error"}`, `sandbox_broker_tenant_file_invalid 1`): check both after
+   the change.
+4. **Ledger budget**: the sum of `limits.ledgerWriteBytesPerMinute` over all tenants × 2 per etcd member must still fit
+   what the cluster grants; transfer streams per replica (`BROKER_TRANSFER_STREAMS_PER_REPLICA`) must still cover the
+   sum of the tenants' `transferStreams`.
+5. **Application**: `AI.Sandbox.runner` with `transport => service`, the service URL and the API key (from the secret
+   manager), then `app:agent-sandbox:check-runner`.
+
+Removing a tenant is the reverse; a removed pool's sandboxes leave the table at the next poll (the edge answers `410`
+for them) and a removed key answers `401` at the next call.
+
+### Moving an application from direct mode to service mode
+
+The application runs direct against its pool today; afterwards it reaches the same pool through the broker.
+
+1. **Broker** (if not running yet): steps 2, 4 and 5 of the upgrade above, with the application as a tenant whose
+   pool is its existing runner pool.
+2. **Runners in `both`**: runner image of the release with `RUNNER_API_MODE=both`, the audience public key files and
+   (in the upgrade window) the 1.0 key file with `RUNNER_REQUIRE_BOUND_TOKENS=0`. `both` serves the direct API
+   unchanged beside the service API, so the application keeps working on direct. A runner rollout ends the sandboxes
+   of the replaced pods: `app:agent-sandbox:sessions --offload` before.
+3. **Switch the application** to `transport => service` (URL and API key), after another `--offload`. Sessions opened
+   in direct mode are not taken over by the broker: the next call creates a sandbox through the broker and restores
+   the workspace from its last save. Files written since that save are lost, and commands running in such a session
+   end with the switch; hence the offload right before. No full stop.
+4. **Close the direct path**: `RUNNER_API_MODE=service`, `RUNNER_REQUIRE_BOUND_TOKENS=1`, the 1.0 key file removed, the
+   service-mode NetworkPolicy (only the broker reaches the runners). One more runner rollout (`--offload` before).
+
+Rollback per step: the application back to `transport => direct`, the runners back to `both`; the broker may stay.
+Prove the path on a test stage first, including a broker restart while a command and a transfer run.
+
 ## Limits of 2.0
 
 What the plan's sandbox items S0–S3 asked and 2.0 does not do yet (later releases):
