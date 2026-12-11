@@ -389,7 +389,13 @@ func (table *Table) poll(ctx context.Context, started time.Time) []tableAction {
 		}
 	}
 
-	// the runners' own accounts: receipts against the ledger
+	// the runners' own accounts: receipts against the ledger. Before the ledger is loaded nothing is judged: an empty
+	// ledger would call every sandbox unknown and release it (a broker's restart, its first poll beside the load)
+	ledgerReady := table.ledger.ready()
+	var bindings []TenantEntry
+	if ledgerReady {
+		bindings = table.ledger.entries("")
+	}
 	byIdentity := map[string]*RunnerEntry{}
 	accepted := map[string]RunnerSandbox{}
 	for _, entries := range newRunners {
@@ -398,7 +404,7 @@ func (table *Table) poll(ctx context.Context, started time.Time) []tableAction {
 				continue
 			}
 			byIdentity[entry.Address.Identity.key()] = entry
-			if entry.answered && entry.verified && entry.Status != nil && entry.Status.Sandbox != nil && entry.Status.Sandbox.SandboxID != "" {
+			if ledgerReady && entry.answered && entry.verified && entry.Status != nil && entry.Status.Sandbox != nil && entry.Status.Sandbox.SandboxID != "" {
 				if view, ok := table.judgeReceiptLocked(entry, started, &actions); ok {
 					accepted[view.SandboxID] = view
 				}
@@ -406,7 +412,7 @@ func (table *Table) poll(ctx context.Context, started time.Time) []tableAction {
 		}
 	}
 	for _, identity := range restarted {
-		for _, entry := range table.ledger.entries("") {
+		for _, entry := range bindings {
 			if entry.identity() == identity {
 				actions = append(actions, tableAction{kind: "tombstone", tenant: entry.Tenant, sandboxID: entry.SandboxID,
 					reason: "runner restarted", identity: identity})
@@ -417,7 +423,7 @@ func (table *Table) poll(ctx context.Context, started time.Time) []tableAction {
 	// the sandboxes: every ledger binding whose runner is present
 	newSandboxes := map[string]*SandboxEntry{}
 	liveIdentities := map[string]bool{}
-	for _, binding := range table.ledger.entries("") {
+	for _, binding := range bindings {
 		identity := binding.identity()
 		liveIdentities[identity.key()] = true
 		runner := byIdentity[identity.key()]

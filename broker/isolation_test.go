@@ -959,3 +959,50 @@ func TestExpiredReceiptIsNotSuspicious(t *testing.T) {
 		t.Fatal("an expired receipt made the runner suspect or ended the binding")
 	}
 }
+
+// A restarted broker polls its runners while its ledger still loads: that poll judges nothing. The sandbox is neither
+// released on its runner nor tombstoned, and the broker routes to it once the ledger is loaded.
+func TestPollBeforeTheLedgerIsLoadedReleasesNothing(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	id, token := h.create("alpha", "ws-before-load")
+	holder := h.runnerHolding(id)
+	fresh := newBroker(Config{Roles: map[string]bool{"api": true, "edge": true}}, h.broker.tenantFile(), h.keys.ring, h.store, h.discoverer,
+		&syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	fresh.table.refresh(context.Background())
+	settleBroker(t, fresh)
+	if err := fresh.ledger.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fresh.table.refresh(context.Background())
+	settleBroker(t, fresh)
+	holder.mutex.Lock()
+	released := holder.released[id]
+	holder.mutex.Unlock()
+	if released || h.runnerHolding(id) != holder || fresh.ledger.live("alpha", id) == nil {
+		t.Fatalf("a poll before the load released the sandbox (runner %v, ledger %v)", released, fresh.ledger.live("alpha", id) != nil)
+	}
+	server := httptest.NewServer(fresh.publicHandler())
+	defer server.Close()
+	request, _ := http.NewRequest("GET", server.URL+"/v1/sandboxes/"+id+"/manifest", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("data call after the load: %d", response.StatusCode)
+	}
+}
+
+// settleBroker waits for a broker's poll actions.
+func settleBroker(t *testing.T, broker *Broker) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for broker.actionsPending.Load() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("poll actions still running after 3 s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
