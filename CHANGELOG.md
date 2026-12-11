@@ -37,7 +37,7 @@ runner's HTTP contract are unchanged.
   before deciding); a view older than 5 s answers `503 ROUTING_STALE`. A sandbox whose runner left the table answers
   `410 SANDBOX_GONE` on the control plane as on the edge. Metrics
   `sandbox_broker_ledger_*`, `sandbox_runner_suspect`, `sandbox_broker_routing_feed_age_seconds`.
-- feat(broker): per-tenant transfer budgets: `limits.transferStreams` (8), `limits.transferBytesPerMinute` (2 GiB),
+- feat(broker): per-tenant transfer budgets: `limits.transferStreams` (4 × `quota.liveSandboxes`), `limits.transferBytesPerMinute` (2 GiB),
   `limits.transferMaxSeconds` (1800), a minimum rate of 16 KiB/s (960 KiB per 60-s window), `BROKER_TRANSFER_STREAMS_PER_REPLICA` (64);
   `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET`, cuts; metrics `sandbox_transfer_*`.
 - feat(deploy)!: `deploy/k8s/broker-state` (namespace `sandbox-broker-state`, Role and RoleBinding
@@ -48,10 +48,22 @@ runner's HTTP contract are unchanged.
 - test: `runner/test/gvisor-namespaces.sh` runs the runner's Go tests under gVisor as in the pod (residue, uid reuse,
   probe, survivor, FUSE per session, extra mount); compose and `integration.sh` run under runc with
   `RUNNER_SESSION_NAMESPACES=0`.
+- fix (review of 2.0): the runner's start wipes before the start check (a restart with leftovers no longer stops at the
+  probe on every start); the release's survivor check passes over only a process that is gone (an unreadable
+  namespace entry, an unlistable `/proc` and the probe's own teardown error leave the runner `broken`); the broker
+  turns both addresses suspect when one runner key and boot id answer at two; a ledger write of unclear outcome reads
+  its shard back; tombstones are kept 10 minutes (not until the sandbox's deadline) and a refused bind leaves none;
+  the control plane's `410` for a sandbox whose runner left the table, and a create of its workspace key, end the
+  binding at once (the create binds anew instead of answering `503` for up to 60 s).
+- fix(transfer): a stream over `limits.transferBytesPerMinute` is throttled, not cut (`sandbox_transfer_throttled_total`);
+  the runner waits for `Retry-After` on a `429` (at most 30 s per wait, 120 s in all) and sends the transfer again;
+  `limits.transferStreams` defaults to 4 × `quota.liveSandboxes` (the runner's transfer workers per live sandbox, 16 by
+  default) instead of 8, so an installation with the drive does not run out of streams.
 - fix(contract): from 1.0 on, `SandboxRunnerContract::isCompatibleContractVersion()` accepts a runner from
   `MINIMUM_CONTRACT_VERSION` (still 0.8.0: 2.0 does not change the runner's HTTP contract) up to the package's major,
   so `check-runner` of 2.x reads 1.x runners; a later major is refused. A 1.0.x package's `check-runner` reports a 2.0
-  runner as not serving (it checks the major only; the calls work).
+  runner as not serving (it checks the major only; the calls work): the upgrade order therefore moves the PHP package
+  first.
 - fix(cache): every cache key and lock name of the PHP side that holds tenant data carries the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()` in front): sessions, the session index
   (`sandboxWorkspace.sessionIndex.all`), unsaved marks, manifests, activity, detached commands, the claim and sync
@@ -68,7 +80,8 @@ Limits of 2.0 (`docs/operations.md` "Limits of 2.0"; later releases):
   and the broker does not refuse an unprivileged runner. Recycling by cause, broker-counted tenant changes,
   retirement and the epoch stamp follow with the multi-tenant release.
 - **The `measurement`** of the signed status is reported, not compared with expected values.
-- **No cgroup namespace** (gVisor answers `EINVAL`); **no `TRANSFER` credential kind** towards the drive.
+- **No cgroup namespace** (gVisor answers `EINVAL`); **no `TRANSFER` credential kind** towards the drive; the bindings
+  feed shares the status audience with the runners' status route (no audience of its own).
 - **Cluster runs are open:** the namespace tests ran under gVisor `runsc` in a helper container, the broker suites with
   fake runners and a fake Kubernetes store, not with gVisor in a real cluster.
 

@@ -215,14 +215,17 @@ namespace inodes (all different from the runner's, unchanged since the claim). T
 digest.
 
 **Release** (the steps of "Release and wipe" plus): check the allowlist, kill the init and wait until no process holds
-any of the session's namespaces (`15 s`), then the wipe; after it a **probe** runs in a fresh set as the next uid, the
+any of the session's namespaces (`15 s`; only a process that is gone or a zombie is passed over: a process whose
+namespaces the runner may not read counts until it is gone, a `/proc` that cannot be read fails), then the wipe; after it a **probe** runs in a fresh set as the next uid, the
 released uid and `RUNNER_PROBE_UID` (default `RUNNER_UID_BASE - 1`, never a session uid): every writable place empty,
 no SysV object, no foreign process. Any finding or error leaves the runner `broken`. SysV objects are counted with
 `shmctl(SHM_INFO)`, `msgctl(MSG_INFO)`, `semctl(SEM_INFO)` where `/proc/sysvipc` is missing (gVisor): a count that
 cannot be read is an error, never zero.
 
-**Start check.** At start the runner plans the layout (a workspace below another directory is refused), checks that
-`nsenter` and `setpriv` exist and runs the probe once as `RUNNER_PROBE_UID`. If user namespaces are refused (Docker's
+**Start check.** At start the runner first wipes what an earlier process left (a container restart keeps the
+volumes; a failed wipe leaves it `broken` and skips the check), then plans the layout (a workspace below another
+directory is refused), checks that `nsenter` and `setpriv` exist and runs the probe once as `RUNNER_PROBE_UID` (its
+own teardown must succeed too). If user namespaces are refused (Docker's
 default seccomp profile under runc) the runner exits with code 2 naming `RUNNER_SESSION_NAMESPACES=0`.
 
 | Env | Default | |
@@ -407,7 +410,10 @@ above applies unchanged (the default until the PHP side switches).
   URL-encoded), which the runner moves into the header and never sends (a runner below 0.6.0 sends restore
   reads without the token and the service answers 403). Other headers of an item (`Content-MD5`) are sent exactly as
   given; a `Content-MD5` that does not match the snapshot fails the item (`CONTENT_MD5_MISMATCH`) before anything is
-  sent. A part's `etag` comes from the `ETag` header or the service's JSON answer (`{"etag": …}`). `stream`: PHP pushes and reads blobs through the
+  sent. A part's `etag` comes from the `ETag` header or the service's JSON answer (`{"etag": …}`). A `429` (the
+  sandbox service's `TRANSFER_STREAMS` / `TRANSFER_BUDGET`, a drive's rate limit) is waited for as its `Retry-After`
+  says (at most 30 s per wait, 120 s in all, then the `429` is the item's answer) and the transfer sent again;
+  `RUNNER_DRIVE_TRANSFER_WORKERS` (4) transfers run at once per session. `stream`: PHP pushes and reads blobs through the
   runner. A claim gets `proxy` when a proxy is configured, unless it asks for `stream`.
 
 ### Protocol (drive mode)

@@ -52,7 +52,7 @@ metadata:
   Redirects are never followed.
 - Service mode 0.7: exactly one broker replica (`Recreate`); `render-deploy` needs `brokerDigest` and
   `transferClusterIP` and prints the order broker → runner overlay → drive ingress example (README "Service mode").
-  An upgrade rolls out runner → broker → PHP.
+  An upgrade rolls out runner → broker → PHP (to 2.0 the PHP goes first: `docs/operations.md`).
 - Service operation 0.8: a tenant-file change needs no rollout: every broker role (`api`, `edge`, `transfer`, also its
   drive credential files) reloads it every `BROKER_TENANTS_RELOAD_INTERVAL` (`3s`; `0`/`off`: only on `SIGHUP`); only a
   valid file replaces the one in force (an invalid file or another `issuer` keeps it: log `tenant file not reloaded`,
@@ -99,11 +99,12 @@ metadata:
   the binding ledger is required for the api role (`BROKER_LEDGER` `configmap` in namespace `sandbox-broker-state` or
   `file`; shards of at most 64 KiB, `limits.ledgerWriteBytesPerMinute` 4 MiB → `429 LEDGER_BUDGET`); the transfer role
   reads the api's bindings feed (`BROKER_API_URL`; stale above 5 s → `503 ROUTING_STALE`) and admits per tenant
-  (`limits.transferStreams`, `transferBytesPerMinute`, `transferMaxSeconds`, minimum rate → `429 TRANSFER_STREAMS` /
-  `TRANSFER_BUDGET`, cuts; the minimum rate is 16 KiB/s over a 60-s window). Upgrade order (keys → runners with the
-  1.0 key file and `RUNNER_REQUIRE_BOUND_TOKENS=0` → ledger state → broker → `1` → PHP) and rollback in
-  `docs/operations.md`; its "Limits of 2.0" names what is not built (privilege separation of the drive socket and FUSE
-  parsing, reaper and recycling, measurement comparison, cluster runs).
+  (`limits.transferStreams` default 4 × `quota.liveSandboxes`, `transferBytesPerMinute` 2 GiB (over it a stream is
+  throttled), `transferMaxSeconds`, minimum rate 16 KiB/s → `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET`, which the
+  runner waits out per `Retry-After`, or a cut). Tombstones live 10 minutes. Upgrade order (PHP → keys → runners with
+  the 1.0 key file and `RUNNER_REQUIRE_BOUND_TOKENS=0` → ledger state → broker → `1`), the outage of each step and the
+  rollback in `docs/operations.md`; its "Limits of 2.0" names what is not built (privilege separation of the drive
+  socket and FUSE parsing, reaper and recycling, measurement comparison, a feed audience, cluster runs).
 - Cache keys and lock names built from tenant data carry the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()`, empty without a scope): a worker serving several tenant
   databases separates them by key, never by clearing a cache.
@@ -165,7 +166,7 @@ metadata:
 | create answers `503 UNAVAILABLE` right after a broker start | the broker waits until it polled every runner once (at most 15 s); the client repeats with `Retry-After` |
 | a call ends `NO_ANSWER` after `502 UPSTREAM_UNCLEAR` | the call reached the runner and its outcome stayed open past the outage window: a start or `continue` is not repeated further (it may have run) |
 | restores or uploads refused by the drive after the move to the service | the drive's ingress NetworkPolicy must let the `sandbox-transfer` pods in (`drive-ingress-from-transfer.example.yaml`) |
-| `contract … does not serve this package` | deploy the runner image of the package version (2.x accepts 0.8.x, 1.x and 2.x runners; a 1.0.x package's `check-runner` reports a 2.0 runner here although its calls work: move the PHP to 2.x; 1.x accepts 0.8.x and 1.x runners and refuses other 0.x minors, a dev build without `CONTRACT_VERSION` reports `0.7.0-dev` and is refused too; from 1.0 any runner of the same major from `MINIMUM_CONTRACT_VERSION` on serves; 0.7 refuses every 0.6.x runner and a 0.6.x package every 0.7 runner): while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves, e.g. runner 0.7.0 beside package 0.7.3, a dev runner `0.7.0-dev` beside 0.7.0; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
+| `contract … does not serve this package` | deploy the runner image of the package version (2.x accepts 0.8.x, 1.x and 2.x runners; a 1.0.x package's `check-runner` reports a 2.0 runner here although its calls work: move the PHP to 2.x first; 1.x accepts 0.8.x and 1.x runners and refuses other 0.x minors, a dev build without `CONTRACT_VERSION` reports `0.7.0-dev` and is refused too; from 1.0 any runner of the same major from `MINIMUM_CONTRACT_VERSION` on serves; 0.7 refuses every 0.6.x runner and a 0.6.x package every 0.7 runner): while 0.x the runner needs the minor of `CONTRACT_VERSION` and at least `MINIMUM_CONTRACT_VERSION` (a runner of an older patch of the same minor still serves, e.g. runner 0.7.0 beside package 0.7.3, a dev runner `0.7.0-dev` beside 0.7.0; before 0.5.1 every runner from 0.3 on was wrongly reported here) |
 | a host's own call of `SandboxRunnerClientService` fails with a TypeError after 0.7 | pass a `SandboxRunnerHandle` (from `SandboxSession::getRunnerHandle()`) instead of `(runnerAddress, sessionId)`; an own `SandboxLiveWorkspaceStore` adds `attachLiveSession()` |
 | a revoked key still answers or a new key is refused after a tenant-file change | the broker is older than 0.8 (restart needed), the file is mounted by `subPath`, or the new file is invalid (log `tenant file not reloaded; the previous configuration stays in force`, `sandbox_broker_tenant_file_invalid 1`): fix the file, the next interval or `SIGHUP` takes it |
 | a pod passes a key's `sourceRanges` with a forged `X-Forwarded-For` | set `BROKER_INGRESS_LISTEN`, point the Ingress at that port and admit only the ingress controller to it; on the main listener the header then never counts |
@@ -173,6 +174,7 @@ metadata:
 | an own `SandboxLiveWorkspaceStore` fails to load after 0.8 (signature mismatch) | add the optional `?callable $continueExec` to `answerPausedCommand()` and continue through it when given |
 | `/healthz` `503` `state: broken` after a release, log `session release failed` with `error` | a kill, wipe, IPC listing or verification failed, or a call admitted before the release outlived the 15-s bound: the pod leaves service by design; the liveness probe restarts it (`runner/README.md` "Release and wipe") |
 | the runner exits with code 2, log `session namespaces unavailable` | the runtime refuses user namespaces (runc with Docker's default seccomp) or `nsenter` / `setpriv` are missing: run under gVisor; `RUNNER_SESSION_NAMESPACES=0` only for development |
+| a runner pod restarts in a loop, log names a probe finding in `/workspace` or `/tmp` | the start wipes before its start check; a finding left after it means the wipe failed (log `startup wipe failed`, state `broken`): check the volume's permissions and the wipe error; `RUNNER_SESSION_NAMESPACES=0` is no fix |
 | `/healthz` `503` `broken` after a release, error names a mount, descriptor, namespace or probe finding | a session left something past its namespaces (extra mount, survivor, residue): by design out of service; the pod restarts |
 | the broker refuses to start naming `BROKER_<AUDIENCE>_SIGNING_KEY_FILE` or `BROKER_LEDGER` | 2.0 reads keys per audience and needs a ledger for the api role: `docs/operations.md` "Upgrade to 2.0" |
 | `503 LEDGER_UNAVAILABLE` / `429 LEDGER_BUDGET` / `503 CAPACITY_EXHAUSTED` `LEDGER_SHARD_FULL` | the ledger store is unreachable (RBAC `sandbox-ledger-writer`, NetworkPolicy to the API server), the tenant's ledger write budget is spent (Retry-After), or its shard is full (fewer live sandboxes or a higher limit) |

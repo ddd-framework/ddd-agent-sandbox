@@ -217,7 +217,8 @@ names. A runner is known by (key fingerprint, boot id), never by its address alo
   for a bind;
 - **suspect** (never offered for a bind, metric `sandbox_runner_suspect{pool}`, a warning log with the reason): a
   changed key under the same boot id, the same key under a new boot id, an unsigned or badly signed status after a
-  signed one, or a receipt that does not fit the ledger (below). Suspicion stays with the address until it has been
+  signed one, the same key and boot id at two addresses (both turn suspect: a relayed status), or a receipt that does
+  not fit the ledger (below). Suspicion stays with the address until it has been
   absent for 60 s. A suspect runner is only excluded and reported (no lease, fencing or reaping in 2.0);
 - **restart** (new key and new boot id at an address): the old identity's bindings are tombstoned at once, never
   resumed on the new pod.
@@ -251,13 +252,16 @@ write fails releases nothing on the runner).
   elsewhere or one whose release the runner acknowledged makes the runner suspect (the ledger keeps its version). A
   runner that missed a PATCH after the ledger write (call failed) gets the current receipt from the next poll. An
   expired receipt (sandbox past its deadline) is ignored, not suspicious.
-- **Routing**: a create of a live workspace key goes to the ledger's runner (`503` while that runner is absent); the
-  edge and the control plane route only to the runner identity the ledger names.
-- **Tombstones**: a release writes a tombstone; it is kept until the sandbox's deadline (or the release) plus the
-  transfer tokens' grace (300 s) and then pruned. A runner that reports a tombstoned sandbox is told to release it.
+- **Routing**: a create of a live workspace key goes to the ledger's runner (`503` while that runner is in the table
+  but does not confirm it yet); the edge and the control plane route only to the runner identity the ledger names.
+- **Tombstones**: a release writes a tombstone, kept 10 minutes and then pruned (liveness never depends on it: the
+  edge, the transfer role and the runners admit only a live binding, so a released sandbox's tokens fail at once). It
+  answers a second `DELETE`/`GET` with `410`, and a runner that reports a tombstoned sandbox is told to release it. A
+  bind that the runner refused leaves no tombstone (its id was never handed out).
 - **Lost runner**: a runner absent from the DNS and silent for 60 s has its bindings tombstoned; if it returns, they
-  are released, never resumed. The control plane and the edge answer `410 SANDBOX_GONE` once the runner is out of the
-  table. A sandbox a runner reports that the ledger never recorded (bound by a broker before 2.0) is released at the
+  are released, never resumed. Once the runner is out of the table (gone from discovery and silent past the 15-s
+  grace) the edge answers `410 SANDBOX_GONE`, and the control plane's `410` and a create of the workspace key end the
+  binding at once (after the table's first complete poll), so the create binds anew instead of waiting the 60 s. A sandbox a runner reports that the ledger never recorded (bound by a broker before 2.0) is released at the
   first poll.
 - **Bindings feed** (`GET /internal/v1/bindings`, status token, `ETag` / `If-None-Match` → `304`): the live bindings
   (tenant, sandbox, generation, revocation floor) and the tombstones. A `transfer` role without `api`
@@ -362,16 +366,17 @@ Each replica of the `transfer` role admits a stream before any byte goes upstrea
 
 | Limit | Where | Default | Refusal / cut |
 |---|---|---|---|
-| concurrent streams of a tenant | `limits.transferStreams` (1–1024) | 8 | `429 TRANSFER_STREAMS` with `Retry-After` |
+| concurrent streams of a tenant | `limits.transferStreams` (1–1024) | 4 × `quota.liveSandboxes` (the runner's transfer workers per live sandbox; 16 by default) | `429 TRANSFER_STREAMS` with `Retry-After` (the runner waits and repeats) |
 | concurrent streams of all tenants | `BROKER_TRANSFER_STREAMS_PER_REPLICA` | 64 | `429 TRANSFER_STREAMS` |
-| bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is cut |
+| bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is throttled (it waits for the bucket, the wait does not count against the minimum rate), never cut |
 | duration of a stream | `limits.transferMaxSeconds` (60–86400) | 1800 | cut (not renewed by progress) |
 | minimum rate | fixed | 16 KiB/s, measured over every 60-s window (960 KiB) | cut (request body until its end, then the answer body; the wait for answer headers is not counted) |
 
 A cut cancels the upstream request and closes the client connection; a `429` on a request with a body closes the
 connection too. The slot is released once on every path. Reserved streams of all tenants above the replica capacity
 are a warning at load. Metrics `sandbox_transfer_streams`, `sandbox_transfer_bytes_total`,
-`sandbox_transfer_cut_total`, `sandbox_transfer_refused_total` (by tenant and reason).
+`sandbox_transfer_cut_total` (`lifetime`, `min_rate`), `sandbox_transfer_throttled_total`,
+`sandbox_transfer_refused_total` (by tenant and reason).
 
 Revocation: beside `api` the role reads the ledger in memory; alone (the shipped Deployment) it reads the api's
 bindings feed ("Binding ledger"). Either way the transfer token of a released (tombstoned) sandbox, of an unknown

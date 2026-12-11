@@ -27,6 +27,15 @@ Since: v1.0.2
   `ROUTING_STALE`, the broker refusing to start; the PHP side already treats `SANDBOX_GONE` as an ended session
   (`SandboxRunnerException::ENDED_SESSION_CODES`; SKILL.md row "a command answers `NO_ANSWER` …" and "a `sandbox.exec`
   job ends LOST").
+- **fix (review of 2.0)** (start wipe before the start check, fail-closed survivor check, duplicate identity suspect,
+  unclear ledger write read back, 10-minute tombstones, no tombstone for a refused bind, a lost runner's binding ended
+  at the first `410` or create) — `runner/README.md` "Session namespaces" (Release, Start check); `broker/README.md`
+  "Runner identity" (suspect), "Binding ledger" (Routing, Tombstones, Lost runner); SKILL.md rule "Service hardening
+  2.0" (tombstones).
+- **fix(transfer): throttle instead of cut, the runner waits out `429`, `limits.transferStreams` = 4 ×
+  `quota.liveSandboxes`** — `broker/README.md` "Transfer budgets" table and metrics (`sandbox_transfer_throttled_total`);
+  `runner/README.md` "Transfers"; `docs/operations.md` step 5 (the defaults that apply); SKILL.md rule "Service
+  hardening 2.0".
 - **feat(broker): per-tenant transfer budgets** (minimum rate corrected in this pass to 16 KiB/s) —
   `broker/README.md` "Transfer budgets" table; SKILL.md rule "Service hardening 2.0" and row "transfers answer `429
   TRANSFER_STREAMS` / `TRANSFER_BUDGET` or are cut".
@@ -78,9 +87,28 @@ Done by a session that did not build the change, over `git diff v1.0.2..HEAD`, `
     major. The rule is now "from the minimum up to the package's major" (test
     `testAMajorThatKeepsTheContractAcceptsTheRunnersOfEarlierMajors`); the minimum stays 0.8.0 (the runner's HTTP
     contract did not change).
+  - **From the parallel review (Fable, APPROVE WITH CHANGES, ten findings), each with a test:** the start wiped only
+    after the start check, whose probe requires an empty workspace, so a restart with leftovers crash-looped
+    (`TestStartUpWipesAPopulatedWorkspace`, `TestStartUpWipesBeforeTheStartCheck` under gVisor); the survivor check
+    and the probe's teardown passed over unreadable entries and errors (now only a gone process or a zombie;
+    `TestSandboxSurvivorsFailClosed` — under gVisor a zombie's entries answer `EACCES`, found by running
+    `gvisor-namespaces.sh`); tombstones lived until the sandbox's deadline + 300 s and each failed bind wrote one, so
+    about 400 creates a day filled a tenant's shard, with a misleading "shorter token lifetimes" hint
+    (`TestTombstonesAreShortAndFailedBindsLeaveNone`); a stream over the byte budget was cut mid-stream, the runner
+    did not repeat a `429`, and 8 streams per tenant starved a drive installation with more than two syncing
+    sandboxes (`TestTransferByteBudgetThrottlesAndRefuses`, `TestTransferRetriesAfter429`,
+    `TestTransferLimitsInTheTenantFile`); the control plane answered `410` for a lost runner's sandbox while a create
+    of its workspace key answered `503` for up to 60 s more, and the comment claimed it never came back
+    (`TestLostRunnerBindingEndsAtTheFirst410AndCreateBindsAnew`); one runner identity at two addresses was not
+    suspicious (`TestDuplicateRunnerIdentityMakesBothSuspect`); an unclear ledger `Put` left memory behind the store
+    (`TestUnclearLedgerWriteReadsTheShardBack`). Not done: an own audience for the bindings feed (it shares the status
+    audience; named under "Limits of 2.0"). The flaky T-S1 test (`TestTransferTrickleStreamsDoNotStarveAnotherTenant`,
+    a refusal counted as a cut when its connection closed first, slots freed before all calls arrived) now waits for
+    the broker's refusal count.
   - **Docs:** every "1.1" / "1.1.0" of the hardening renamed to 2.0; `docs/operations.md` upgrade order corrected
-    (the keys of step 2 were needed in step 1; the runner needs the 1.0 key file for the window), a rollback path per
-    step, "Limits of 2.0"; CHANGELOG limits and footer.
+    (PHP first, so no `check-runner` reports a 2.0 runner as incompatible; keys before the runners; the runner needs
+    the 1.0 key file for the window), the transfer and ledger defaults that apply, the outage of each step, a rollback
+    in order with its outage, "Limits of 2.0"; CHANGELOG limits and footer.
 - **Verified in code:** audiences are separate key sets on both sides (two audiences with one key refuse the broker's
   start); receipts are accepted by the runner only for its own key and boot, the bound sandbox, tenant and change, and
   only with a higher version; the broker accepts a runner's entry only with the ledger's current version and marks an
@@ -121,6 +149,8 @@ Done by a session that did not build the change, over `git diff v1.0.2..HEAD`, `
   - "Every sandbox call answers 401 TOKEN_INVALID after we deployed the new runners" → `ddd-module-agent-sandbox-specialist`
   - "Creates answer 429 LEDGER_BUDGET / 503 LEDGER_UNAVAILABLE" → `ddd-module-agent-sandbox-specialist`
   - "Transfers of one tenant get cut or 429 TRANSFER_STREAMS" → `ddd-module-agent-sandbox-specialist`
+  - "After the update a runner pod restarts in a loop with a probe finding in /workspace" →
+    `ddd-module-agent-sandbox-specialist`
   - "check-runner says contract does not serve this package after the runner update" → `ddd-module-agent-sandbox-specialist`
   - "A worker serves several tenant databases; are the sandbox's cache keys separated?" →
     `ddd-module-agent-sandbox-specialist` (rule) with `ddd-service-specialist` (database scopes)
