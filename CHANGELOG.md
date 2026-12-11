@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 - fix(security): the runner's release no longer lets one session's leftovers reach the next account. Takes effect with
   the next runner image; the PHP side and the wire are unchanged.

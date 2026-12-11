@@ -20,7 +20,7 @@ class SandboxRunnerContract
 {
     /** @var string The contract this package release speaks (= the package version without a prerelease suffix; between
      * releases the version being built, which composer.json gets at the release) */
-    public const string CONTRACT_VERSION = '1.0.1';
+    public const string CONTRACT_VERSION = '1.0.2';
 
     /** @var string The lowest runner contract this package works with (a 1.x package: also the runners of this 0.x minor) */
     public const string MINIMUM_CONTRACT_VERSION = '0.8.0';

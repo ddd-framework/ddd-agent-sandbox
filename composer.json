@@ -4,7 +4,7 @@
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/ddd-framework/ddd-agent-sandbox",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "support": {
         "issues": "https://github.com/ddd-framework/ddd-agent-sandbox/issues",
         "source": "https://github.com/ddd-framework/ddd-agent-sandbox"
