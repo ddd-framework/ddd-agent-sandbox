@@ -3,18 +3,17 @@
 # (Secret `sandbox-signing-keys`, never rendered: data, internal, receipt, transfer, status; `broker keygen -audiences`)
 # and the tenant file (ConfigMap, key hashes only). Every binding is written to the ledger (ConfigMaps in the state
 # namespace `sandbox-broker-state`, deploy/k8s/broker-state/) before the broker answers; after a start it answers 503
-# until every ledger shard is loaded and it has polled every runner once (signed status: runner key and boot id). A change of the tenant file (a revoked key) needs no restart: the broker
-# reloads it within BROKER_TENANTS_RELOAD_INTERVAL (default 3s) once the kubelet has updated the volume; an invalid file
+# until every ledger shard is loaded and it has polled every runner once (signed status: runner key and boot id). A
+# change of the tenant file (a revoked key) needs no restart: the broker reloads it within BROKER_TENANTS_RELOAD_INTERVAL (default 3s) once the kubelet has updated the volume; an invalid file
 # is refused and the previous one stays (broker/README.md "Reload").
 #
 # Behind an ingress whose pods have no fixed addresses, set BROKER_INGRESS_LISTEN (e.g. ":8443"), add the port to the
 # container and the Service, point the Ingress at it and admit only the ingress controller to it by a NetworkPolicy:
 # then only that port believes X-Forwarded-For (example in broker/README.md "Ingress listener").
 #
-# Version 0.7 requires exactly ONE replica and strategy Recreate (never two brokers at once, not even during a
-# rollout): replicas share no state, so two could bind one workspace key twice, exceed a tenant's quota, undo each
-# other's revokeOlder or lifetime extensions (see the known limits in README "Service mode"). Clients ride
-# out the short gap of a rollout (UNAVAILABLE before sending; the clients repeat starts and continues idempotently).
+# Exactly ONE replica and strategy Recreate (never two brokers at once, not even during a rollout): the ledger keeps
+# every binding across a restart, but two api writers have no lease or fencing yet (1.2). Clients ride out the short
+# gap of a rollout (UNAVAILABLE before sending; the clients repeat starts and continues idempotently).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

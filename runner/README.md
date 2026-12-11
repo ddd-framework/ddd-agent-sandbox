@@ -548,7 +548,19 @@ replica, transfer); the renderer writes both (README "Service mode").
 `RUNNER_API_MODE` chooses the API: `direct` (default) is the contract above, unchanged; `service` serves only the
 token-checked sandbox routes on `PORT` and the internal routes on `RUNNER_INTERNAL_PORT` (8081), for the broker
 (`broker/`); `both` serves the two side by side (migration: direct callers keep working while the application moves
-to the service). `service` and `both` need `RUNNER_AUTH_PUBLIC_KEYS_FILE`.
+to the service). `service` and `both` need the broker's public keys of every audience the runner verifies:
+
+| Env | Meaning |
+|---|---|
+| `RUNNER_DATA_PUBLIC_KEYS_FILE` | `sandbox-data` tokens (data plane) |
+| `RUNNER_INTERNAL_PUBLIC_KEYS_FILE` | `sandbox-internal` tokens (internal port) |
+| `RUNNER_RECEIPT_PUBLIC_KEYS_FILE` | `sandbox-receipt` receipts (bind, PATCH) |
+| `RUNNER_STATUS_PUBLIC_KEYS_FILE` | `sandbox-status` tokens (only `GET /internal/v1/status`) |
+| `RUNNER_REQUIRE_BOUND_TOKENS` | `0` (default) or `1`, below |
+| `RUNNER_AUTH_PUBLIC_KEYS_FILE` | the single key file of 1.0: verifies every audience that has no file of its own, and only while `RUNNER_REQUIRE_BOUND_TOKENS` is `0` (the upgrade window) |
+
+A token verifies only with the keys of its audience: a key of one audience never makes a token of another. Without a
+file for an audience (and without the 1.0 file in force) the start is refused and names the variable.
 
 ### Tokens
 
@@ -561,12 +573,59 @@ decoded, the claims parsed, one signature check, against a dummy key for an unkn
 | Audience | Used for | Further checks |
 |---|---|---|
 | `sandbox-data` | the routes below `/v1/sandboxes/{id}` on `PORT` | `sub` = `{id}` = the bound sandbox, `tid` = its tenant, `gen` ≥ its generation, a scope of the route |
-| `sandbox-internal` | every route of the internal port except `/healthz` | none (`sub`, `tid`, `gen`, `scp` are ignored) |
+| `sandbox-internal` | every route of the internal port except `/healthz` | bound to this runner (below); `sub`, `tid`, `gen`, `scp` are ignored |
+| `sandbox-status` | `GET /internal/v1/status` only (an internal token reads it too) | none |
+| `sandbox-receipt` | not a bearer token: the `receipt` of bind and PATCH ("Receipts") | this runner, the sandbox, tenant, workspace key, generation, deadline |
+
+**Bound tokens.** Data and internal tokens carry the runner's key fingerprint (`rk`) and boot id (`boot`). A token
+bound to another key or boot is refused (`401 TOKEN_INVALID`, metric reason `RUNNER_MISMATCH`): a token captured on
+one runner is worthless on another and on the same pod after a restart. A token without them is accepted while
+`RUNNER_REQUIRE_BOUND_TOKENS=0` (a broker before 1.1 during the upgrade) and refused with `1` (reason
+`TOKEN_UNBOUND`). With `1` also: a status poll needs a nonce, bind and every PATCH that changes the deadline, the
+lifetime or the generation need a receipt, and `RUNNER_AUTH_PUBLIC_KEYS_FILE` is ignored.
 
 Refusals: `401 TOKEN_INVALID` (missing, malformed, wrong algorithm, unknown key, bad signature, wrong audience or
 issuer, older generation), `401 TOKEN_EXPIRED` (refresh and repeat), `404 SANDBOX_NOT_FOUND` (another sandbox, another
 tenant, a sandbox this runner never held), `410 SANDBOX_GONE` (one of the last 32 sandboxes released here),
-`403 FORBIDDEN` (scope missing).
+`403 FORBIDDEN` (scope missing). `…_token_refusals_total{code}` counts by reason (`TOKEN_INVALID`, `TOKEN_EXPIRED`,
+`RUNNER_MISMATCH`, `TOKEN_UNBOUND`, `RECEIPT_STALE`, …).
+
+### Runner identity and signed status
+
+At start the runner makes an Ed25519 key pair in memory (never on disk) and a random 128-bit boot id; both end with
+the process. `GET /internal/v1/status?nonce=<base64url of 32 random bytes>` adds to the status:
+
+| Field | Meaning |
+|---|---|
+| `runnerKey` | the public key, base64url |
+| `runnerKeyFingerprint` | base64url of the SHA-256 of the key (`rk` in tokens and receipts) |
+| `bootId` | the boot id (`boot`) |
+| `requireBoundTokens` | `RUNNER_REQUIRE_BOUND_TOKENS` in force |
+| `measurement` | `{binarySha256, sessionNamespaces, allowlistDigest?}`: the SHA-256 of the runner binary, whether sessions get their own namespaces and the digest of the mount allowlist they are checked against; computed once at start (an unreadable binary refuses the start). Reported only; the broker does not compare it yet |
+| `sandbox.receipt`, `sandbox.receiptVersion` | the receipt held ("Receipts") |
+
+The answer carries `X-Runner-Status-Signature`: base64url of the Ed25519 signature over
+`"sandbox-runner-status\n" + nonce + "\n" + body` (the exact bytes sent). A pod that takes over another pod's address
+cannot answer with the old key; the broker keys a runner on (fingerprint, boot id) and treats a changed key, a key
+kept across a new boot id or a missing signature after a signed one as suspect (`broker/README.md`). A malformed nonce
+→ `400 INVALID_NONCE`; no nonce under `RUNNER_REQUIRE_BOUND_TOKENS=1` → `400 NONCE_REQUIRED` (without it the answer is
+unsigned).
+
+### Receipts
+
+A receipt is the broker's ledger entry of the binding, signed with the receipt key: `sub` sandbox, `tid`, `wsk`
+workspace key, `gen`, `exp` = the sandbox's deadline, `ver` the version (+1 per ledger change), `rk`/`boot` of this
+runner. Bind (`receipt`, version 1) and every PATCH that changes the ledger carry one; the runner checks it for itself,
+the bound sandbox and tenant, the workspace key, and the generation and deadline the call sets, keeps it only if its
+version is higher than the one held (a slower PATCH never moves it back) and returns it in its status.
+
+| Answer | When |
+|---|---|
+| `400 RECEIPT_REQUIRED` | bind, or a PATCH with `expiresAt`, `extendLifetimeSeconds` or `generation`, without a receipt under `RUNNER_REQUIRE_BOUND_TOKENS=1` |
+| `400 RECEIPT_INVALID` | the receipt does not verify, or names another runner, sandbox, tenant, workspace key, generation or deadline |
+| `409 RECEIPT_STALE` | its version is not higher than the one held; nothing changed (metric reason `RECEIPT_STALE`) |
+
+A PATCH of metadata or the idle timeout only needs no receipt.
 
 ### Data plane (`PORT`, token `sandbox-data`)
 
@@ -601,9 +660,9 @@ keep their own rules; a started exec never depends on these deadlines.
 | Route | Answer |
 |---|---|
 | `GET /healthz` (no token, for the probes) | as `/healthz` of direct mode, `apiMode` included: an operator reads the mode here (in mode `service` the data port has no `/healthz`) |
-| `POST /internal/v1/bind` `{sandboxId, tenant, workspaceKey, env?, generation?, idleTimeoutSeconds?, expiresAt? \| maxLifetimeSeconds?, limits?{memoryBytes, workspaceBytes, maxExecSeconds}, transfer?{url, token}, network?{mode: none}, metadata?}` | `201 {sandboxId, created, state: ready, uid, workspace, createdAt, expiresAt, idleTimeoutSeconds, generation, restoreState, limits{…effective}, runner{apiVersion, contractVersion, apiMode, toolkit, imageConfigHash, capabilities{drive, fuse, transfer}}}`; the same bind again (same id, tenant, key, while bound) `200` with `created: false`; during its release `503 RUNNER_BUSY`; `503 RUNNER_BUSY \| RUNNER_DRAINING \| RUNNER_BROKEN` with `Retry-After: 2` |
-| `GET /internal/v1/status` | `{state: idle\|busy\|releasing\|draining\|broken, draining, drainingUntil?, pod, limits (pod), runner{…}, sandbox?{sandboxId, tenant, workspaceKey, createdAt, lastActivityAt, expiresAt, idleTimeoutSeconds, idleExpiresAt, generation, restoreState: none\|running\|done, runningExecs, runningJobs, memory{usedBytes, peakBytes, limitBytes}, disk?{…statfs}, metadata, limits}, directSession?}` |
-| `PATCH /internal/v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, expiresAt?, generation?, metadata?, transfer?{token, url?}}` | the `sandbox` object; a higher generation revokes every older token at once, a lower one changes nothing; with `transfer` and a lower `generation`: `409 GENERATION_STALE`, nothing changed; a PATCH that arrives after the sandbox was released (or released and bound again, also under the same id) answers `410` and changes nothing |
+| `POST /internal/v1/bind` `{sandboxId, tenant, workspaceKey, receipt?, env?, generation?, idleTimeoutSeconds?, expiresAt? \| maxLifetimeSeconds?, limits?{memoryBytes, workspaceBytes, maxExecSeconds}, transfer?{url, token}, network?{mode: none}, metadata?}` | `201 {sandboxId, created, state: ready, uid, workspace, createdAt, expiresAt, idleTimeoutSeconds, generation, restoreState, limits{…effective}, runner{apiVersion, contractVersion, apiMode, toolkit, imageConfigHash, capabilities{drive, fuse, transfer}}}`; the same bind again (same id, tenant, key, while bound) `200` with `created: false`; during its release `503 RUNNER_BUSY`; `503 RUNNER_BUSY \| RUNNER_DRAINING \| RUNNER_BROKEN` with `Retry-After: 2` |
+| `GET /internal/v1/status[?nonce=]` (status or internal token) | signed with a nonce ("Runner identity and signed status"); `{runnerKey, runnerKeyFingerprint, bootId, requireBoundTokens, measurement, state: idle\|busy\|releasing\|draining\|broken, draining, drainingUntil?, pod, limits (pod), runner{…}, sandbox?{sandboxId, tenant, workspaceKey, createdAt, lastActivityAt, expiresAt, idleTimeoutSeconds, idleExpiresAt, generation, restoreState: none\|running\|done, runningExecs, runningJobs, memory{usedBytes, peakBytes, limitBytes}, disk?{…statfs}, metadata, limits, receipt?, receiptVersion?}, directSession?}` |
+| `PATCH /internal/v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, expiresAt?, generation?, metadata?, transfer?{token, url?}, receipt?}` | the `sandbox` object; receipt checks under "Receipts"; a higher generation revokes every older token at once, a lower one changes nothing; with `transfer` and a lower `generation`: `409 GENERATION_STALE`, nothing changed; a PATCH that arrives after the sandbox was released (or released and bound again, also under the same id) answers `410` and changes nothing |
 | `POST /internal/v1/sandboxes/{id}/release` | `200 {released, durationMs}`; kill, wipe, idle again |
 | `GET /internal/v1/sessions`, `GET /internal/v1/sandboxes/{id}/{processes,execs,events,disk,files}`, `…/files/{path}` | the administration reads (section Administration) |
 | `GET /metrics` | Prometheus text: `sandbox_runner_state{state}`, `…_binds_total`, `…_bind_refusals_total{code}`, `…_releases_total{reason}`, `…_token_refusals_total{code}`, `…_execs_total`, `…_exec_seconds_total`, `…_release_seconds_total`, `…_quota_events_total`, `…_memory_events_total` |

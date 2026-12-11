@@ -5,22 +5,24 @@ with three roles.
 
 | Role | Does | Holds | Reachable from |
 |---|---|---|---|
-| `api` | control plane: API key → tenant and scopes, create / list / get / patch / delete, token minting, inspect reads, `/v1/me`, `/v1/pools` | signing key, tenant file | the ingress |
-| `edge` | data plane: checks the sandbox token, finds the pod, forwards unbuffered (streams), route allow-list, header removal, body limits | signing key (internal tokens for the runner polls), the table | the ingress |
-| `transfer` | the runners' only way out: transfer token → the tenant's drive upstream with the tenant's credential, working-copy routes only | public keys, drive credentials | runner pods only |
+| `api` | control plane: API key → tenant and scopes, create / list / get / patch / delete, token minting, inspect reads, `/v1/me`, `/v1/pools`; writes the binding ledger; serves the bindings feed | one signing key per audience, tenant file, the ledger | the ingress; the transfer role (feed) |
+| `edge` | data plane: checks the sandbox token, finds the pod, forwards unbuffered (streams), route allow-list, header removal, body limits | the data public keys, the api's ledger and table (same process) | the ingress |
+| `transfer` | the runners' only way out: transfer token → the tenant's drive upstream with the tenant's credential, working-copy routes only | transfer public keys, the status signing key (feed), drive credentials | runner pods only |
 
-Version 1 runs `api,edge` in one process and `transfer` in another. No Kubernetes API, no database: runner pods come
-from the DNS of the pool's headless Service and are asked for their state.
+Version 1 runs `api,edge` in one process (`edge` never runs without `api`) and `transfer` in another. Runner pods
+come from the DNS of the pool's headless Service and are asked for their signed state; every binding is recorded in
+the binding ledger ("Binding ledger" below) before the broker answers. The api is the only part with Kubernetes API
+access, and only to the ledger's ConfigMaps (`BROKER_LEDGER=configmap`).
 
-**Prerequisite of 0.7: exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`).
-Replicas share no state; with two, one workspace key can be bound twice, a tenant's quota exceeded, a `revokeOlder` or a
-lifetime extension undone (list in "Not in version 1"). `transfer` holds no state and may run with several replicas.
+**Exactly one `api,edge` replica, strategy `Recreate`** (`deploy/k8s/broker/deployment-broker.yaml`). The ledger keeps
+the bindings across restarts, but two api writers have no lease or fencing yet (1.2). `transfer` holds no state and may run with several replicas.
 
 ## Run
 
 ```
 broker                         # serve; configuration from the environment, flags override (-h)
-broker keygen -kid k2 -out DIR [-merge old/public-keys.json]   # signing-key.pem + public-keys.json
+broker keygen -audiences -kid k2 -out DIR [-merge OLD_DIR]   # <audience>-signing-key.pem + <audience>-public-keys.json, five audiences
+broker keygen -kid k2 -out DIR [-merge old/public-keys.json]  # one key pair (a single audience's rotation)
 broker apikey                  # a new sbk_… key and its line for the tenant file
 broker version
 ```
@@ -34,8 +36,14 @@ broker version
 | `BROKER_METRICS_LISTEN` | `:9090` | `/metrics`, `/healthz` (`off`: none); never on the public listener |
 | `BROKER_TENANTS_FILE` | `/etc/sandbox-broker/tenants.yaml` | tenant file (below) |
 | `BROKER_TENANTS_RELOAD_INTERVAL` | `3s` | how often every role compares the tenant file's content and reloads it on a change (at least `500ms`; `0` or `off`: only on `SIGHUP`) |
-| `BROKER_SIGNING_KEY_FILE`, `BROKER_SIGNING_KEY_ID` | — | Ed25519 private key, PEM PKCS#8, and its key id (api, edge) |
-| `BROKER_PUBLIC_KEYS_FILE` | — | `{"keys":[{"kid","kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":<base64url>}]}` (`publicKey` base64 also read); the same file the runners read (`RUNNER_AUTH_PUBLIC_KEYS_FILE`) |
+| `BROKER_<AUD>_SIGNING_KEY_FILE`, `BROKER_<AUD>_SIGNING_KEY_ID` | — | per audience `DATA`, `INTERNAL`, `RECEIPT`, `TRANSFER`, `STATUS`: Ed25519 private key (PEM PKCS#8) and its key id. `api` needs all five; `edge` the status key; `transfer` without `api` the status key (the feed). "Keys and tokens" below |
+| `BROKER_<AUD>_PUBLIC_KEYS_FILE` | — | the audience's public keys `{"keys":[{"kid","kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":<base64url>}]}` (`publicKey` base64 also read): rotation keys beside the signing key; required where a role only verifies (`transfer`: `TRANSFER`) |
+| `BROKER_LEDGER` | — (required for `api`) | `configmap` or `file` ("Binding ledger") |
+| `BROKER_LEDGER_NAMESPACE` | — | `configmap`: the state namespace holding the shards (`sandbox-broker-state` in `deploy/k8s/broker-state/`) |
+| `BROKER_LEDGER_DIR` | — | `file`: a directory on a persistent volume, one writer host |
+| `BROKER_LEDGER_SERVICEACCOUNT_DIR` | `/var/run/secrets/kubernetes.io/serviceaccount` | `configmap`: token and `ca.crt` (the token is read on every call, so the kubelet's rotation counts) |
+| `BROKER_LEDGER_KUBERNETES_URL` | from `KUBERNETES_SERVICE_HOST`/`_PORT` | `configmap`: the API server |
+| `BROKER_API_URL` | — (required for `transfer` without `api`) | the api's address for the bindings feed |
 | `BROKER_PUBLIC_URL` | from the request | base of the create answer's `url` |
 | `BROKER_TRANSFER_URL` | — | address of the transfer role, handed to the runner at bind (no transfer without it) |
 | `BROKER_TRUSTED_PROXIES` | — | CIDRs of the ingress; only their `X-Forwarded-For` / `X-Forwarded-Proto` count (source ranges, audit, the create answer's `url`). With `BROKER_INGRESS_LISTEN` they count only on that listener (and from these peers, if set) |
@@ -60,11 +68,14 @@ tenants:
       - {id: k7f3a9c2d1e0, sha256: <64 hex>, scopes: [sandboxes:create, sandboxes:read, sandboxes:release, sandboxes:connect], sourceRanges: [], expiresAt: null}
     pools: [default]
     quota: {liveSandboxes: 4, createPerMinute: 60}           # controlPerMinute 600, dataPerMinute 1200 (per sandbox)
-    limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds, transferStreams, transferBytesPerMinute, transferMaxSeconds
+    limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds, transferStreams, transferBytesPerMinute, transferMaxSeconds, ledgerWriteBytesPerMinute
     drive: {upstream: "http://<drive service>:8080", credentialFile: /secrets/drive/<application>}   # optional hosts: [further host names]
     network: {mode: none}
     audit: {commandText: hash}                 # or full
 ```
+
+`limits.ledgerWriteBytesPerMinute` (default 4 MiB, at least 65536): the bytes the api may write to the tenant's
+ledger shards in a sliding minute ("Binding ledger").
 
 Read by a small YAML subset reader (`yaml.go`: block and flow mappings and sequences, quoted and plain scalars,
 comments; no anchors, tags or block scalars); unknown keys are refused. Scopes: `sandboxes:create`, `:read`,
@@ -173,13 +184,87 @@ in-cluster names the caller pods' range and reaches the main listener.
 - API key `sbk_<12 key id>_<43 secret>`: the key id selects the entry, `sha256(key)` is compared in constant time
   (an unknown id costs the same). `401 UNAUTHENTICATED`, `401 KEY_EXPIRED`, `403 SOURCE_NOT_ALLOWED`,
   `403 FORBIDDEN` (scope).
-- Tokens: JWT, `alg` EdDSA only, header `kid`; claims `iss`, `aud`, `sub`, `tid`, `gen`, `scp`, `iat`, `exp`, `jti`.
-  `sandbox-data` (one sandbox, `exec|files|drive` or `read`, default 1 h, never past the sandbox's expiry),
-  `sandbox-internal` (`sub: broker`, 60 s, every call to a runner's port 8081), `sandbox-transfer` (one sandbox,
-  expires 300 s after the sandbox; renewed through PATCH when the lifetime is extended).
-- Rotation: add the new key id to the public-keys file of runners, edge and transfer (`keygen -merge`), switch
-  `BROKER_SIGNING_KEY_*` to it, remove the old key id after the longest token lifetime. `revokeOlder` on
-  `POST …/token` raises the sandbox's generation: older tokens answer `401 TOKEN_INVALID`.
+- Tokens: JWT, `alg` EdDSA only, header `kid`; claims `iss`, `aud`, `sub`, `tid`, `gen`, `scp`, `iat`, `exp`, `jti`,
+  and where bound `rk` (the runner key's fingerprint) and `boot` (the runner's boot id). **Every audience has its own
+  key pair**; a verifier holds only the public keys of its audience, so a key of one audience never makes a token of
+  another:
+
+| Audience | Signed by | Verified by | Token |
+|---|---|---|---|
+| `sandbox-data` | api | edge, runner | one sandbox, `exec\|files\|drive` or `read`, default 1 h, never past the sandbox's expiry; bound to the holding runner (`rk`, `boot`); the edge refuses a data token without them |
+| `sandbox-internal` | api | runner | `sub: broker`, 60 s, every call to a runner's port 8081; minted per runner (`rk`, `boot`) and cached per runner |
+| `sandbox-receipt` | api | api, runner | the ledger entry of a binding with its version (`ver`), generation, deadline, workspace key and runner ("Binding ledger") |
+| `sandbox-transfer` | api | transfer | one sandbox and generation, expires 300 s after the sandbox; renewed through PATCH and on `revokeOlder` |
+| `sandbox-status` | api, edge, transfer | api, runner | 60 s; reads a runner's status and the api's bindings feed, nothing else |
+
+- Start refusals: a role missing a key of an audience it signs or verifies names the variables
+  (`BROKER_<AUD>_SIGNING_KEY_FILE and BROKER_<AUD>_SIGNING_KEY_ID`, or `BROKER_<AUD>_PUBLIC_KEYS_FILE`); the 1.0
+  variables alone (`BROKER_SIGNING_KEY_FILE`, `BROKER_SIGNING_KEY_ID`, `BROKER_PUBLIC_KEYS_FILE`) are no longer read
+  and the message says so; one public key in two audiences is refused ("every audience needs its own key").
+- Rotation, per audience: add the new key id to the audience's public-keys files of the verifiers (`keygen -merge`),
+  switch `BROKER_<AUD>_SIGNING_KEY_*` to it, remove the old key id after the longest token lifetime of that audience.
+  `revokeOlder` on `POST …/token` raises the sandbox's generation in the ledger: older data tokens answer
+  `401 TOKEN_INVALID` at the edge and the runner, older transfer tokens `403` at transfer.
+
+### Runner identity
+
+Each runner makes an Ed25519 key in memory and a 128-bit boot id at start (`runner/README.md`, "Runner identity").
+The broker polls `GET /internal/v1/status?nonce=<32 random bytes, base64url>` with a status token and verifies
+`X-Runner-Status-Signature` (Ed25519 over `"sandbox-runner-status\n" + nonce + "\n" + body`) with the key the answer
+names. A runner is known by (key fingerprint, boot id), never by its address alone:
+
+- the first signed answer at an address records its identity; a runner that never signed is listed but never offered
+  for a bind;
+- **suspect** (never offered for a bind, metric `sandbox_runner_suspect{pool}`, a warning log with the reason): a
+  changed key under the same boot id, the same key under a new boot id, an unsigned or badly signed status after a
+  signed one, or a receipt that does not fit the ledger (below). Suspicion stays with the address until it has been
+  absent for 60 s. A suspect runner is only excluded and reported (no lease, fencing or reaping in 1.1);
+- **restart** (new key and new boot id at an address): the old identity's bindings are tombstoned at once, never
+  resumed on the new pod.
+
+## Binding ledger
+
+Every binding (sandbox → tenant, pool, workspace key, runner identity, generation, revocation floor, deadline, version)
+lives in a ledger the api writes **before it answers** a create, PATCH, token revocation or release. It fails closed:
+the api answers `503 UNAVAILABLE` until every shard is loaded (also `/healthz`'s `ledgerLoaded`), nothing binds or
+routes without it, and an unreachable store answers `503 LEDGER_UNAVAILABLE` (nothing was changed; a release whose
+write fails releases nothing on the runner).
+
+- **Backends** (`BROKER_LEDGER`, required for `api`, no default): `configmap` — ConfigMaps in
+  `BROKER_LEDGER_NAMESPACE`, labels `app.kubernetes.io/component=sandbox-ledger`, data key `ledger.json`, written by a
+  small built-in client with the ServiceAccount token and CA (get, list, create, update; `deploy/k8s/broker-state/`);
+  `file` — `<name>.json` in `BROKER_LEDGER_DIR` with `flock` and an atomic rename (one host; compose and single nodes).
+- **Shards**: `sandbox-ledger-<tenant>-<n>`, `n = sha256(sandboxId)[0] mod 16`; content `{epoch: 1, entries[],
+  tombstones[]}`. One shard is written per mutation with compare-and-swap (`resourceVersion`; a `409` re-reads the
+  shard and applies the change again, with jittered back-off). A shard is at most 64 KiB: a larger write is refused
+  whole (`503 CAPACITY_EXHAUSTED`, never cut); a shard at 80 % answers the tenant's creates
+  `503 CAPACITY_EXHAUSTED` (reason `LEDGER_SHARD_FULL`), other tenants are unaffected.
+- **Write budget**: `limits.ledgerWriteBytesPerMinute` (4 MiB) in a sliding minute; above it a create, PATCH or
+  revocation answers `429 LEDGER_BUDGET` with `Retry-After`. A release is never refused: it waits for room without
+  holding its shard (other writes of the shard are answered meanwhile).
+- **Expiry coalescing**: PATCHes that only extend the lifetime are gathered per sandbox and written at most once per
+  10 s (one ledger write, one runner PATCH with the new receipt); metadata- or idle-only PATCHes write no ledger entry.
+- **Receipts and anti-rollback**: bind and every ledger change send the runner a receipt (`sandbox-receipt`, version
+  +1 per change). The runner keeps only a newer one (`409 RECEIPT_STALE` otherwise) and returns it in its status. The
+  table accepts a sandbox when the receipt is valid for that runner and equals the ledger's version; an older receipt
+  than the runner acknowledged, a newer one than the ledger, one for another runner, a sandbox the ledger binds
+  elsewhere or one whose release the runner acknowledged makes the runner suspect (the ledger keeps its version). A
+  runner that missed a PATCH after the ledger write (call failed) gets the current receipt from the next poll. An
+  expired receipt (sandbox past its deadline) is ignored, not suspicious.
+- **Routing**: a create of a live workspace key goes to the ledger's runner (`503` while that runner is absent); the
+  edge and the control plane route only to the runner identity the ledger names.
+- **Tombstones**: a release writes a tombstone; it is kept until the sandbox's deadline (or the release) plus the
+  transfer tokens' grace (300 s) and then pruned. A runner that reports a tombstoned sandbox is told to release it.
+- **Lost runner**: a runner absent from the DNS and silent for 60 s has its bindings tombstoned; if it returns, they
+  are released, never resumed. The control plane and the edge answer `410 SANDBOX_GONE` once the runner is out of the
+  table. A sandbox a runner reports that the ledger never recorded (bound by a broker before 1.1) is released at the
+  first poll.
+- **Bindings feed** (`GET /internal/v1/bindings`, status token, `ETag` / `If-None-Match` → `304`): the live bindings
+  (tenant, sandbox, generation, revocation floor) and the tombstones. A `transfer` role without `api`
+  (`BROKER_API_URL`) polls it every second and refuses a transfer token whose sandbox is tombstoned, unknown or of a
+  revoked generation (`403 TRANSFER_REFUSED`); a binding its view does not know yet (created within the last poll) and
+  a stale view fetch the feed once before the decision. A view older than 5 s answers every transfer call
+  `503 ROUTING_STALE` with `Retry-After: 1`.
 
 ## Routes
 
@@ -187,14 +272,15 @@ Control plane (`X-API-Key`):
 
 | Route | Scope |
 |---|---|
-| `POST /v1/sandboxes` | create; a live `workspaceKey` of the tenant answers `200 created: false` with `url` and a fresh token (`ifExists: fail` → `409 WORKSPACE_ACTIVE`); `waitSeconds` 0–60 waits for a free runner, then `503 CAPACITY_EXHAUSTED` + `Retry-After`; quota → `429 TENANT_QUOTA_EXCEEDED`; values above a tenant ceiling → `400 INVALID_LIMITS` (omitted values default to `min(default, ceiling)`: idle 900 s, token 3600 s); right after the broker's start `503 UNAVAILABLE` + `Retry-After` until every runner was polled once; a bind of unknown outcome that could not be cleared → `502 UPSTREAM_UNCLEAR` (repeat the create: the workspace key finds the sandbox) |
+| `POST /v1/sandboxes` | create; a live `workspaceKey` of the tenant answers `200 created: false` with `url` and a fresh token (`ifExists: fail` → `409 WORKSPACE_ACTIVE`); `waitSeconds` 0–60 waits for a free runner, then `503 CAPACITY_EXHAUSTED` + `Retry-After`; quota → `429 TENANT_QUOTA_EXCEEDED`; values above a tenant ceiling → `400 INVALID_LIMITS` (omitted values default to `min(default, ceiling)`: idle 900 s, token 3600 s); right after the broker's start `503 UNAVAILABLE` + `Retry-After` until the ledger is loaded and every runner was polled once; ledger: `503 LEDGER_UNAVAILABLE`, `429 LEDGER_BUDGET` + `Retry-After`, `503 CAPACITY_EXHAUSTED` (shard at 80 %); a bind of unknown outcome that could not be cleared → `502 UPSTREAM_UNCLEAR` (repeat the create: the workspace key finds the sandbox) |
 | `GET /v1/sandboxes[?workspaceKey&limit&cursor]`, `GET /v1/sandboxes/{id}` | read |
 | `PATCH /v1/sandboxes/{id}` `{idleTimeoutSeconds?, extendLifetimeSeconds?, metadata?}` | create |
-| `DELETE /v1/sandboxes/{id}` | release (a second call `410` while this replica remembers it, else `404`) |
+| `DELETE /v1/sandboxes/{id}` | release (a second call `410` while the ledger keeps the tombstone, after it `404`) |
 | `POST /v1/sandboxes/{id}/token` `{ttlSeconds?, scope?, revokeOlder?}` | connect |
 | `GET /v1/sandboxes/{id}/{processes,events,history,disk}?limit` | inspect (the runner's administration reads; `history` = its exec list) |
 | `GET /v1/pools`, `GET /v1/me` | read, any |
-| `GET /healthz`, `GET /openapi.json`, `GET /swagger.json` | none (OpenAPI 3.1 of control and data plane) |
+| `GET /healthz`, `GET /openapi.json`, `GET /swagger.json` | none (OpenAPI 3.1 of control and data plane); `/healthz` names `ledgerLoaded` |
+| `GET /internal/v1/bindings` | no API key: a `sandbox-status` token (the transfer role's feed, "Binding ledger") |
 
 Another tenant's sandbox id answers `404 SANDBOX_NOT_FOUND` on every route.
 
@@ -205,8 +291,7 @@ the sandbox's runner for it (and for generation, expiry, metadata) instead of us
 ago; a runner that holds no such sandbox any more makes create bind a new one and GET answer `410`. Body: exactly one
 JSON value (data after it → `400 INVALID_BODY`). `PATCH {"metadata":{}}` empties the metadata. PATCH and token calls
 of one sandbox run one after the other (two extensions add up). An extension sends the new transfer token together
-with the sandbox's generation; a `409 GENERATION_STALE` (the table had not seen a raise) reads the runner and tries
-once more; a runner's `410` on PATCH, DELETE, token or inspect is `410 SANDBOX_GONE` at once. A runner's internal answer above 8 MiB (inspect) →
+with the ledger's generation and the new receipt; a runner's `410` on PATCH, DELETE, token or inspect is `410 SANDBOX_GONE` at once. A runner's internal answer above 8 MiB (inspect) →
 `502 RUNNER_ANSWER_TOO_LARGE`, never a cut body. Like the edge: `503 UNAVAILABLE` only when nothing reached the runner,
 `502 UPSTREAM_UNCLEAR` when the call went out and no answer came.
 
@@ -288,9 +373,9 @@ connection too. The slot is released once on every path. Reserved streams of all
 are a warning at load. Metrics `sandbox_transfer_streams`, `sandbox_transfer_bytes_total`,
 `sandbox_transfer_cut_total`, `sandbox_transfer_refused_total` (by tenant and reason).
 
-Revocation: where `transfer` runs beside `api`/`edge` in one process it knows the table and refuses the token of a
-sandbox that is no longer live at once. Alone (the shipped Deployment) it has no table: a transfer token stays valid
-until 300 s after the sandbox's expiry, also after a release (known limit).
+Revocation: beside `api` the role reads the ledger in memory; alone (the shipped Deployment) it reads the api's
+bindings feed ("Binding ledger"). Either way the transfer token of a released (tombstoned) sandbox, of an unknown
+sandbox or of a revoked generation is refused within one poll interval.
 
 ## Audit and metrics
 
@@ -300,7 +385,11 @@ status, error code, duration, bytes in/out, source, gateway token id, exec id, S
 names. Lifecycle lines (`kind: lifecycle`) for created and released. `/metrics` (own listener): requests by role,
 route and status; refusals by tenant and code; creations; capacity wait; live sandboxes by tenant and pool; runners by
 pool and state; table age; tenant file reloads by result (`sandbox_broker_tenant_reloads_total{result="ok|error"}`) and
-`sandbox_broker_tenant_file_invalid` (1 while the file on disk is refused). No sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
+`sandbox_broker_tenant_file_invalid` (1 while the file on disk is refused); the ledger:
+`sandbox_broker_ledger_write_bytes_total{tenant}`, `sandbox_broker_ledger_writes_total{tenant,result}` (`ok`,
+`conflict`, `budget`, `too_large`, `unavailable`), `sandbox_broker_ledger_shard_bytes_max{tenant}`;
+`sandbox_runner_suspect{pool}`; on a `transfer` role without `api` `sandbox_broker_routing_feed_age_seconds`. No
+sandbox ids as labels. The role label is the call's role (`edge` for data calls, not the
 listener's `api`).
 
 ## Tests
@@ -322,15 +411,21 @@ the main listener is ignored once the ingress listener is set (a key with `sourc
 ingress listener counts (also `X-Forwarded-Proto`), behaviour without the setting as in 0.7; reload: a revoked key is
 refused without a restart while a token minted before keeps working, a removed tenant, an invalid file (syntax, issuer,
 empty, missing) keeps the configuration in force and is reported once, a ConfigMap-style symlink swap is noticed,
-`SIGHUP` reloads at once, a rotated drive credential (transfer) reloads and an empty one is refused.
+`SIGHUP` reloads at once, a rotated drive credential (transfer) reloads and an empty one is refused. Isolation and
+ledger (`isolation_test.go`, `ledger_store_test.go`, `keys_test.go`): X-S6 a lying runner (another runner's sandbox,
+with and without a captured receipt), X-S7 an internal token replayed on another runner, X-S8 bound data tokens,
+X-S9 nothing a runner accepts can be made with the edge's keys, X-S10 receipt rollback after PATCH, revocation and
+release, X-S11 address reuse and a lost runner that returns, T-S2 tombstones, the bindings feed, a binding newer than
+the feed and `ROUTING_STALE`, T-S3 churn within the write budget, `LEDGER_BUDGET`, releases that wait without
+blocking their shard, expiry coalescing and the 80 % shard; the file store and the ConfigMap store against a fake
+Kubernetes API (CAS, `409`, pagination, unreachable), start refusals and `keygen -audiences`.
 
 ## Not in version 1
 
 Warm-pool management, an audit API, queueing with fairness, network modes other than
 `none`, collecting the runners' `/metrics`, a limit of concurrent calls per tenant, lifecycle lines for expiry, drain
-and lost pods (needs a terminal event from the runner), revoking a transfer token in a `transfer`-only process.
+and lost pods (needs a terminal event from the runner), a lease and fencing for several api replicas.
 
-More than one `api,edge` replica (not supported in 0.7, no shared store): one workspace key bound twice (both in the
-list), a tenant's `liveSandboxes` exceeded (each replica counts only its own pending creates), `revokeOlder` of two
-replicas raising to the same generation (a token of the first stays valid), a lifetime extension computed from a stale
-expiry shortening an earlier one, a create on a replica that has not polled a bind of the other.
+More than one `api,edge` replica is still not supported in 1.1: the ledger makes every binding durable and
+answers a broker restart without loss, but two writers have no lease or fencing yet (1.2). Keep one replica and
+strategy `Recreate`.
