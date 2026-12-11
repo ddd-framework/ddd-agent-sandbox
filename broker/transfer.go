@@ -9,7 +9,8 @@ package main
 // credential. Bodies stream in both directions.
 //
 // Transfer budgets (per tenant, enforced in each replica): limits.transferStreams concurrent streams,
-// limits.transferBytesPerMinute (both directions, a byte bucket that refills per minute), limits.transferMaxSeconds as
+// limits.transferBytesPerMinute (both directions, a byte bucket that refills per minute; a stream over it is
+// throttled, a new one refused), limits.transferMaxSeconds as
 // the lifetime of one stream (not renewed by progress) and a fixed minimum rate (a stream whose body moves less than
 // 16 KiB/s on average over any 60-s window, i.e. 960 KiB, is cut; the request body counts until its end, then the
 // answer body; the wait for the upstream's answer headers does not count, the transport's header timeout bounds it).
@@ -200,7 +201,6 @@ const (
 const (
 	transferCutLifetime = "lifetime"
 	transferCutMinRate  = "min_rate"
-	transferCutBudget   = "budget"
 )
 
 var errTransferCut = errors.New("transfer cut by its budget")
@@ -337,6 +337,8 @@ type transferStream struct {
 	// the answer headers) nothing counts
 	uploading bool
 	answering bool
+	// throttled: a chunk waits for the tenant's byte budget (not counted against the minimum rate)
+	throttled bool
 	moved     int64
 	samples   []rateSample
 
@@ -350,7 +352,7 @@ type rateSample struct {
 }
 
 func (stream *transferStream) countingLocked() bool {
-	return stream.uploading || stream.answering
+	return (stream.uploading || stream.answering) && !stream.throttled
 }
 
 // resetWindowLocked starts a new minimum-rate window (a phase starts).
@@ -387,24 +389,54 @@ func (stream *transferStream) cutReason() string {
 	return stream.reason
 }
 
-// consume debits a body chunk from the tenant's byte budget; a chunk that crosses it cuts the stream (and is not
-// forwarded).
+// consume debits a body chunk from the tenant's byte budget. A chunk over the budget is throttled, not cut: it waits
+// until the bucket covers it again (the stream's lifetime and its request still bound the wait; the wait does not count
+// against the minimum rate). Answers false when the stream ended meanwhile.
 func (stream *transferStream) consume(count int, direction string) bool {
 	budgets := stream.broker.transfers
 	budgets.mutex.Lock()
-	bucket := budgets.bucketLocked(stream.tenant, stream.bytesPerMinute)
-	bucket.tokens -= float64(count)
-	crossed := bucket.tokens < 0
+	budgets.bucketLocked(stream.tenant, stream.bytesPerMinute).tokens -= float64(count)
 	budgets.mutex.Unlock()
-	if crossed {
-		stream.cut(transferCutBudget)
-		return false
+	for throttled := false; ; throttled = true {
+		budgets.mutex.Lock()
+		bucket := budgets.bucketLocked(stream.tenant, stream.bytesPerMinute)
+		deficit, perSecond := -bucket.tokens, bucket.perMinute/60
+		budgets.mutex.Unlock()
+		if deficit <= 0 {
+			if throttled {
+				stream.setThrottled(false)
+			}
+			break
+		}
+		if !throttled {
+			stream.setThrottled(true)
+			stream.broker.metrics.addTransferThrottled(stream.tenant)
+		}
+		wait := min(time.Duration(deficit/perSecond*float64(time.Second)), transferThrottleStep)
+		select {
+		case <-stream.ctx.Done():
+			return false
+		case <-time.After(max(wait, time.Millisecond)):
+		}
 	}
 	stream.mutex.Lock()
 	stream.moved += int64(count)
 	stream.mutex.Unlock()
 	stream.broker.metrics.addTransferBytes(stream.tenant, direction, count)
 	return true
+}
+
+// transferThrottleStep: a throttled chunk looks at its bucket again at least this often.
+const transferThrottleStep = 250 * time.Millisecond
+
+// setThrottled marks the wait for the byte budget; its end starts a new minimum-rate window.
+func (stream *transferStream) setThrottled(throttled bool) {
+	stream.mutex.Lock()
+	defer stream.mutex.Unlock()
+	stream.throttled = throttled
+	if !throttled {
+		stream.resetWindowLocked(stream.broker.transfers.now())
+	}
 }
 
 // cut ends the stream once: the upstream request is cancelled and the client's connection gets an expired deadline

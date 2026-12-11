@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -104,11 +106,9 @@ func (client *transferClient) request(ctx context.Context, method, rawURL string
 // download fetches one blob into the cache; its bytes must hash to sha. ctx is the session's lifetime: a release
 // stops the transfer.
 func (client *transferClient) download(ctx context.Context, state *DriveState, sha string, size int64, rawURL string, limit int64) error {
-	request, err := client.request(ctx, http.MethodGet, rawURL, nil, 0, nil)
-	if err != nil {
-		return errTransfer
-	}
-	response, err := client.client.Do(request)
+	response, err := client.do(ctx, func() (*http.Request, error) {
+		return client.request(ctx, http.MethodGet, rawURL, nil, 0, nil)
+	})
 	if err != nil {
 		return errTransfer
 	}
@@ -121,6 +121,49 @@ func (client *transferClient) download(ctx context.Context, state *DriveState, s
 		return errTransfer
 	}
 	return receiveBlob(state, sha, response.Body, limit)
+}
+
+// Waits for a transfer refused with 429 (the sandbox service's TRANSFER_STREAMS or TRANSFER_BUDGET, a drive's rate
+// limit): Retry-After (seconds) is honoured up to transferRetryMaxWait per wait and transferRetryBudget in total; then
+// the 429 is the answer. Variables for the tests.
+var (
+	transferRetryMaxWait = 30 * time.Second
+	transferRetryBudget  = 120 * time.Second
+	transferRetryDefault = 2 * time.Second
+)
+
+// do sends a transfer, built afresh for every attempt (a body is read once), and repeats it after a 429 as its
+// Retry-After says; ctx (the session's lifetime) ends the wait.
+func (client *transferClient) do(ctx context.Context, build func() (*http.Request, error)) (*http.Response, error) {
+	waited := time.Duration(0)
+	for {
+		request, err := build()
+		if err != nil {
+			return nil, err
+		}
+		response, err := client.client.Do(request)
+		if err != nil || response.StatusCode != http.StatusTooManyRequests {
+			return response, err
+		}
+		wait := transferRetryDefault
+		if seconds, parseErr := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After"))); parseErr == nil && seconds >= 0 {
+			wait = time.Duration(seconds) * time.Second
+		}
+		wait = min(max(wait, 100*time.Millisecond), transferRetryMaxWait)
+		if waited+wait > transferRetryBudget {
+			return response, nil
+		}
+		io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+		response.Body.Close()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		waited += wait
+	}
 }
 
 // UploadItem is one PUT of a staged snapshot to the drive service's I16 (whole) or I17 (part) route.
@@ -185,12 +228,13 @@ func (client *transferClient) upload(ctx context.Context, state *DriveState, ite
 			return outcome
 		}
 	}
-	request, err := client.request(ctx, http.MethodPut, item.URL, io.NewSectionReader(file, offset, length), length, item.Headers)
-	if err != nil {
+	if _, err := client.request(ctx, http.MethodPut, item.URL, nil, 0, item.Headers); err != nil {
 		outcome.Error = "INVALID_URL"
 		return outcome
 	}
-	response, err := client.client.Do(request)
+	response, err := client.do(ctx, func() (*http.Request, error) {
+		return client.request(ctx, http.MethodPut, item.URL, io.NewSectionReader(file, offset, length), length, item.Headers)
+	})
 	if err != nil {
 		outcome.Error = "TRANSFER_FAILED"
 		return outcome

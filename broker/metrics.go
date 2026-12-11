@@ -28,7 +28,9 @@ type metrics struct {
 	transferStreams map[string]float64
 	transferBytes   map[string]float64
 	transferCuts    map[string]float64
-	transferRefused map[string]float64
+	// transferThrottled: streams that waited for their tenant's byte budget
+	transferThrottled map[string]float64
+	transferRefused   map[string]float64
 	// ledger (ledger.go): bytes sent to the store and writes by tenant and result, the largest shard per tenant
 	ledgerBytes    map[string]float64
 	ledgerWrites   map[string]float64
@@ -40,7 +42,7 @@ type metrics struct {
 func newMetrics() *metrics {
 	return &metrics{calls: map[string]float64{}, refusals: map[string]float64{}, creations: map[string]float64{},
 		waitSum: map[string]float64{}, waitCount: map[string]float64{}, reloads: map[string]float64{},
-		transferStreams: map[string]float64{}, transferBytes: map[string]float64{}, transferCuts: map[string]float64{},
+		transferStreams: map[string]float64{}, transferBytes: map[string]float64{}, transferCuts: map[string]float64{}, transferThrottled: map[string]float64{},
 		transferRefused: map[string]float64{},
 		ledgerBytes:     map[string]float64{}, ledgerWrites: map[string]float64{}, ledgerShardMax: map[string]float64{}, feedAge: -1}
 }
@@ -61,6 +63,12 @@ func (registry *metrics) addTransferCut(tenant, reason string) {
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	registry.transferCuts[labels("tenant", tenant, "reason", reason)]++
+}
+
+func (registry *metrics) addTransferThrottled(tenant string) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.transferThrottled[labels("tenant", tenant)]++
 }
 
 func (registry *metrics) observeTransferRefused(tenant, code string) {
@@ -159,7 +167,8 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 	writeSeries(&builder, "sandbox_broker_tenant_file_invalid", "gauge", "1 while the tenant file on disk is refused and the previous one stays in force.", map[string]float64{"": registry.tenantFileInvalid})
 	writeSeries(&builder, "sandbox_transfer_streams", "gauge", "Open transfer streams by tenant.", registry.transferStreams)
 	writeSeries(&builder, "sandbox_transfer_bytes_total", "counter", "Transfer body bytes by tenant and direction (upload: to the drive, download: from it).", registry.transferBytes)
-	writeSeries(&builder, "sandbox_transfer_cut_total", "counter", "Transfer streams cut by tenant and reason (lifetime, min_rate, budget).", registry.transferCuts)
+	writeSeries(&builder, "sandbox_transfer_cut_total", "counter", "Transfer streams cut by tenant and reason (lifetime, min_rate).", registry.transferCuts)
+	writeSeries(&builder, "sandbox_transfer_throttled_total", "counter", "Transfer chunks that waited for their tenant's byte budget (throttled, not cut).", registry.transferThrottled)
 	writeSeries(&builder, "sandbox_transfer_refused_total", "counter", "Transfers refused at admission by tenant and code (TRANSFER_STREAMS, TRANSFER_BUDGET).", registry.transferRefused)
 	writeSeries(&builder, "sandbox_broker_ledger_write_bytes_total", "counter", "Bytes the api sent to the ledger store, by tenant (counted against limits.ledgerWriteBytesPerMinute).", registry.ledgerBytes)
 	writeSeries(&builder, "sandbox_broker_ledger_writes_total", "counter", "Ledger shard writes by tenant and result (ok, conflict, budget, too_large, unavailable).", registry.ledgerWrites)

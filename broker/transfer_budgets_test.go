@@ -134,10 +134,11 @@ func (fixture *transferFixture) metric(series func(*metrics) map[string]float64,
 	return series(registry)[labels(pairs...)]
 }
 
-func streamsOf(registry *metrics) map[string]float64 { return registry.transferStreams }
-func cutsOf(registry *metrics) map[string]float64    { return registry.transferCuts }
-func refusedOf(registry *metrics) map[string]float64 { return registry.transferRefused }
-func bytesOf(registry *metrics) map[string]float64   { return registry.transferBytes }
+func streamsOf(registry *metrics) map[string]float64   { return registry.transferStreams }
+func cutsOf(registry *metrics) map[string]float64      { return registry.transferCuts }
+func throttledOf(registry *metrics) map[string]float64 { return registry.transferThrottled }
+func refusedOf(registry *metrics) map[string]float64   { return registry.transferRefused }
+func bytesOf(registry *metrics) map[string]float64     { return registry.transferBytes }
 
 // openStreams answers the replica's open streams of a tenant and in all (the budgets' own counts).
 func (fixture *transferFixture) openStreams(tenant string) (int, int) {
@@ -214,7 +215,9 @@ func discardingDrive(downloadBytes int) http.Handler {
 func TestTransferTrickleStreamsDoNotStarveAnotherTenant(t *testing.T) {
 	const bigBytes = 32 << 20
 	fixture := newTransferFixture(t, discardingDrive(bigBytes), "{transferStreams: 4}", "", nil)
-	fixture.shortenWindow(2 * time.Second)
+	// long enough that all 200 calls arrive (and 196 are refused) before the first cut frees a slot, also under -race
+	// and a loaded machine (checked below before the window can end)
+	fixture.shortenWindow(15 * time.Second)
 	stop := make(chan struct{})
 	defer close(stop)
 	outcomes := make(chan transferOutcome, 200)
@@ -225,6 +228,12 @@ func TestTransferTrickleStreamsDoNotStarveAnotherTenant(t *testing.T) {
 		}()
 	}
 	fixture.waitForStreams("tenant-a", 4)
+	for deadline := time.Now().Add(10 * time.Second); fixture.metric(refusedOf, "tenant", "tenant-a", "code", "TRANSFER_STREAMS") < 196; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the trickle calls were not all refused in time: %v", fixture.metric(refusedOf, "tenant", "tenant-a", "code", "TRANSFER_STREAMS"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	upload := fixture.do(fixture.request(context.Background(), "tenant-b", http.MethodPut, "blobs/big", bytes.NewReader(make([]byte, bigBytes))))
 	if upload.err != nil || upload.status != 200 {
@@ -236,7 +245,7 @@ func TestTransferTrickleStreamsDoNotStarveAnotherTenant(t *testing.T) {
 	}
 
 	refused, cut := 0, 0
-	timeout := time.After(30 * time.Second)
+	timeout := time.After(45 * time.Second)
 	for range 200 {
 		select {
 		case outcome := <-outcomes:
@@ -252,8 +261,10 @@ func TestTransferTrickleStreamsDoNotStarveAnotherTenant(t *testing.T) {
 			t.Fatalf("trickle streams still open: refused %d, cut %d", refused, cut)
 		}
 	}
-	if refused != 196 || cut != 4 {
-		t.Fatalf("tenant-a: refused %d (want 196), cut %d (want 4)", refused, cut)
+	// the client side may see a 429 as a broken connection (the refusal closes it while the body is still being sent):
+	// the broker's counts are the measure
+	if refused+cut != 200 || refused < 150 {
+		t.Fatalf("tenant-a: refused %d, cut %d", refused, cut)
 	}
 	fixture.expectNoStreams()
 	if got := fixture.metric(cutsOf, "tenant", "tenant-a", "reason", transferCutMinRate); got != 4 {
@@ -322,8 +333,9 @@ func TestTransferLifetimeCutsAMovingStream(t *testing.T) {
 	}
 }
 
-// the byte budget: a stream that crosses it is cut, the next call is refused with 429 TRANSFER_BUDGET until it refills.
-func TestTransferByteBudgetCutsAndRefuses(t *testing.T) {
+// the byte budget: a stream that crosses it is throttled, not cut (it ends complete once the bucket refilled); the
+// next call is refused with 429 TRANSFER_BUDGET until it refills.
+func TestTransferByteBudgetThrottlesAndRefuses(t *testing.T) {
 	fixture := newTransferFixture(t, discardingDrive(3<<20), "{transferBytesPerMinute: 1048576}", "", nil)
 	var clock atomic.Int64
 	base := time.Now()
@@ -333,10 +345,33 @@ func TestTransferByteBudgetCutsAndRefuses(t *testing.T) {
 	if small.status != 200 || small.err != nil {
 		t.Fatalf("an upload within the budget: %+v", small)
 	}
+	// the download needs three minutes of budget: the fake clock moves 5 s every 10 ms while it is throttled
+	stopClock := make(chan struct{})
+	clockStopped := make(chan struct{})
+	go func() {
+		defer close(clockStopped)
+		for {
+			select {
+			case <-stopClock:
+				return
+			case <-time.After(10 * time.Millisecond):
+				clock.Add(int64(5 * time.Second))
+			}
+		}
+	}()
 	crossing := fixture.do(fixture.request(context.Background(), "tenant-a", http.MethodGet, "blobs/large", nil))
-	if crossing.err == nil || crossing.bodyBytes >= 1<<20 {
-		t.Fatalf("the download crossing the budget was not cut: %+v", crossing)
+	close(stopClock)
+	<-clockStopped
+	if crossing.err != nil || crossing.status != 200 || crossing.bodyBytes != 3<<20 {
+		t.Fatalf("the download over the budget was not throttled to completion: %+v", crossing)
 	}
+	if got := fixture.metric(throttledOf, "tenant", "tenant-a"); got < 1 {
+		t.Fatalf("throttled streams: %v", got)
+	}
+	// spend the bucket: the next call is refused until it refills
+	fixture.broker.transfers.mutex.Lock()
+	fixture.broker.transfers.bucketLocked("tenant-a", 1<<20).tokens = -1
+	fixture.broker.transfers.mutex.Unlock()
 	refused := fixture.do(fixture.request(context.Background(), "tenant-a", http.MethodPut, "blobs/next", bytes.NewReader(make([]byte, 1024))))
 	if refused.status != 429 || refused.code != "TRANSFER_BUDGET" || refused.retryAfter == "" || refused.retryAfter == "0" {
 		t.Fatalf("a call over the budget: %+v", refused)
@@ -347,14 +382,17 @@ func TestTransferByteBudgetCutsAndRefuses(t *testing.T) {
 		t.Fatalf("tenant-b: %+v", other)
 	}
 	// a minute later the bucket is full again
-	clock.Store(int64(time.Minute))
+	clock.Add(int64(time.Minute))
 	again := fixture.do(fixture.request(context.Background(), "tenant-a", http.MethodPut, "blobs/next", bytes.NewReader(make([]byte, 1024))))
 	if again.status != 200 {
 		t.Fatalf("after the refill: %+v", again)
 	}
 	fixture.expectNoStreams()
-	if got := fixture.metric(cutsOf, "tenant", "tenant-a", "reason", transferCutBudget); got != 1 {
-		t.Fatalf("budget cuts: %v", got)
+	fixture.broker.metrics.mutex.Lock()
+	cuts := len(fixture.broker.metrics.transferCuts)
+	fixture.broker.metrics.mutex.Unlock()
+	if cuts != 0 {
+		t.Fatalf("a stream was cut: %d", cuts)
 	}
 	if got := fixture.metric(refusedOf, "tenant", "tenant-a", "code", "TRANSFER_BUDGET"); got != 1 {
 		t.Fatalf("budget refusals: %v", got)
@@ -505,8 +543,16 @@ func TestTransferLimitsInTheTenantFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	limits := file.tenantsByID["alpha"].Limits
-	if limits.TransferStreams != 8 || limits.TransferBytesPerMinute != 2<<30 || limits.TransferMaxSeconds != 1800 {
+	// streams: the runner's 4 transfer workers for each of the 4 live sandboxes of the default quota
+	if limits.TransferStreams != 16 || limits.TransferBytesPerMinute != 2<<30 || limits.TransferMaxSeconds != 1800 {
 		t.Fatalf("defaults: %+v", limits)
+	}
+	file, err = parse("    quota: {liveSandboxes: 10}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if streams := file.tenantsByID["alpha"].Limits.TransferStreams; streams != 40 {
+		t.Fatalf("default streams follow the quota: %d", streams)
 	}
 	file, err = parse("    limits: {transferStreams: 3, transferBytesPerMinute: 10737418240, transferMaxSeconds: 600}\n")
 	if err != nil {

@@ -46,13 +46,16 @@ const (
 
 	// transfer budgets (transfer.go): concurrent streams, bytes per minute in both directions, the bounded lifetime of
 	// one stream
-	DefaultTransferStreams        = 8
-	DefaultTransferBytesPerMinute = int64(2 << 30)
-	DefaultTransferMaxSeconds     = 1800
-	maxTransferStreams            = 1024
-	minTransferBytesPerMinute     = int64(1 << 20)
-	maxTransferBytesPerMinute     = int64(1 << 40)
-	maxTransferMaxSeconds         = 86400
+	// DefaultTransferStreamsPerSandbox: the default of limits.transferStreams is this times quota.liveSandboxes, the
+	// runner's parallel drive transfers per sandbox (RUNNER_DRIVE_TRANSFER_WORKERS, default 4), so every live sandbox of
+	// a tenant can move its files at once (4 × 4 = 16 with the default quota)
+	DefaultTransferStreamsPerSandbox = 4
+	DefaultTransferBytesPerMinute    = int64(2 << 30)
+	DefaultTransferMaxSeconds        = 1800
+	maxTransferStreams               = 1024
+	minTransferBytesPerMinute        = int64(1 << 20)
+	maxTransferBytesPerMinute        = int64(1 << 40)
+	maxTransferMaxSeconds            = 86400
 )
 
 var (
@@ -278,7 +281,7 @@ func (tenant *Tenant) validate(file *TenantFile) error {
 		tenant.Limits.WorkspaceBytes < 0 {
 		return fmt.Errorf("quota and limits must be positive (lifetime, idle and token ceilings at least 60 s)")
 	}
-	if err := tenant.Limits.validateTransfer(); err != nil {
+	if err := tenant.Limits.validateTransfer(tenant.Quota.LiveSandboxes); err != nil {
 		return err
 	}
 	if tenant.Network == nil {
@@ -360,9 +363,10 @@ func (drive *TenantDrive) validate() error {
 	return nil
 }
 
-// validateTransfer fills the transfer limits a tenant file leaves out and refuses negative or absurd values.
-func (limits *TenantLimits) validateTransfer() error {
-	defaultInt(&limits.TransferStreams, DefaultTransferStreams)
+// validateTransfer fills the transfer limits a tenant file leaves out (streams: DefaultTransferStreamsPerSandbox per
+// live sandbox of the quota, at most the cap) and refuses negative or absurd values.
+func (limits *TenantLimits) validateTransfer(liveSandboxes int) error {
+	defaultInt(&limits.TransferStreams, min(DefaultTransferStreamsPerSandbox*max(liveSandboxes, 1), maxTransferStreams))
 	if limits.TransferBytesPerMinute == 0 {
 		limits.TransferBytesPerMinute = DefaultTransferBytesPerMinute
 	}
