@@ -2,7 +2,9 @@
 # sandbox-transfer, offline with the public key), forwards only GET/HEAD/PUT/POST below /drive-content/workingCopies/
 # to the token's tenant's drive upstream, replaces the token by that tenant's drive credential and passes the tenant's
 # drive host id. Never on the sandbox pool. Drive credentials: Secret `sandbox-drive-credentials`, one key per tenant id
-# (never rendered). A changed tenant file or a rotated drive credential is reloaded without a restart (both are directory
+# (never rendered). It accepts a transfer token only while the api's bindings feed (GET /internal/v1/bindings, polled
+# every second with a status token: Secret `sandbox-signing-keys`, key status-signing-key.pem only) names the sandbox
+# live with that generation; a view older than 5 s answers 503 ROUTING_STALE. A changed tenant file or a rotated drive credential is reloaded without a restart (both are directory
 # mounts, never subPath; broker/README.md "Reload").
 apiVersion: apps/v1
 kind: Deployment
@@ -50,8 +52,18 @@ spec:
               value: ":8080"
             - name: BROKER_TENANTS_FILE
               value: /etc/sandbox-broker/tenants.yaml
-            - name: BROKER_PUBLIC_KEYS_FILE
-              value: /etc/sandbox-auth/public-keys.json
+            - name: BROKER_TRANSFER_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/transfer-public-keys.json
+            - name: BROKER_STATUS_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/status-signing-key.pem
+            - name: BROKER_STATUS_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-keys
+                  key: status-key-id
+            # the api's bindings feed (released and revoked sandboxes)
+            - name: BROKER_API_URL
+              value: http://sandbox-broker.sandbox-broker.svc:8080
             - name: BROKER_LOG_FORMAT
               value: json
           resources:
@@ -86,6 +98,9 @@ spec:
             - name: drive-credentials
               mountPath: /secrets/drive
               readOnly: true
+            - name: status-key
+              mountPath: /run/secrets/sandbox-signing
+              readOnly: true
       volumes:
         - name: tenants
           configMap:
@@ -97,3 +112,10 @@ spec:
           secret:
             secretName: sandbox-drive-credentials
             defaultMode: 0400
+        - name: status-key
+          secret:
+            secretName: sandbox-signing-keys
+            defaultMode: 0400
+            items:
+              - key: status-signing-key.pem
+                path: status-signing-key.pem

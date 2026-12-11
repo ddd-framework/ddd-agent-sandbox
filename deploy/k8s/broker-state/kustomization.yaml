@@ -1,0 +1,19 @@
+# The state namespace of the broker's binding ledger (BROKER_LEDGER=configmap): ConfigMaps
+# `sandbox-ledger-<tenant>-<n>` (16 shards per tenant, each at most 64 KiB), written by the api role with
+# compare-and-swap before it answers. Apply this before the broker: the api refuses to start without its ledger and
+# answers 503 until every shard is loaded.
+#
+# Only the api's ServiceAccount `sandbox-broker-api` (namespace `sandbox-broker`) may get, list, create and update
+# ConfigMaps here; no delete, no other verb, no other resource. The transfer and edge processes have no Kubernetes API
+# (their pods keep automountServiceAccountToken: false). The overlay of app:agent-sandbox:render-deploy replaces the
+# namespaces when the project uses other names.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandbox-broker-state
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ddd-agent-sandbox
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - rbac.yaml

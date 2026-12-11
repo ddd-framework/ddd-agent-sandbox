@@ -47,7 +47,6 @@ x-runner: &runner
 x-broker-env: &broker-env
   BROKER_LISTEN: ":8080"
   BROKER_TENANTS_FILE: /etc/sandbox-broker/tenants.yaml
-  BROKER_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
   BROKER_LOG_FORMAT: json
   BROKER_TENANTS_RELOAD_INTERVAL: 2s
 
@@ -67,14 +66,26 @@ services:
     environment:
       <<: *broker-env
       BROKER_ROLES: api,edge
-      BROKER_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/signing-key.pem
-      BROKER_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_DATA_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/data-signing-key.pem
+      BROKER_DATA_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_INTERNAL_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/internal-signing-key.pem
+      BROKER_INTERNAL_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_RECEIPT_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/receipt-signing-key.pem
+      BROKER_RECEIPT_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_TRANSFER_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/transfer-signing-key.pem
+      BROKER_TRANSFER_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_STATUS_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/status-signing-key.pem
+      BROKER_STATUS_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      # the binding ledger survives a broker restart (the brokerrestart section): a folder of the throwaway secrets
+      BROKER_LEDGER: file
+      BROKER_LEDGER_DIR: /var/lib/sandbox-ledger
       BROKER_TRANSFER_URL: http://transfer:8080
       BROKER_INGRESS_LISTEN: ":8088"
     volumes:
       - ${SBX_IT_SECRETS}/tenants:/etc/sandbox-broker:ro
       - ${SBX_IT_SECRETS}/public:/etc/sandbox-auth:ro
       - ${SBX_IT_SECRETS}/signing:/run/secrets/sandbox-signing:ro
+      - ${SBX_IT_SECRETS}/ledger:/var/lib/sandbox-ledger
     ports:
       - "127.0.0.1:${SBX_IT_BROKER_PORT:-18480}:8080"
       - "127.0.0.1:${SBX_IT_INGRESS_PORT:-18490}:8088"
@@ -85,9 +96,15 @@ services:
     environment:
       <<: *broker-env
       BROKER_ROLES: transfer
+      BROKER_TRANSFER_PUBLIC_KEYS_FILE: /etc/sandbox-auth/transfer-public-keys.json
+      # the api's bindings feed, read with a status token
+      BROKER_STATUS_SIGNING_KEY_FILE: /run/secrets/sandbox-signing/status-signing-key.pem
+      BROKER_STATUS_SIGNING_KEY_ID: ${SBX_IT_KID:?run deploy/compose/up.sh}
+      BROKER_API_URL: http://broker:8080
     volumes:
       - ${SBX_IT_SECRETS}/tenants:/etc/sandbox-broker:ro
       - ${SBX_IT_SECRETS}/public:/etc/sandbox-auth:ro
+      - ${SBX_IT_SECRETS}/signing:/run/secrets/sandbox-signing:ro
       - ${SBX_IT_SECRETS}/drive:/secrets/drive:ro
     networks:
       sandbox:
@@ -98,7 +115,11 @@ services:
     <<: *runner
     environment:
       RUNNER_API_MODE: service
-      RUNNER_AUTH_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
+      RUNNER_DATA_PUBLIC_KEYS_FILE: /etc/sandbox-auth/data-public-keys.json
+      RUNNER_INTERNAL_PUBLIC_KEYS_FILE: /etc/sandbox-auth/internal-public-keys.json
+      RUNNER_RECEIPT_PUBLIC_KEYS_FILE: /etc/sandbox-auth/receipt-public-keys.json
+      RUNNER_STATUS_PUBLIC_KEYS_FILE: /etc/sandbox-auth/status-public-keys.json
+      RUNNER_REQUIRE_BOUND_TOKENS: "1"
       RUNNER_AUTH_ISSUER: sandbox.compose
       RUNNER_DRIVE_STATE_DIR: /var/lib/sandbox-drive
       RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"
@@ -111,7 +132,11 @@ services:
     <<: *runner
     environment:
       RUNNER_API_MODE: both
-      RUNNER_AUTH_PUBLIC_KEYS_FILE: /etc/sandbox-auth/public-keys.json
+      RUNNER_DATA_PUBLIC_KEYS_FILE: /etc/sandbox-auth/data-public-keys.json
+      RUNNER_INTERNAL_PUBLIC_KEYS_FILE: /etc/sandbox-auth/internal-public-keys.json
+      RUNNER_RECEIPT_PUBLIC_KEYS_FILE: /etc/sandbox-auth/receipt-public-keys.json
+      RUNNER_STATUS_PUBLIC_KEYS_FILE: /etc/sandbox-auth/status-public-keys.json
+      RUNNER_REQUIRE_BOUND_TOKENS: "1"
       RUNNER_AUTH_ISSUER: sandbox.compose
       RUNNER_DRIVE_STATE_DIR: /var/lib/sandbox-drive
       RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"

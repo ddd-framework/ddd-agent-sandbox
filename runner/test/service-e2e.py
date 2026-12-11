@@ -187,11 +187,17 @@ def token_claims(token):
         return {}
 
 
+AUDIENCE_KEYS = {"sandbox-data": "data", "sandbox-internal": "internal", "sandbox-receipt": "receipt",
+                 "sandbox-transfer": "transfer", "sandbox-status": "status"}
+
+
 def mint(claims, alg="EdDSA", kid=None):
-    """Signs claims with the deployment's signing key (sbxtool in the test kit image)."""
+    """Signs claims with the deployment's key of the claims' audience (sbxtool in the test kit image)."""
+    audience = AUDIENCE_KEYS.get(claims.get("aud"))
+    key = f"/k/{audience}-signing-key.pem" if audience else "/k/signing-key.pem"
     result = subprocess.run(
         ["docker", "run", "--rm", "-v", os.path.join(SECRETS, "signing") + ":/k:ro", "--entrypoint", "/sbxtool",
-         "sbx-it/testkit:local", "mint", "--key", "/k/signing-key.pem", "--kid", kid or KID, "--alg", alg,
+         "sbx-it/testkit:local", "mint", "--key", key, "--kid", kid or KID, "--alg", alg,
          "--claims", json.dumps(claims)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError("mint failed: " + result.stderr.strip()[:200])
@@ -348,12 +354,13 @@ def create(key, workspace_key, **extra):
 
 
 def runner_of(sandbox_id):
-    """The compose service whose runner holds the sandbox (asked on its internal port with an internal token)."""
-    claims = {"iss": token_claims(State.a1_token).get("iss", "sandbox.compose"), "aud": "sandbox-internal",
+    """The compose service whose runner holds the sandbox (asked on its internal port with a status token and a nonce)."""
+    claims = {"iss": token_claims(State.a1_token).get("iss", "sandbox.compose"), "aud": "sandbox-status",
               "sub": "broker", "iat": int(time.time()), "exp": int(time.time()) + 60, "jti": secrets.token_hex(8)}
-    internal = mint(claims)
+    status_token = mint(claims)
+    nonce = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
     for service in ("runner-a", "runner-b"):
-        answer = probe("GET", f"http://{service}:8081/internal/v1/status", {"Authorization": "Bearer " + internal})
+        answer = probe("GET", f"http://{service}:8081/internal/v1/status?nonce={nonce}", {"Authorization": "Bearer " + status_token})
         if answer.status == 200 and sandbox_id in answer.body.decode(errors="replace"):
             return service
     return None
@@ -991,10 +998,10 @@ def section_reload():
         answer = create(State.key_a_spare, "e2e-reload")
         path, token, sandbox_id = sandbox_path(answer), answer.get("token") or "", answer.get("sandboxId") or ""
         check("reload: the spare key creates a sandbox (control)", 201, answer.status)
-        claims = token_claims(token)
+        # the transfer role accepts only a sandbox the api's ledger holds live: a sandbox of tenant B of its own
+        claims = token_claims(create(State.key_b, "e2e-reload-b").get("token") or "")
         now = int(time.time())
-        transfer_b = mint({**claims, "aud": "sandbox-transfer", "tid": "tenant-b", "sub": "sbx-reload-b",
-                           "jti": secrets.token_hex(8), "iat": now, "exp": now + 600})
+        transfer_b = mint({**claims, "aud": "sandbox-transfer", "jti": secrets.token_hex(8), "iat": now, "exp": now + 600})
         blob_b = drive_admin("POST", "/_test/blobs", {"hostId": "host-b", "contentBase64": base64.b64encode(b"tenant b").decode()}).json() or {}
 
         def transfer_read():

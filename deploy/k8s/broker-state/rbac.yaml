@@ -1,0 +1,24 @@
+# The api role reads and writes the ledger shards: get, list (load at start, label selector
+# app.kubernetes.io/component=sandbox-ledger), create (a tenant's first write to a shard), update (with
+# resourceVersion; a 409 is re-read and retried). Never delete: a shard keeps its tombstones until they expire.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-ledger-writer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-ledger-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-ledger-writer
+subjects:
+  - kind: ServiceAccount
+    name: sandbox-broker-api
+    namespace: sandbox-broker

@@ -1,7 +1,8 @@
 // sbxtool: helpers of the compose test of the sandbox service (standard library only).
 //
 //	sbxtool gen --out DIR [--issuer sandbox.compose] [--kid it-<date>]
-//	    writes a fresh Ed25519 signing key, the public key set, six API keys of two tenants (one limited to a documentation
+//	    writes a fresh Ed25519 signing key, the public key set, one key pair per audience (data, internal, receipt,
+//	    transfer, status: signing/<audience>-signing-key.pem, public/<audience>-public-keys.json), six API keys of two tenants (one limited to a documentation
 //	    source range, one spare key the reload section removes), two drive credentials,
 //	    the tenant file and the fake drive's host file. Nothing of it is ever checked in: DIR is a throwaway folder.
 //	sbxtool mint --key DIR/signing/signing-key.pem --kid KID --claims '{"aud":"sandbox-data",...}' [--alg EdDSA]
@@ -124,6 +125,21 @@ func generate(args []string) {
 	publicJSON, _ := json.MarshalIndent(publicSet, "", "  ")
 	write(filepath.Join(*out, "public", "public-keys.json"), append(publicJSON, '\n'), 0o644)
 	write(filepath.Join(*out, "public", *kid+".pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix}), 0o644)
+
+	// one key per audience (broker 1.1.0, `broker keygen -audiences` layout), all with the same key id: the signing key
+	// signing/<audience>-signing-key.pem and the public set public/<audience>-public-keys.json; the single key above
+	// stays for the runners' 1.0 file (RUNNER_AUTH_PUBLIC_KEYS_FILE) and the negative cases
+	for _, audience := range []string{"data", "internal", "receipt", "transfer", "status"} {
+		audiencePublic, audiencePrivate, err := ed25519.GenerateKey(rand.Reader)
+		must(err)
+		audiencePKCS8, err := x509.MarshalPKCS8PrivateKey(audiencePrivate)
+		must(err)
+		write(filepath.Join(*out, "signing", audience+"-signing-key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: audiencePKCS8}), 0o600)
+		audienceSet, _ := json.MarshalIndent(map[string]any{"keys": []map[string]string{{
+			"kid": *kid, "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": base64.RawURLEncoding.EncodeToString(audiencePublic),
+		}}}, "", "  ")
+		write(filepath.Join(*out, "public", audience+"-public-keys.json"), append(audienceSet, '\n'), 0o644)
+	}
 
 	type key struct{ name, plaintext, id, hash string }
 	keys := map[string]key{}

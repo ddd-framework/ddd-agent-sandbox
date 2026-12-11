@@ -1,8 +1,10 @@
 # Network policy of the broker namespace. Default deny in and out; then:
-#   broker   in:  TCP 8080 from the callers (the ingress pods, or while in-cluster the application pods)
-#            out: TCP 8080 + 8081 to the runner pods; DNS (it resolves the headless runner Service)
+#   broker   in:  TCP 8080 from the callers (the ingress pods, or while in-cluster the application pods), and from
+#                 the transfer pods (the bindings feed)
+#            out: TCP 8080 + 8081 to the runner pods; the Kubernetes API (the ledger ConfigMaps; TCP 443/6443, the
+#                 overlay narrows it to the API server's addresses); DNS (it resolves the headless runner Service)
 #   transfer in:  TCP 8080 from the runner pods only
-#            out: the tenants' drive upstreams; DNS
+#            out: the tenants' drive upstreams; TCP 8080 to the broker (the bindings feed); DNS
 # The overlay of app:agent-sandbox:render-deploy replaces the placeholder namespaces and labels (callers `app`, runner
 # namespace `sandbox`, drive namespace `drive`).
 # With BROKER_INGRESS_LISTEN the ingress port gets a policy of its own that admits only the ingress controller (policies
@@ -35,6 +37,13 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-transfer
+      ports:
+        - protocol: TCP
+          port: 8080
   egress:
     - to:
         - namespaceSelector:
@@ -48,6 +57,15 @@ spec:
           port: 8080
         - protocol: TCP
           port: 8081
+    # the Kubernetes API (ledger ConfigMaps); the overlay replaces the block with the API server's addresses
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
     - to:
         - namespaceSelector:
             matchLabels:
@@ -86,6 +104,13 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: drive
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-broker
       ports:
         - protocol: TCP
           port: 8080

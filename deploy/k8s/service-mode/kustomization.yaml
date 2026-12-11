@@ -1,10 +1,12 @@
 # Kustomize component: the runner pool in service mode. Added by the overlay of
 # app:agent-sandbox:render-deploy when AI.Sandbox.runner.deploy.service.mode is `both` or `service`:
-#   - RUNNER_API_MODE (the overlay sets the value), the public keys from ConfigMap `sandbox-auth-public-keys`
-#     (RUNNER_AUTH_PUBLIC_KEYS_FILE), the issuer check, the internal port 8081 on the pods and the headless Service;
+#   - RUNNER_API_MODE (the overlay sets the value), the broker's public keys per audience from ConfigMap
+#     `sandbox-auth-public-keys` (RUNNER_<DATA|INTERNAL|RECEIPT|STATUS>_PUBLIC_KEYS_FILE), RUNNER_REQUIRE_BOUND_TOKENS=1
+#     (runner-bound tokens, signed status, receipts; the upgrade from 1.0 sets 0 until the broker 1.1.0 runs), the
+#     issuer check, the internal port 8081 on the pods and the headless Service;
 #   - probes on the internal port's /healthz (in service mode /healthz leaves the public port 8080);
 #   - NetworkPolicies: 8080 and 8081 from the broker pods; out only to the transfer role.
-# The overlay generates the ConfigMap `sandbox-auth-public-keys` from the project's public-keys.json and replaces the
+# The overlay generates the ConfigMap `sandbox-auth-public-keys` from the project's `<audience>-public-keys.json` and replaces the
 # placeholders (broker namespace `sandbox-broker`, issuer).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component

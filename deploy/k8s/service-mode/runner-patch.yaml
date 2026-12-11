@@ -18,8 +18,21 @@ spec:
               value: service
             - name: RUNNER_INTERNAL_PORT
               value: "8081"
-            - name: RUNNER_AUTH_PUBLIC_KEYS_FILE
-              value: /etc/sandbox-auth/public-keys.json
+            # one key file per audience the runner verifies (broker keygen -audiences)
+            - name: RUNNER_DATA_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/data-public-keys.json
+            - name: RUNNER_INTERNAL_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/internal-public-keys.json
+            - name: RUNNER_RECEIPT_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/receipt-public-keys.json
+            - name: RUNNER_STATUS_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/status-public-keys.json
+            # "1" once every broker signs per audience and binds its tokens (broker 1.1.0): tokens without runner key
+            # and boot, unsigned status polls and changes without a receipt are refused, and
+            # RUNNER_AUTH_PUBLIC_KEYS_FILE (the single key of 1.0, still read while this is 0) is ignored. During the
+            # upgrade the overlay adds RUNNER_AUTH_PUBLIC_KEYS_FILE for the broker that still runs.
+            - name: RUNNER_REQUIRE_BOUND_TOKENS
+              value: "1"
             - name: RUNNER_AUTH_ISSUER
               value: sandbox
           readinessProbe:

@@ -51,6 +51,9 @@ if [[ ! -f "$SBX_IT_SECRETS/ids.json" ]]; then
   # the containers run as other uids (broker 65534, runner root): the files become readable, the folder stays 0700
   chmod -R a+rX "$SBX_IT_SECRETS"/{public,tenants,signing,drive,fakedrive}
 fi
+# the broker's binding ledger (BROKER_LEDGER=file): written by the broker's uid 65534, kept across its restarts
+mkdir -p "$SBX_IT_SECRETS/ledger"
+chmod 0777 "$SBX_IT_SECRETS/ledger"
 export SBX_IT_KID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["kid"])' "$SBX_IT_SECRETS/ids.json")"
 
 compose() { docker compose -f "$compose_dir/compose.yaml" "$@"; }

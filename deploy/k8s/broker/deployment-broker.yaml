@@ -1,8 +1,9 @@
 # Roles api + edge in one Deployment: control plane (keys, tenants, quotas, token minting) and data-plane
-# edge (token check, route allow-list, unbuffered forwarding to the runner pods). Holds the signing key (Secret
-# `sandbox-signing-key`, never rendered) and the tenant file (ConfigMap, key hashes only). It polls every runner every
-# 2 s, so a restart loses nothing; after a start it answers create with 503 UNAVAILABLE + Retry-After
-# until it has polled every runner once. A change of the tenant file (a revoked key) needs no restart: the broker
+# edge (token check, route allow-list, unbuffered forwarding to the runner pods). Holds one signing key per audience
+# (Secret `sandbox-signing-keys`, never rendered: data, internal, receipt, transfer, status; `broker keygen -audiences`)
+# and the tenant file (ConfigMap, key hashes only). Every binding is written to the ledger (ConfigMaps in the state
+# namespace `sandbox-broker-state`, deploy/k8s/broker-state/) before the broker answers; after a start it answers 503
+# until every ledger shard is loaded and it has polled every runner once (signed status: runner key and boot id). A change of the tenant file (a revoked key) needs no restart: the broker
 # reloads it within BROKER_TENANTS_RELOAD_INTERVAL (default 3s) once the kubelet has updated the volume; an invalid file
 # is refused and the previous one stays (broker/README.md "Reload").
 #
@@ -31,8 +32,9 @@ spec:
         app.kubernetes.io/name: sandbox-broker
         app.kubernetes.io/component: api-edge
     spec:
-      serviceAccountName: sandbox-broker
-      automountServiceAccountToken: false
+      # the ledger: the api reads and writes ConfigMaps of the state namespace with this account's token (only there)
+      serviceAccountName: sandbox-broker-api
+      automountServiceAccountToken: true
       enableServiceLinks: false
       terminationGracePeriodSeconds: 70   # an event long-poll lasts up to 60 s
       securityContext:
@@ -57,15 +59,56 @@ spec:
               value: ":8080"
             - name: BROKER_TENANTS_FILE
               value: /etc/sandbox-broker/tenants.yaml
-            - name: BROKER_PUBLIC_KEYS_FILE
-              value: /etc/sandbox-auth/public-keys.json
-            - name: BROKER_SIGNING_KEY_FILE
-              value: /run/secrets/sandbox-signing/signing-key.pem
-            - name: BROKER_SIGNING_KEY_ID
+            - name: BROKER_DATA_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/data-signing-key.pem
+            - name: BROKER_DATA_SIGNING_KEY_ID
               valueFrom:
                 secretKeyRef:
-                  name: sandbox-signing-key
-                  key: signing-key-id
+                  name: sandbox-signing-keys
+                  key: data-key-id
+            - name: BROKER_DATA_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/data-public-keys.json
+            - name: BROKER_INTERNAL_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/internal-signing-key.pem
+            - name: BROKER_INTERNAL_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-keys
+                  key: internal-key-id
+            - name: BROKER_INTERNAL_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/internal-public-keys.json
+            - name: BROKER_RECEIPT_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/receipt-signing-key.pem
+            - name: BROKER_RECEIPT_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-keys
+                  key: receipt-key-id
+            - name: BROKER_RECEIPT_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/receipt-public-keys.json
+            - name: BROKER_TRANSFER_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/transfer-signing-key.pem
+            - name: BROKER_TRANSFER_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-keys
+                  key: transfer-key-id
+            - name: BROKER_TRANSFER_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/transfer-public-keys.json
+            - name: BROKER_STATUS_SIGNING_KEY_FILE
+              value: /run/secrets/sandbox-signing/status-signing-key.pem
+            - name: BROKER_STATUS_SIGNING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-signing-keys
+                  key: status-key-id
+            - name: BROKER_STATUS_PUBLIC_KEYS_FILE
+              value: /etc/sandbox-auth/status-public-keys.json
+            # the binding ledger: ConfigMaps in the state namespace (deploy/k8s/broker-state/)
+            - name: BROKER_LEDGER
+              value: configmap
+            - name: BROKER_LEDGER_NAMESPACE
+              value: sandbox-broker-state
             # the transfer role as the runners reach it (they have no DNS: an address the overlay pins, see the renderer)
             - name: BROKER_TRANSFER_URL
               value: http://sandbox-transfer.sandbox-broker.svc:8080
@@ -113,8 +156,16 @@ spec:
             name: sandbox-auth-public-keys
         - name: signing-key
           secret:
-            secretName: sandbox-signing-key
+            secretName: sandbox-signing-keys
             defaultMode: 0400
             items:
-              - key: signing-key.pem
-                path: signing-key.pem
+              - key: data-signing-key.pem
+                path: data-signing-key.pem
+              - key: internal-signing-key.pem
+                path: internal-signing-key.pem
+              - key: receipt-signing-key.pem
+                path: receipt-signing-key.pem
+              - key: transfer-signing-key.pem
+                path: transfer-signing-key.pem
+              - key: status-signing-key.pem
+                path: status-signing-key.pem
