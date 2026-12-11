@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -843,6 +844,152 @@ func TestLedgerFullShardOfExpiredTombstonesIsPrunedBeforeACreate(t *testing.T) {
 	stored, found, err := h.store.Get(context.Background(), name)
 	if err != nil || !found || strings.Contains(string(stored.Data), until) {
 		t.Fatalf("the store still keeps the expired tombstones (found %v, error %v)", found, err)
+	}
+}
+
+// seedFullTombstoneShard puts shard 3 of alpha in the store and in memory: tombstones until it reaches 80 %, every
+// one ending at expiredUntil, then (keptBytes > 0) tombstones ending an hour later until they alone take keptBytes of
+// the shard. It answers the shard's name.
+func seedFullTombstoneShard(t *testing.T, h *harness, frozen time.Time, keptBytes int) string {
+	t.Helper()
+	expiredUntil := frozen.Add(ledgerTombstoneLifetime).UTC().Format(time.RFC3339)
+	keptUntil := frozen.Add(ledgerTombstoneLifetime + time.Hour).UTC().Format(time.RFC3339)
+	released := frozen.UTC().Format(time.RFC3339)
+	shard := LedgerShard{Epoch: 1}
+	for len(mustJSON(shard)) < keptBytes {
+		shard.Tombstones = append(shard.Tombstones, LedgerTombstone{SandboxID: newSandboxID(), ReleasedAt: released, Until: keptUntil})
+	}
+	for len(mustJSON(shard)) < shardAlertBytes {
+		shard.Tombstones = append(shard.Tombstones, LedgerTombstone{SandboxID: newSandboxID(), ReleasedAt: released, Until: expiredUntil})
+	}
+	name := ledgerShardName("alpha", 3)
+	payload, err := h.store.Encode(name, mustJSON(shard), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Put(context.Background(), name, payload, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.broker.ledger.refreshShard(context.Background(), "alpha", 3, name); err != nil {
+		t.Fatal(err)
+	}
+	if !h.broker.ledger.tenantFull("alpha") {
+		t.Fatal("the fixture shard is not full")
+	}
+	return name
+}
+
+// frozenLedgerClock freezes the ledger's clock; the offset moves it.
+func frozenLedgerClock(t *testing.T, h *harness) (time.Time, *atomic.Int64) {
+	var offset atomic.Int64
+	frozen := time.Now()
+	h.broker.ledger.now = func() time.Time { return frozen.Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { offset.Add(int64(time.Hour * 24)) })
+	return frozen, &offset
+}
+
+// Concurrent creates of a full tenant prune its shard once: the others find it pruned under the shard's write lock and
+// write nothing.
+func TestLedgerPruneOfAFullShardWritesOnceUnderConcurrentCreates(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	frozen, offset := frozenLedgerClock(t, h)
+	seedFullTombstoneShard(t, h, frozen, 0)
+	offset.Store(int64(ledgerTombstoneLifetime + time.Second))
+	writes := len(h.store.writeSizes())
+	var group sync.WaitGroup
+	for range 16 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			if err := h.broker.ledger.pruneFullShards(context.Background(), "alpha"); err != nil {
+				t.Errorf("prune: %v", err)
+			}
+		}()
+	}
+	group.Wait()
+	if got := len(h.store.writeSizes()) - writes; got != 1 {
+		t.Fatalf("16 concurrent prunes of one full shard wrote %d times, want 1", got)
+	}
+	if h.broker.ledger.tenantFull("alpha") {
+		t.Fatal("the pruned shard still counts as full")
+	}
+	// nothing expired any more: a further prune neither writes nor fails
+	if err := h.broker.ledger.pruneFullShards(context.Background(), "alpha"); err != nil || len(h.store.writeSizes())-writes != 1 {
+		t.Fatalf("a prune without expired tombstones: %v, %d writes", err, len(h.store.writeSizes())-writes)
+	}
+}
+
+// A full shard whose expired tombstones do not bring it below 80 % is not written: the create stays refused and the
+// tenant's write budget is not spent on it.
+func TestLedgerFullShardThatStaysFullIsNotRewritten(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	frozen, offset := frozenLedgerClock(t, h)
+	seedFullTombstoneShard(t, h, frozen, shardAlertBytes)
+	// a few expired tombstones on top of a shard the kept ones fill alone
+	h.broker.ledger.mutex.Lock()
+	state := h.broker.ledger.tenant["alpha"].shards[3]
+	state.committed.Tombstones = append(state.committed.Tombstones, LedgerTombstone{SandboxID: newSandboxID(),
+		ReleasedAt: frozen.UTC().Format(time.RFC3339), Until: frozen.Add(ledgerTombstoneLifetime).UTC().Format(time.RFC3339)})
+	h.broker.ledger.mutex.Unlock()
+	offset.Store(int64(ledgerTombstoneLifetime + time.Second))
+	writes := len(h.store.writeSizes())
+	for range 5 {
+		expectError(t, h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "alpha-full"}), 503, "CAPACITY_EXHAUSTED")
+	}
+	if got := len(h.store.writeSizes()) - writes; got != 0 {
+		t.Fatalf("refused creates on a shard that stays full wrote the ledger %d times", got)
+	}
+}
+
+// Another replica pruned the shard already (this replica's copy is stale): the prune's compare-and-set conflicts, the
+// fresh read keeps no expired tombstone, nothing more is written for it and the create binds.
+func TestLedgerPruneAfterAnotherReplicaPrunedWritesNothing(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	frozen, offset := frozenLedgerClock(t, h)
+	name := seedFullTombstoneShard(t, h, frozen, 0)
+	stored, _, err := h.store.Get(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Put(context.Background(), name, mustJSON(LedgerShard{Epoch: 1, Entries: []LedgerEntry{}, Tombstones: []LedgerTombstone{}}), stored.Version); err != nil {
+		t.Fatal(err)
+	}
+	offset.Store(int64(ledgerTombstoneLifetime + time.Second))
+	writes := len(h.store.writeSizes())
+	if created := h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "alpha-stale"}); created.status != 201 {
+		t.Fatalf("create after another replica pruned: %d %s", created.status, created.raw)
+	}
+	// only the create's own binding was written
+	if got := len(h.store.writeSizes()) - writes; got != 1 {
+		t.Fatalf("%d ledger writes, want 1 (the binding)", got)
+	}
+}
+
+// A prune without room in the tenant's write budget fails closed: nothing written, the create refused.
+func TestLedgerPruneWithoutWriteBudgetFailsClosed(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2, tenantYAML: func(keys map[string]testKey) string {
+		return strings.Replace(defaultTenants(keys), "maxExecSeconds: 1800}", "maxExecSeconds: 1800, ledgerWriteBytesPerMinute: 65536}", 1)
+	}})
+	frozen, offset := frozenLedgerClock(t, h)
+	name := seedFullTombstoneShard(t, h, frozen, 0)
+	offset.Store(int64(ledgerTombstoneLifetime + time.Second))
+	h.broker.ledger.mutex.RLock()
+	held := h.broker.ledger.tenant["alpha"]
+	h.broker.ledger.mutex.RUnlock()
+	if wait := h.broker.ledger.admit("alpha", held, 64<<10); wait != 0 {
+		t.Fatalf("the budget fixture waited %v", wait)
+	}
+	writes := len(h.store.writeSizes())
+	expectError(t, h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "alpha-budget"}), 503, "CAPACITY_EXHAUSTED")
+	if got := len(h.store.writeSizes()) - writes; got != 0 {
+		t.Fatalf("a prune without budget wrote the ledger %d times", got)
+	}
+	var budgetError *ledgerBudgetError
+	if err := h.broker.ledger.pruneFullShards(context.Background(), "alpha"); !errors.As(err, &budgetError) {
+		t.Fatalf("a prune without budget answered %v", err)
+	}
+	if stored, _, _ := h.store.Get(context.Background(), name); len(stored.Data) < shardAlertBytes {
+		t.Fatal("the shard was changed without budget")
 	}
 }
 

@@ -476,28 +476,40 @@ func hasExpiredTombstones(shard *LedgerShard, now time.Time) bool {
 // errNothingToPrune aborts a prune write whose shard (read afresh) keeps no expired tombstone any more.
 var errNothingToPrune = errors.New("the ledger shard keeps no expired tombstone")
 
-// pruneFullShards rewrites every shard of the tenant at or above 80 % of 64 KiB that keeps expired tombstones, without
-// them (compare-and-set like every mutation, its size recomputed). Tombstones are otherwise pruned only by a mutation
-// of their own shard, and a create is refused on a full shard before it mutates anything: a shard full of expired
-// tombstones and without a live binding would refuse the tenant's creates for good. Called before the capacity check
-// of a create; a failed prune (store, budget) leaves the shard as it is and the create refused.
+// pruneFullShards rewrites every shard of the tenant at or above 80 % of 64 KiB whose expired tombstones, once
+// dropped, bring it below 80 %, without them (compare-and-set like every mutation, its size recomputed). Tombstones are
+// otherwise pruned only by a mutation of their own shard, and a create is refused on a full shard before it mutates
+// anything: a shard full of expired tombstones and without a live binding would refuse the tenant's creates for good.
+// A shard that stays full after the prune is not written (the write would spend the tenant's write budget and the
+// create would be refused anyway; the next mutation of the shard prunes it). Called before the capacity check of a
+// create, only for a full tenant; it writes nothing when no full shard keeps expired tombstones. A failed prune
+// (store, budget) leaves the shard as it is and the create refused.
 func (ledger *Ledger) pruneFullShards(ctx context.Context, tenant string) error {
 	if !ledger.ready() {
 		return errLedgerNotLoaded
 	}
 	now := ledger.now()
-	var indexes []int
+	type pruneCandidate struct {
+		index   int
+		shard   LedgerShard
+		version string
+	}
+	var candidates []pruneCandidate
 	ledger.mutex.RLock()
 	if held := ledger.tenant[tenant]; held != nil {
 		for index, state := range held.shards {
 			if state != nil && state.payloadBytes >= shardAlertBytes && hasExpiredTombstones(&state.committed, now) {
-				indexes = append(indexes, index)
+				candidates = append(candidates, pruneCandidate{index: index, shard: state.committed.clone(), version: state.version})
 			}
 		}
 	}
 	ledger.mutex.RUnlock()
 	var failed error
-	for _, index := range indexes {
+	for _, candidate := range candidates {
+		index := candidate.index
+		if !ledger.prunedBelowAlert(ledgerShardName(tenant, index), candidate.shard, candidate.version, now) {
+			continue
+		}
 		_, err := ledger.mutateShard(ctx, tenant, index, false, func(shard *LedgerShard, now time.Time) error {
 			if !hasExpiredTombstones(shard, now) {
 				return errNothingToPrune
@@ -512,6 +524,22 @@ func (ledger *Ledger) pruneFullShards(ctx context.Context, tenant string) error 
 		}
 	}
 	return failed
+}
+
+// prunedBelowAlert: the shard (a copy), without its expired tombstones, encodes below 80 % of 64 KiB. An encoding error
+// answers true: the write path reports it.
+func (ledger *Ledger) prunedBelowAlert(name string, shard LedgerShard, version string, now time.Time) bool {
+	shard.Epoch = ledgerEpoch
+	pruneTombstones(&shard, now)
+	data, err := json.Marshal(shard)
+	if err != nil {
+		return true
+	}
+	payload, err := ledger.store.Encode(name, data, version)
+	if err != nil {
+		return true
+	}
+	return len(payload) < shardAlertBytes
 }
 
 // observeShardsLocked: the largest shard of every tenant (metric, capacity).

@@ -9,8 +9,10 @@
 - fix(broker): a ledger shard at 80 % that keeps only expired tombstones no longer refuses the tenant's creates for
   good (`503 CAPACITY_EXHAUSTED`, reason `LEDGER_SHARD_FULL`). Tombstones were pruned only by a mutation of their own
   shard, and the create was refused before it mutated anything, so a full shard without a live binding was never
-  written again. A create now rewrites each full shard of its tenant that keeps expired tombstones without them
-  (compare-and-set, size recomputed) before its capacity check. **No host step.**
+  written again. A create of a full tenant now rewrites each full shard whose expired tombstones, once dropped, bring it below
+  80 %, without them (compare-and-set, size recomputed) before its capacity check. A shard that would stay full is not
+  written (no write budget spent on a create that is refused anyway), concurrent creates prune a shard once, and a
+  prune that fails (store, write budget) leaves the create refused. **No host step.**
 
 ### Documentation
 

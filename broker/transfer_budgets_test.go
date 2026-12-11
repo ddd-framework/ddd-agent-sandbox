@@ -683,3 +683,69 @@ func TestTransferLoweredByteBudgetHoldsForOldStreams(t *testing.T) {
 	<-outcomes
 	fixture.expectNoStreams()
 }
+
+// a stream of a tenant that a reload removed from the file keeps its bucket's rate (no zero rate that would stall or
+// spin its throttled chunks) and still moves.
+func TestTransferStreamOfARemovedTenantKeepsItsBucketRate(t *testing.T) {
+	drive := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		chunk := bytes.Repeat([]byte("r"), 16<<10)
+		for {
+			if _, err := writer.Write(chunk); err != nil {
+				return
+			}
+			writer.(http.Flusher).Flush()
+			select {
+			case <-request.Context().Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	})
+	fixture := newTransferFixture(t, drive, "{transferBytesPerMinute: 4194304}", "", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	outcome := make(chan transferOutcome, 1)
+	go func() { outcome <- fixture.do(fixture.request(ctx, "tenant-a", http.MethodGet, "blobs/removed", nil)) }()
+	fixture.waitForStreams("tenant-a", 1)
+	content := fixture.content("", "")
+	start, end := strings.Index(content, "  - id: tenant-a"), strings.Index(content, "  - id: tenant-b")
+	file, err := fixture.broker.checkTenantFile([]byte(content[:start]+content[end:]), nil, fixture.broker.tenantFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.broker.tenants.Store(file)
+	if got := fixture.broker.currentTransferBytesPerMinute("tenant-a"); got != 0 {
+		t.Fatalf("a removed tenant's limit: %d", got)
+	}
+	// past the bucket's 4 MiB the stream is throttled at 4 MiB per minute (about 70 KiB per second): it keeps moving
+	tenantBytes := func() float64 {
+		registry := fixture.broker.metrics
+		registry.mutex.Lock()
+		defer registry.mutex.Unlock()
+		total := 0.0
+		for series, value := range registry.transferBytes {
+			if strings.Contains(series, "tenant-a") {
+				total += value
+			}
+		}
+		return total
+	}
+	for deadline := time.Now().Add(20 * time.Second); tenantBytes() < 4<<20+256<<10; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the removed tenant's stream stalled at %v bytes", tenantBytes())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := fixture.metric(throttledOf, "tenant", "tenant-a"); got < 1 {
+		t.Fatalf("the stream was never throttled: %v", got)
+	}
+	fixture.broker.transfers.mutex.Lock()
+	rate := fixture.broker.transfers.buckets["tenant-a"].perMinute
+	fixture.broker.transfers.mutex.Unlock()
+	if rate != 4<<20 {
+		t.Fatalf("the removed tenant's bucket runs at %v bytes per minute, want its last limit", rate)
+	}
+	cancel()
+	<-outcome
+	fixture.expectNoStreams()
+}

@@ -107,7 +107,8 @@ Every role (`api`, `edge`, `transfer`) reads the file at start and reloads it wi
   new ones; `revokeOlder` or a release end a sandbox's tokens sooner). Sandboxes already bound keep the limits of their
   bind and end by idle timeout, lifetime or release.
 - **A tenant removed from the file** is treated like any unknown tenant: its keys answer `401`, its data tokens
-  `404 SANDBOX_NOT_FOUND` at the edge, its transfers `403 TRANSFER_REFUSED`. The broker does not release its
+  `404 SANDBOX_NOT_FOUND` at the edge, its transfers `403 TRANSFER_REFUSED` (streams already open run on at the
+  tenant's last byte rate until they end or reach `transferMaxSeconds`). The broker does not release its
   sandboxes: they stay bound (and count in `sandbox_broker_live_sandboxes`) until their idle timeout or lifetime ends;
   adding the tenant again within that time finds them by workspace key. To end them at once, release them
   (`DELETE /v1/sandboxes/{id}`) before removing the tenant.
@@ -239,9 +240,12 @@ write fails releases nothing on the runner).
   tombstones[]}`. One shard is written per mutation with compare-and-swap (`resourceVersion`; a `409` re-reads the
   shard and applies the change again, with jittered back-off). A shard is at most 64 KiB: a larger write is refused
   whole (`503 CAPACITY_EXHAUSTED`, never cut); a shard at 80 % answers the tenant's creates
-  `503 CAPACITY_EXHAUSTED` (reason `LEDGER_SHARD_FULL`), other tenants are unaffected. Before that check a create
-  rewrites each full shard of its tenant that keeps expired tombstones without them (compare-and-set, size
-  recomputed): a shard full of expired tombstones and without a live binding would otherwise never be written again.
+  `503 CAPACITY_EXHAUSTED` (reason `LEDGER_SHARD_FULL`), other tenants are unaffected. Before that check a create of a
+  full tenant rewrites each full shard whose expired tombstones, once dropped, bring it below 80 %, without them
+  (compare-and-set, size recomputed; one write per shard, concurrent creates find it pruned): a shard full of expired
+  tombstones and without a live binding would otherwise never be written again. A shard that would stay full is not
+  written, and nothing is written while no full shard keeps an expired tombstone. The prune counts against the write
+  budget; a prune that fails (store, budget) leaves the create refused.
 - **Write budget**: `limits.ledgerWriteBytesPerMinute` (4 MiB) in a sliding minute; above it a create, PATCH or
   revocation answers `429 LEDGER_BUDGET` with `Retry-After`. A release is never refused: it waits for room without
   holding its shard (other writes of the shard are answered meanwhile).
