@@ -64,17 +64,9 @@
             ]
         },
         {
-            "key": "AI.Sandbox.runner.deploy.service.publicKeysFile must be {\"keys\": [{\"kid\", \"x\" or \"publicKey\"}]}",
-            "text": "AI.Sandbox.runner.deploy.service.publicKeysFile must be {\"keys\": [{\"kid\", \"x\" or \"publicKey\"}]}",
-            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; the public keys file has the wrong format; the JSON shape in braces is literal code. Keep the setting name and the JSON fragment untranslated.",
-            "origins": [
-                "SandboxDeployRenderService::renderServiceMode"
-            ]
-        },
-        {
-            "key": "AI.Sandbox.runner.deploy.service.publicKeysFile: every key needs a kid and no private part",
-            "text": "AI.Sandbox.runner.deploy.service.publicKeysFile: every key needs a kid and no private part",
-            "hint": "Deployment renderer of the sandbox service (operators only, console command that writes the Kubernetes manifests for the AI agent's sandbox workspaces): error message shown when the configuration is refused before anything is written; each entry of the public keys file needs a key id (kid) and must not contain a private key. Keep the setting name and 'kid' untranslated.",
+            "key": "AI.Sandbox.runner.deploy.service.publicKeysFile is the single key of 1.0: since 2.0 the service signs per audience; set publicKeysDirectory (broker keygen -audiences) and, for the upgrade window only, legacyPublicKeysFile",
+            "text": "AI.Sandbox.runner.deploy.service.publicKeysFile is the single key of 1.0: since 2.0 the service signs per audience; set publicKeysDirectory (broker keygen -audiences) and, for the upgrade window only, legacyPublicKeysFile",
+            "hint": "Shown to an operator by app:agent-sandbox:render-deploy when the service config still names the single 1.0 public key file; the release 2.0 needs per-audience key files instead.",
             "origins": [
                 "SandboxDeployRenderService::renderServiceMode"
             ]
