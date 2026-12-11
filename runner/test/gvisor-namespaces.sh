@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The runner's tests under gVisor, as the runner runs in its pod: root inside the gVisor sandbox with only SETUID,
 # SETGID and KILL and no_new_privs (allowPrivilegeEscalation: false). The session-namespace tests (sandbox_test.go:
-# W-S1, W-S4, W-S6, W-S7, W-S9) must run here, not skip (RUNNER_TEST_REQUIRE_NAMESPACES=1). Docker's default seccomp refuses user namespaces, so the image build skips
+# W-S1, W-S4, W-S6, W-S7, W-S8, W-S9) must run here, not skip (RUNNER_TEST_REQUIRE_NAMESPACES=1). Docker's default seccomp refuses user namespaces, so the image build skips
 # them; gVisor implements them itself.
 #
 #   runner/test/gvisor-namespaces.sh [go test arguments…]     (default: -run 'Sandbox|WS|Release|Wipe' -count=1)

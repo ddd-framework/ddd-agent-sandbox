@@ -3,7 +3,7 @@ package main
 // Tests of the session namespaces (sandbox.go). The allowlist tests run anywhere. The namespace tests need a root
 // runner that may create user namespaces: they run in the image build (where Docker's seccomp may refuse that: then
 // they skip) and on gVisor (runner/test/gvisor-namespaces.sh sets RUNNER_TEST_REQUIRE_NAMESPACES=1, so a refusal
-// fails). They follow the residue tests W-S1, W-S4, W-S6, W-S7 and W-S9 (extra mount) of the plan.
+// fails). They follow the residue tests W-S1, W-S4, W-S6, W-S7, W-S8 and W-S9 (extra mount) of the plan.
 
 import (
 	"encoding/json"
@@ -446,4 +446,53 @@ func TestWS6ProbeFindingBreaksRunner(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "left-after-wipe") {
 		t.Fatalf("the probe must find the entry: %v", err)
 	}
+}
+
+// TestWS8FusePerBind: a session reads a mount file through the placeholder FUSE; the next session gets a new holder
+// process in its own namespaces and sees none of the first session's mounts.
+func TestWS8FusePerBind(t *testing.T) {
+	tr := namespaceTestRunner(t, func(config *Config) {
+		config.DriveFuse = true
+		config.DriveStateDir = filepath.Join(filepath.Dir(config.SessionRoot), "drive-state")
+		config.DriveSocket = filepath.Join(filepath.Dir(config.SessionRoot), "drive.sock")
+		config.DriveThresholdBytes = 1 << 10
+	})
+	first, answer := tr.claimDrive(driveClaimBody())
+	if len(answer["drive"].(map[string]any)["needBlobs"].([]any)) != 3 {
+		t.Fatalf("claim answer: %v", answer)
+	}
+	for _, content := range []string{"alpha\n", "print(1)\n", "read me\n"} {
+		tr.putBlob(first, content)
+	}
+	if status, materialized := tr.call("POST", "/v1/sessions/"+first+"/drive/materialize", map[string]any{"items": []any{}}); status != http.StatusOK {
+		t.Fatalf("materialize: %d %v", status, materialized)
+	}
+	_, driveStatus := tr.call("GET", "/v1/sessions/"+first+"/drive/status", nil)
+	if filesystem, _ := driveStatus["mountFilesystem"].(string); filesystem != "fuse" {
+		if os.Getenv("RUNNER_TEST_REQUIRE_NAMESPACES") == "1" {
+			t.Fatalf("the placeholder FUSE did not mount in the session: %v", driveStatus["mountFilesystem"])
+		}
+		t.Skipf("no FUSE here: %v", driveStatus["mountFilesystem"])
+	}
+	if got := tr.shellOut(first, "cat drivespaces/library/readme.md"); got != "read me" {
+		t.Fatalf("read through FUSE: %q", got)
+	}
+	sessionA, _ := tr.runner.Session(first)
+	holderA := sessionA.fuse.holderPID
+	if status, answer := tr.call("DELETE", "/v1/sessions/"+first, nil); status != http.StatusOK {
+		t.Fatalf("release: %d %v", status, answer)
+	}
+	if err := syscall.Kill(holderA, 0); err == nil {
+		t.Fatalf("the holder %d of the first session survived its release", holderA)
+	}
+	body := driveClaimBody()
+	body["mounts"] = []map[string]any{}
+	second, _ := tr.claimDrive(body)
+	if got := tr.shellOut(second, "ls -A drivespaces 2>/dev/null | wc -l; cat drivespaces/library/readme.md 2>&1 >/dev/null | wc -l"); got != "0\n1" {
+		t.Fatalf("the next session sees mounts of the first: %q", got)
+	}
+	if sessionB, _ := tr.runner.Session(second); sessionB.fuse != nil && sessionB.fuse.holderPID == holderA {
+		t.Fatal("the next session uses the holder of the first")
+	}
+	tr.call("DELETE", "/v1/sessions/"+second, nil)
 }
