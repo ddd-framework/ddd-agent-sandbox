@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.1
 
 - fix(runner): the runner starts on gVisor runsc release-20261102.0. Runner 2.0.0 exited with code 2 at every start
   there (`start check: probe as uid …: session init: loopback: inappropriate ioctl for device`): that release answers
