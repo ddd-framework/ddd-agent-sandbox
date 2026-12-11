@@ -29,7 +29,9 @@ order of rollout. The steps, in order: `docs/operations.md` "Upgrade to 1.1". Th
   most 64 KiB per tenant, a write budget `limits.ledgerWriteBytesPerMinute` (4 MiB, `429 LEDGER_BUDGET`), expiry-only
   changes coalesced, receipts with anti-rollback, tombstones, `503 LEDGER_UNAVAILABLE`, `CAPACITY_EXHAUSTED`
   `LEDGER_SHARD_FULL`; the transfer role reads the api's bindings feed (`BROKER_API_URL`, `GET /internal/v1/bindings`)
-  and refuses a released sandbox's token; a view older than 5 s answers `503 ROUTING_STALE`. Metrics
+  and refuses a released sandbox's token (a binding the view does not know yet, or a stale view, fetches the feed once
+  before deciding); a view older than 5 s answers `503 ROUTING_STALE`. A sandbox whose runner left the table answers
+  `410 SANDBOX_GONE` on the control plane as on the edge. Metrics
   `sandbox_broker_ledger_*`, `sandbox_runner_suspect`, `sandbox_broker_routing_feed_age_seconds`.
 - feat(broker): per-tenant transfer budgets: `limits.transferStreams` (8), `limits.transferBytesPerMinute` (2 GiB),
   `limits.transferMaxSeconds` (1800), a minimum rate of 16 KiB per 60 s, `BROKER_TRANSFER_STREAMS_PER_REPLICA` (64);
