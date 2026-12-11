@@ -10,7 +10,7 @@ package main
 // Every audience has its own broker key (RUNNER_<DATA|INTERNAL|RECEIPT|STATUS>_PUBLIC_KEYS_FILE); a token verifies
 // only with its audience's keys. Data and internal tokens carry the runner's fingerprint (rk) and boot id (boot): a
 // token bound to another runner is refused; one without them is refused under RUNNER_REQUIRE_BOUND_TOKENS=1 and
-// accepted otherwise (a broker before 1.1.0, during the upgrade). The 1.0 key file RUNNER_AUTH_PUBLIC_KEYS_FILE
+// accepted otherwise (a broker before 2.0.0, during the upgrade). The 1.0 key file RUNNER_AUTH_PUBLIC_KEYS_FILE
 // verifies every audience only while RUNNER_REQUIRE_BOUND_TOKENS is not 1.
 //
 // A receipt (audience sandbox-receipt) is the broker's ledger entry of the binding with its version; bind and every
@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -105,8 +106,32 @@ func loadServiceAuth(config Config) (*serviceAuth, error) {
 			return nil, err
 		}
 		auth.legacy = set
+		// the upgrade window: the broker that still runs signs every audience with its single key, so each
+		// audience's set also takes the legacy keys (else the old broker's tokens fail once the audience files exist)
+		for audience, audienceSet := range auth.audiences {
+			merged, err := mergeKeySets(audienceSet, set)
+			if err != nil {
+				return nil, fmt.Errorf("%s and RUNNER_AUTH_PUBLIC_KEYS_FILE: %w", audienceKeysVariable(audience), err)
+			}
+			auth.audiences[audience] = merged
+		}
 	}
 	return auth.complete(), nil
+}
+
+// mergeKeySets answers a set with the keys of both; a key id in both with different keys is refused.
+func mergeKeySets(first, second *keySet) (*keySet, error) {
+	merged := &keySet{keys: map[string]ed25519.PublicKey{}, dummy: first.dummy}
+	for keyID, key := range first.keys {
+		merged.keys[keyID] = key
+	}
+	for keyID, key := range second.keys {
+		if existing, listed := merged.keys[keyID]; listed && !existing.Equal(key) {
+			return nil, fmt.Errorf("kid %q names two different keys", keyID)
+		}
+		merged.keys[keyID] = key
+	}
+	return merged, nil
 }
 
 // newLegacyServiceAuth: one key set for every audience, binding not required (tests, the 1.0 configuration).

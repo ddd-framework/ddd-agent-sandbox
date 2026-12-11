@@ -84,6 +84,12 @@ func main() {
 			logger.Error("configuration invalid", "error", err.Error())
 			os.Exit(2)
 		}
+		if !config.RequireBoundTokens {
+			// the upgrade window only: never left on in production (the status and the broker's metric show it too)
+			logger.Warn("RUNNER_REQUIRE_BOUND_TOKENS=0: tokens without runner binding, unsigned status polls and binds "+
+				"without a receipt are accepted; set 1 once every broker signs per audience (docs/operations.md)",
+				"legacyKeyFile", config.AuthPublicKeysFile != "")
+		}
 	}
 	// session namespaces: planned once, then proven by a start check (a namespace set and the probe); a runner that
 	// cannot give its sessions their own namespaces does not start (RUNNER_SESSION_NAMESPACES=0 for development only)

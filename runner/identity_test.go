@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // audienceSigners: one broker key per audience.
@@ -331,5 +332,57 @@ func TestRunnerAudienceKeyConfig(t *testing.T) {
 	t.Setenv("RUNNER_REQUIRE_BOUND_TOKENS", "yes")
 	if err := loadServiceConfig(&Config{APIMode: ModeService, Port: "8080"}); err == nil {
 		t.Fatal("RUNNER_REQUIRE_BOUND_TOKENS=yes accepted")
+	}
+}
+
+// The upgrade window: the runner holds the key files per audience AND the 1.0 key file while the old broker still
+// runs; that broker signs every audience with its single key. Its unbound tokens verify (each audience set takes the
+// legacy keys); the new broker's audience keys verify too; RUNNER_REQUIRE_BOUND_TOKENS=1 drops the legacy key; a key
+// id that names two different keys refuses the start.
+func TestRunnerUpgradeWindowAcceptsTheOldBrokersKey(t *testing.T) {
+	directory := t.TempDir()
+	writeKeys := func(name string, signer *testSigner) string {
+		content, _ := json.Marshal(map[string]any{"keys": []map[string]any{{"kid": signer.keyID, "x": base64.RawURLEncoding.EncodeToString(signer.public)}}})
+		file := filepath.Join(directory, name)
+		os.WriteFile(file, content, 0o644)
+		return file
+	}
+	legacy := newTestSigner(t, "broker-1.0")
+	signers := newAudienceSigners(t)
+	config := Config{APIMode: ModeService, AuthPublicKeysFile: writeKeys("public-keys.json", legacy), AudienceKeysFiles: map[string]string{}}
+	for audience, signer := range signers {
+		config.AudienceKeysFiles[audience] = writeKeys(audience+".json", signer)
+	}
+	auth, err := loadServiceAuth(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, audience := range verifiedAudiences {
+		oldToken := legacy.token(audience, "sb_1", func(claims map[string]any) { claims["iss"] = "" })
+		if _, refusal := auth.verifyBound(oldToken, audience, "", time.Now()); refusal != nil {
+			t.Fatalf("%s: the old broker's token is refused in the upgrade window: %v", audience, refusal.Code)
+		}
+		newToken := signers[audience].token(audience, "sb_1", nil)
+		if _, refusal := auth.verify(newToken, audience, "", time.Now()); refusal != nil {
+			t.Fatalf("%s: the audience key is refused in the upgrade window: %v", audience, refusal.Code)
+		}
+	}
+	// a key of one audience still verifies no other audience (the legacy key verifies all of them by design)
+	if _, refusal := auth.verify(signers[AudienceStatus].token(AudienceInternal, "sb_1", nil), AudienceInternal, "", time.Now()); refusal == nil {
+		t.Fatal("a status key verifies an internal token")
+	}
+	config.RequireBoundTokens = true
+	auth, err = loadServiceAuth(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := auth.verify(legacy.token(AudienceInternal, "sb_1", nil), AudienceInternal, "", time.Now()); refusal == nil {
+		t.Fatal("the 1.0 key verifies under RUNNER_REQUIRE_BOUND_TOKENS=1")
+	}
+	config.RequireBoundTokens = false
+	clash := newTestSigner(t, signers[AudienceData].keyID)
+	config.AuthPublicKeysFile = writeKeys("clash.json", clash)
+	if _, err := loadServiceAuth(config); err == nil {
+		t.Fatal("a key id naming two keys is accepted")
 	}
 }

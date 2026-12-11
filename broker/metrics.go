@@ -193,6 +193,12 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 			}
 		}
 		writeSeries(&builder, "sandbox_runner_suspect", "gauge", "Runners marked suspect (changed key, unsigned status after a signed one, a receipt that does not match the ledger); never offered for a bind.", suspect)
+		unbound := map[string]float64{}
+		unboundCounts := broker.table.unboundCounts()
+		for _, name := range tenants.poolNames {
+			unbound[labels("pool", name)] = float64(unboundCounts[name])
+		}
+		writeSeries(&builder, "sandbox_runner_accepts_unbound_tokens", "gauge", "Verified runners that accept tokens without runner binding (RUNNER_REQUIRE_BOUND_TOKENS=0): the upgrade window only, alert when it stays above 0.", unbound)
 		age := map[string]float64{}
 		if seconds, polled := broker.table.snapshotAge(); polled {
 			age[""] = seconds.Seconds()

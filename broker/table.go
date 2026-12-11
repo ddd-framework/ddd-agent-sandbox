@@ -136,6 +136,8 @@ type addressRecord struct {
 	signedOnce bool
 	suspect    bool
 	reason     string
+	// unboundLogged: the runner's acceptance of unbound tokens (RUNNER_REQUIRE_BOUND_TOKENS=0) was logged once
+	unboundLogged bool
 	// absentSince: since when the address neither answers nor is discovered (zero while it is)
 	absentSince time.Time
 }
@@ -554,6 +556,12 @@ func (table *Table) judgeIdentityLocked(pool string, entry *RunnerEntry, restart
 	record.signedOnce, record.pool, record.absentSince = true, pool, time.Time{}
 	entry.Address.Identity = record.identity
 	entry.verified = true
+	if entry.Status != nil && !entry.Status.RequireBoundTokens && !record.unboundLogged {
+		// the upgrade window only (docs/operations.md); metric sandbox_runner_accepts_unbound_tokens
+		record.unboundLogged = true
+		table.logger.Warn("runner accepts tokens without runner binding (RUNNER_REQUIRE_BOUND_TOKENS=0); set 1 once the upgrade is done",
+			"runner", url, "pool", pool)
+	}
 }
 
 func (table *Table) suspectLocked(record *addressRecord, url, reason string) {
@@ -808,6 +816,21 @@ func (table *Table) suspectCounts() map[string]int {
 	for _, record := range table.identities {
 		if record.suspect {
 			counts[record.pool]++
+		}
+	}
+	return counts
+}
+
+// unboundCounts: verified runners per pool that accept tokens without runner binding (RUNNER_REQUIRE_BOUND_TOKENS=0).
+func (table *Table) unboundCounts() map[string]int {
+	table.mutex.RLock()
+	defer table.mutex.RUnlock()
+	counts := map[string]int{}
+	for pool, entries := range table.runners {
+		for _, entry := range entries {
+			if entry.verified && entry.Status != nil && !entry.Status.RequireBoundTokens {
+				counts[pool]++
+			}
 		}
 	}
 	return counts

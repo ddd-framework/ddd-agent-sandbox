@@ -1,7 +1,7 @@
 package main
 
 // Isolation tests of the runner key, signed status, runner-bound tokens, receipts and the binding ledger (plan §7.2:
-// X-S6 … X-S11, T-S2, T-S3 1.1.0 part).
+// X-S6 … X-S11, T-S2, T-S3 2.0.0 part).
 
 import (
 	"context"
@@ -137,7 +137,7 @@ func TestRunnerSignatureAndKeyChanges(t *testing.T) {
 	}
 }
 
-// A runner that never signed (a runner before 1.1.0) is never offered for a bind (fail closed).
+// A runner that never signed (a runner before 2.0.0) is never offered for a bind (fail closed).
 func TestUnsignedRunnerIsNeverOffered(t *testing.T) {
 	h := newHarness(t, harnessOptions{runners: 1, prepare: func(broker *Broker) {}})
 	fresh := newFakeRunner(t, h.keys.ring, "default")
@@ -623,7 +623,7 @@ func TestBindingsFeed(t *testing.T) {
 	}
 }
 
-// T-S3 (1.1.0 part): churn within the write budget. Every write ≤ 64 KiB; above the budget creates and revocations
+// T-S3 (2.0.0 part): churn within the write budget. Every write ≤ 64 KiB; above the budget creates and revocations
 // answer 429 LEDGER_BUDGET while releases wait and are written; another tenant is unaffected; excess expiry PATCHes
 // are coalesced; a tenant whose shard reaches 80 % gets 503 CAPACITY_EXHAUSTED on create, another tenant does not.
 func TestTS3LedgerChurnAndWriteBudget(t *testing.T) {
@@ -1004,5 +1004,23 @@ func settleBroker(t *testing.T, broker *Broker) {
 			t.Fatal("poll actions still running after 3 s")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A runner left at RUNNER_REQUIRE_BOUND_TOKENS=0 after the upgrade is visible: the metric counts it per pool (0 once
+// it requires bound tokens).
+func TestRunnerAcceptingUnboundTokensIsCounted(t *testing.T) {
+	h := newHarness(t, harnessOptions{runners: 2})
+	h.broker.table.refresh(context.Background())
+	if !strings.Contains(metricsText(h.broker), `sandbox_runner_accepts_unbound_tokens{pool="default"} 0`) {
+		t.Fatalf("metric before:\n%s", metricsText(h.broker))
+	}
+	lax := h.runners[0]
+	lax.mutex.Lock()
+	lax.statusHook = func(answer map[string]any) { answer["requireBoundTokens"] = false }
+	lax.mutex.Unlock()
+	h.broker.table.refresh(context.Background())
+	if !strings.Contains(metricsText(h.broker), `sandbox_runner_accepts_unbound_tokens{pool="default"} 1`) {
+		t.Fatalf("metric after:\n%s", metricsText(h.broker))
 	}
 }
