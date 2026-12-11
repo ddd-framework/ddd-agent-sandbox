@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0
 
 Single-tenant hardening of the runner and the sandbox service. **Breaking for operators:** the runner needs a runtime
 with user namespaces (gVisor), and a service-mode installation needs keys per audience, the ledger state and a new
