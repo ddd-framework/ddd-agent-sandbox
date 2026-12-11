@@ -31,7 +31,7 @@
     },
     "require-dev": {
         "phpunit/phpunit": "^9.5",
-        "mgamadeus/ddd-agents": "^1.0",
+        "mgamadeus/ddd-agents": "^1.0 || ^2.0",
         "mgamadeus/ddd-clouddrive": "^1.0",
         "mgamadeus/ddd-ai": "^4.0",
         "mgamadeus/ddd-argus": "^2.0",
@@ -43,7 +43,7 @@
         "mgamadeus/ddd-clouddrive": "^1.0.0 — beside ddd-agents: the drive store (AI.Sandbox.workspaces.store = drive): the workspace of an agent space is the working copy of its own drive, the library space mounted below drivespaces/"
     },
     "conflict": {
-        "mgamadeus/ddd-agents": "<1.0.0 || >=2.0.0",
+        "mgamadeus/ddd-agents": "<1.0.0 || >=3.0.0",
         "mgamadeus/ddd-clouddrive": "<1.0.0 || >=2.0.0"
     },
     "autoload": {

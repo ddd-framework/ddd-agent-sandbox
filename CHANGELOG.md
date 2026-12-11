@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Compatibility
+
+- Works beside `mgamadeus/ddd-agents` 2.0 (the conflict now blocks only `<1.0.0 || >=3.0.0`); nothing in the sandbox
+  uses what 2.0 removed. No host step.
+
 ### Documentation
 
 - `runner/README.md`: under gVisor `ipcs` lists no SysV objects even while they exist; how to check by hand. No host step.
