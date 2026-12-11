@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- `runner/README.md`: under gVisor `ipcs` lists no SysV objects even while they exist; how to check by hand. No host step.
+
 ## 2.0.2
 
 - fix(broker): a reload that lowers a tenant's `limits.transferBytesPerMinute` now holds for the transfer streams

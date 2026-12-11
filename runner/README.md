@@ -220,7 +220,9 @@ namespaces the runner may not read counts until it is gone, a `/proc` that canno
 released uid and `RUNNER_PROBE_UID` (default `RUNNER_UID_BASE - 1`, never a session uid): every writable place empty,
 no SysV object, no foreign process. Any finding or error leaves the runner `broken`. SysV objects are counted with
 `shmctl(SHM_INFO)`, `msgctl(MSG_INFO)`, `semctl(SEM_INFO)` where `/proc/sysvipc` is missing (gVisor): a count that
-cannot be read is an error, never zero.
+cannot be read is an error, never zero. To check by hand under gVisor, do not use `ipcs`: it reads
+`/proc/sysvipc` and lists an empty table there even while queues exist (an `ipcmk -Q` queue stays invisible to `ipcs
+-q`); judge by `/dev/mqueue` for POSIX queues and by a fresh session for SysV objects.
 
 **Start check.** At start the runner first wipes what an earlier process left (a container restart keeps the
 volumes; a failed wipe leaves it `broken` and skips the check), then plans the layout (a workspace below another
