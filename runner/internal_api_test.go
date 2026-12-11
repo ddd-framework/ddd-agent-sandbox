@@ -32,7 +32,7 @@ func newServiceRunner(t *testing.T, mode string, adjust func(*Config)) *serviceR
 		}
 	})
 	signer := newTestSigner(t, "k1")
-	tr.runner.auth = signer.keySet(t)
+	tr.runner.auth = newLegacyServiceAuth(signer.keySet(t))
 	public := httptest.NewServer(PublicHandler(tr.runner))
 	internal := httptest.NewServer(InternalHandler(tr.runner))
 	t.Cleanup(public.Close)

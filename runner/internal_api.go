@@ -1,10 +1,12 @@
 package main
 
 // The internal port of service mode (README "Service mode"): bind, status, release, PATCH, the administration
-// reads and /metrics, for the broker only. Every route but /healthz needs a broker token with audience
-// sandbox-internal.
+// reads and /metrics, for the broker only. Every route but /healthz needs a broker token: the status route one of
+// audience sandbox-status or sandbox-internal, every other route sandbox-internal; an internal token bound to another
+// runner (rk, boot) is refused, one without binding only under RUNNER_REQUIRE_BOUND_TOKENS=1 (identity.go).
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,9 +30,10 @@ func InternalHandler(runner *Runner) http.Handler {
 	mux := http.NewServeMux()
 	// the probes carry no token: /healthz answers as on PORT in direct mode
 	mux.HandleFunc("GET /healthz", api.health)
+	// the status route: a status token (the broker's polls, before it knows this runner's key) or an internal one
+	mux.HandleFunc("GET /internal/v1/status", api.statusGuard(api.status))
 	routes := map[string]http.HandlerFunc{
 		"POST /internal/v1/bind":                          api.bind,
-		"GET /internal/v1/status":                         api.status,
 		"POST /internal/v1/sandboxes/{id}/release":        api.releaseSandbox,
 		"PATCH /internal/v1/sandboxes/{id}":               api.patchSandbox,
 		"GET /internal/v1/sessions":                       api.listSessions,
@@ -40,7 +43,7 @@ func InternalHandler(runner *Runner) http.Handler {
 		"GET /internal/v1/sandboxes/{id}/disk":            api.readDisk,
 		"GET /internal/v1/sandboxes/{id}/files":           api.listFiles,
 		"GET /internal/v1/sandboxes/{id}/files/{path...}": api.readFile,
-		"GET /metrics":                                    api.metricsText,
+		"GET /metrics": api.metricsText,
 	}
 	for pattern, handler := range routes {
 		mux.HandleFunc(pattern, api.internalGuard(handler))
@@ -51,11 +54,29 @@ func InternalHandler(runner *Runner) http.Handler {
 	return mux
 }
 
-// internalGuard: a broker token with audience sandbox-internal (signature, key id, expiry; same work on every refusal).
+// internalGuard: a broker token with audience sandbox-internal (signature, key id, expiry; same work on every refusal),
+// bound to this runner.
 func (api *API) internalGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		if _, refusal := api.runner.auth.verify(bearerToken(request), AudienceInternal, api.runner.config.AuthIssuer, time.Now()); refusal != nil {
-			api.runner.metrics.tokenRefused(refusal.Code)
+		if _, refusal := api.runner.auth.verifyBound(bearerToken(request), AudienceInternal, api.runner.config.AuthIssuer, time.Now()); refusal != nil {
+			api.runner.metrics.tokenRefused(refusal.metricReason())
+			writeAuthError(writer, refusal)
+			return
+		}
+		next(writer, request)
+	}
+}
+
+// statusGuard: a token of audience sandbox-status, or an internal token bound to this runner.
+func (api *API) statusGuard(next http.HandlerFunc) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		auth, issuer, token := api.runner.auth, api.runner.config.AuthIssuer, bearerToken(request)
+		_, refusal := auth.verify(token, AudienceStatus, issuer, time.Now())
+		if refusal != nil {
+			_, refusal = auth.verifyBound(token, AudienceInternal, issuer, time.Now())
+		}
+		if refusal != nil {
+			api.runner.metrics.tokenRefused(refusal.metricReason())
 			writeAuthError(writer, refusal)
 			return
 		}
@@ -95,6 +116,8 @@ type bindRequest struct {
 	Transfer           *bindTransfer     `json:"transfer,omitempty"`
 	Network            *bindNetwork      `json:"network,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
+	// Receipt: version 1 of the binding in the broker's ledger (required under RUNNER_REQUIRE_BOUND_TOKENS=1)
+	Receipt string `json:"receipt,omitempty"`
 }
 
 // bind: POST /internal/v1/bind. Atomic: of two concurrent binds one gets 201, the other 503 RUNNER_BUSY. A bind
@@ -158,6 +181,22 @@ func (api *API) bind(writer http.ResponseWriter, request *http.Request) {
 	}
 	binding := &serviceBinding{SandboxID: body.SandboxID, Tenant: body.Tenant, Limits: limits, created: now,
 		generation: body.Generation, idle: idle, deadline: now.Add(lifetime), metadata: body.Metadata}
+	if body.Receipt != "" || api.runner.auth.requireBound {
+		if body.Receipt == "" {
+			writeAuthError(writer, errReceiptRequired)
+			return
+		}
+		expect := receiptExpect{sandboxID: body.SandboxID, tenant: body.Tenant, workspaceKey: body.WorkspaceKey, deadline: body.ExpiresAt}
+		if body.Generation > 0 {
+			expect.generation = &body.Generation
+		}
+		claims, refusal := api.runner.checkReceipt(body.Receipt, expect)
+		if refusal != nil {
+			writeAuthError(writer, refusal)
+			return
+		}
+		binding.receipt, binding.receiptVersion = body.Receipt, claims.Version
+	}
 	// the repeat of the bound sandbox is recognised inside the claim, under its lock: only a busy binding answers 200,
 	// one in its release is refused like any other bind
 	session, created, err := api.runner.claim(claimSpec{workspaceKey: body.WorkspaceKey, environment: body.Env, service: binding,
@@ -251,11 +290,24 @@ func (api *API) sandboxView(session *Session, config Config) map[string]any {
 	if api.runner.quotaMountsOwn {
 		view["disk"] = map[string]any{"usedBytes": session.statfsUsage(), "limitBytes": config.QuotaBytes, "measure": "statfs"}
 	}
+	if receipt, version := binding.heldReceipt(); receipt != "" {
+		view["receipt"], view["receiptVersion"] = receipt, version
+	}
 	return view
 }
 
-// status: GET /internal/v1/status, the source of truth of the broker's table.
-func (api *API) status(writer http.ResponseWriter, _ *http.Request) {
+// status: GET /internal/v1/status, the runner's account for the broker's table: state, the bound sandbox with its
+// receipt, and the runner's identity (key, fingerprint, boot id), signed over the broker's nonce.
+func (api *API) status(writer http.ResponseWriter, request *http.Request) {
+	nonce, valid := statusNonce(request)
+	if !valid {
+		writeError(writer, http.StatusBadRequest, "INVALID_NONCE", "nonce is the base64url of 32 random bytes")
+		return
+	}
+	if nonce == "" && api.runner.auth.requireBound {
+		writeError(writer, http.StatusBadRequest, "NONCE_REQUIRED", "a status poll carries a nonce (RUNNER_REQUIRE_BOUND_TOKENS=1)")
+		return
+	}
 	api.runner.mutex.Lock()
 	state, session, transfer := api.runner.stateLocked(), api.runner.session, api.runner.transfer
 	draining, deadline := api.runner.draining, api.runner.drainDeadline
@@ -263,8 +315,10 @@ func (api *API) status(writer http.ResponseWriter, _ *http.Request) {
 		transfer = session.transfer
 	}
 	api.runner.mutex.Unlock()
+	identity := api.runner.auth.identity
 	answer := map[string]any{"state": state, "draining": draining, "pod": podName(), "runner": api.runnerFacts(transfer),
-		"limits": effectiveLimits(api.runner.config)}
+		"limits": effectiveLimits(api.runner.config), "runnerKey": base64.RawURLEncoding.EncodeToString(identity.publicKey),
+		"runnerKeyFingerprint": identity.fingerprint, "bootId": identity.bootID, "requireBoundTokens": api.runner.auth.requireBound}
 	if draining {
 		answer["drainingUntil"] = deadline.UTC()
 	}
@@ -274,7 +328,7 @@ func (api *API) status(writer http.ResponseWriter, _ *http.Request) {
 		// a session of direct mode (mode both): the runner is taken, but by no sandbox
 		answer["directSession"] = true
 	}
-	writeJSON(writer, http.StatusOK, answer)
+	api.runner.writeSignedStatus(writer, nonce, answer)
 }
 
 // releaseSandbox: POST /internal/v1/sandboxes/{id}/release — kill, wipe, idle again.
@@ -303,6 +357,9 @@ type patchRequest struct {
 	Generation            *int64            `json:"generation,omitempty"`
 	Metadata              map[string]string `json:"metadata,omitempty"`
 	Transfer              *bindTransfer     `json:"transfer,omitempty"`
+	// Receipt: the binding's new version in the broker's ledger; required with a new expiry or generation under
+	// RUNNER_REQUIRE_BOUND_TOKENS=1; accepted only above the version held (409 RECEIPT_STALE)
+	Receipt string `json:"receipt,omitempty"`
 }
 
 // patchSandbox: PATCH /internal/v1/sandboxes/{id} — idle timeout, a later deadline, a higher generation (revokes
@@ -324,6 +381,26 @@ func (api *API) patchSandbox(writer http.ResponseWriter, request *http.Request) 
 	if len(body.Metadata) > 16 {
 		writeError(writer, http.StatusBadRequest, "INVALID_BODY", "metadata holds at most 16 keys")
 		return
+	}
+	var receiptVersion int64
+	changesLedger := body.ExpiresAt != nil || body.ExtendLifetimeSeconds > 0 || body.Generation != nil
+	if body.Receipt != "" || (changesLedger && api.runner.auth.requireBound) {
+		if body.Receipt == "" {
+			writeAuthError(writer, errReceiptRequired)
+			return
+		}
+		claims, refusal := api.runner.checkReceipt(body.Receipt, receiptExpect{sandboxID: session.ID, tenant: session.service.Tenant,
+			workspaceKey: session.WorkspaceKey, generation: body.Generation, deadline: body.ExpiresAt})
+		if refusal != nil {
+			writeAuthError(writer, refusal)
+			return
+		}
+		if !session.service.receiptIsNewer(claims.Version) {
+			api.runner.metrics.tokenRefused("RECEIPT_STALE")
+			writeAuthError(writer, errReceiptStale)
+			return
+		}
+		receiptVersion = claims.Version
 	}
 	base := api.runner.config
 	change := bindingChange{extend: time.Duration(body.ExtendLifetimeSeconds) * time.Second, generation: body.Generation,
@@ -349,7 +426,10 @@ func (api *API) patchSandbox(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "INVALID_BODY", "transfer needs a token, and a url http://host:port when the bind had none")
 		return
 	}
-	api.runner.logger.Info("sandbox adjusted", "sandbox", session.ID, "generation", lifetime.generation,
+	if receiptVersion > 0 {
+		session.service.storeReceipt(body.Receipt, receiptVersion)
+	}
+	api.runner.logger.Info("sandbox adjusted", "sandbox", session.ID, "generation", lifetime.generation, "receiptVersion", receiptVersion,
 		"idleSeconds", int(lifetime.idle.Seconds()), "expiresAt", lifetime.deadline.UTC(), "transfer", body.Transfer != nil)
 	writeJSON(writer, http.StatusOK, api.sandboxView(session, session.config))
 }

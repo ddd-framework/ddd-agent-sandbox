@@ -80,7 +80,7 @@ func main() {
 		os.Exit(2)
 	}
 	if config.servesService() {
-		if runner.auth, err = loadKeySet(config.AuthPublicKeysFile); err != nil {
+		if runner.auth, err = loadServiceAuth(config); err != nil {
 			logger.Error("configuration invalid", "error", err.Error())
 			os.Exit(2)
 		}
@@ -160,7 +160,8 @@ func main() {
 		"uidBase", config.UIDBase, "uidSpan", config.UIDSpan, "quotaBytes", config.QuotaBytes,
 		"quotaWatchMode", config.QuotaWatchMode, "quotaMountsOwn", runner.quotaMountsOwn,
 		"transferProxy", runner.transfer != nil, "memoryMeasure", runner.memory.mode,
-		"memoryLimitBytes", config.MemoryLimitBytes, "sessionSeccomp", config.SessionSeccomp)
+		"memoryLimitBytes", config.MemoryLimitBytes, "sessionSeccomp", config.SessionSeccomp,
+		"requireBoundTokens", config.RequireBoundTokens)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("server failed", "error", err.Error())
 		os.Exit(1)

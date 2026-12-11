@@ -1,7 +1,7 @@
 package main
 
 // Token check of service mode (README "Service mode"): JWTs signed by the broker with Ed25519 (`alg` EdDSA,
-// header `kid`), verified offline with the public keys of RUNNER_AUTH_PUBLIC_KEYS_FILE. Standard library only.
+// header `kid`), verified offline with the public keys of the token's audience (identity.go). Standard library only.
 
 import (
 	"bytes"
@@ -59,11 +59,20 @@ type publicKeyEntry struct {
 
 // loadKeySet reads RUNNER_AUTH_PUBLIC_KEYS_FILE: {"keys": [entry…]}.
 func loadKeySet(path string) (*keySet, error) {
+	return loadKeySetNamed(path, "RUNNER_AUTH_PUBLIC_KEYS_FILE")
+}
+
+// loadKeySetNamed reads a public-keys file; variable names it in errors.
+func loadKeySetNamed(path, variable string) (*keySet, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("RUNNER_AUTH_PUBLIC_KEYS_FILE cannot be read")
+		return nil, fmt.Errorf("%s cannot be read", variable)
 	}
-	return parseKeySet(content)
+	set, err := parseKeySet(content)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", variable, err)
+	}
+	return set, nil
 }
 
 func parseKeySet(content []byte) (*keySet, error) {
@@ -146,6 +155,15 @@ type TokenClaims struct {
 	IssuedAt   json.Number `json:"iat"`
 	ExpiresAt  json.Number `json:"exp"`
 	ID         string      `json:"jti"`
+	// RunnerKey and Boot bind a data or internal token (and a receipt) to one runner (identity.go)
+	RunnerKey string `json:"rk"`
+	Boot      string `json:"boot"`
+	// receipt fields: the broker's ledger entry and its version
+	Pool          string `json:"pool"`
+	WorkspaceKey  string `json:"wsk"`
+	Version       int64  `json:"ver"`
+	Epoch         int64  `json:"epoch"`
+	RevokedBefore int64  `json:"rb"`
 }
 
 // stringList reads a JSON string or array of strings (`aud` as in RFC 7519; `scp` also space-separated).
@@ -189,17 +207,27 @@ type authError struct {
 	Status  int
 	Code    string
 	Message string
+	// Reason: the metric label when it differs from Code (a token of another runner is TOKEN_INVALID to the caller)
+	Reason string
 }
 
 func (refusal *authError) Error() string { return refusal.Code }
 
+// metricReason: the label of sandbox_runner_token_refusals_total.
+func (refusal *authError) metricReason() string {
+	if refusal.Reason != "" {
+		return refusal.Reason
+	}
+	return refusal.Code
+}
+
 var (
-	errTokenInvalid = &authError{http.StatusUnauthorized, "TOKEN_INVALID", "the bearer token is missing, malformed, not signed by the broker or not for this audience"}
-	errTokenExpired = &authError{http.StatusUnauthorized, "TOKEN_EXPIRED", "the bearer token expired; refresh it and repeat the call"}
-	errTokenRevoked = &authError{http.StatusUnauthorized, "TOKEN_INVALID", "the bearer token was revoked (an older generation)"}
-	errForbidden    = &authError{http.StatusForbidden, "FORBIDDEN", "the token lacks the scope this route needs"}
-	errSandboxNone  = &authError{http.StatusNotFound, "SANDBOX_NOT_FOUND", "no such sandbox on this runner"}
-	errSandboxGone  = &authError{http.StatusGone, "SANDBOX_GONE", "the sandbox was released or expired"}
+	errTokenInvalid = &authError{http.StatusUnauthorized, "TOKEN_INVALID", "the bearer token is missing, malformed, not signed by the broker or not for this audience", ""}
+	errTokenExpired = &authError{http.StatusUnauthorized, "TOKEN_EXPIRED", "the bearer token expired; refresh it and repeat the call", ""}
+	errTokenRevoked = &authError{http.StatusUnauthorized, "TOKEN_INVALID", "the bearer token was revoked (an older generation)", ""}
+	errForbidden    = &authError{http.StatusForbidden, "FORBIDDEN", "the token lacks the scope this route needs", ""}
+	errSandboxNone  = &authError{http.StatusNotFound, "SANDBOX_NOT_FOUND", "no such sandbox on this runner", ""}
+	errSandboxGone  = &authError{http.StatusGone, "SANDBOX_GONE", "the sandbox was released or expired", ""}
 )
 
 // verify checks signature, key id, algorithm, audience, issuer and expiry of raw. Every refusal does the same work:

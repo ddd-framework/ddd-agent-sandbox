@@ -104,10 +104,16 @@ type Config struct {
 	TransferProxyURL   string
 	TransferProxyToken string
 	// Service mode (README "Service mode"): APIMode direct (0.6.1, default), service (signed tokens, internal port) or
-	// both. AuthPublicKeysFile holds the broker's Ed25519 public keys by key id; AuthIssuer, when set, must match `iss`.
+	// both. AudienceKeysFiles holds, per audience the runner verifies (data, internal, receipt, status), the file of
+	// the broker's Ed25519 public keys of that audience (RUNNER_<AUD>_PUBLIC_KEYS_FILE). AuthPublicKeysFile
+	// (RUNNER_AUTH_PUBLIC_KEYS_FILE, 1.0) verifies every audience only while RequireBoundTokens is off (the upgrade
+	// window). RequireBoundTokens (RUNNER_REQUIRE_BOUND_TOKENS=1): tokens without runner key and boot, unsigned status
+	// polls and binds or PATCHes without a receipt are refused. AuthIssuer, when set, must match `iss`.
 	APIMode            string
 	InternalPort       string
 	AuthPublicKeysFile string
+	AudienceKeysFiles  map[string]string
+	RequireBoundTokens bool
 	AuthIssuer         string
 	// Lifetimes of a bound sandbox: defaults when bind names none, ceilings for what bind and PATCH may ask
 	ServiceIdle        time.Duration
@@ -337,8 +343,32 @@ func loadServiceConfig(config *Config) error {
 	config.InternalPort = envString("RUNNER_INTERNAL_PORT", "8081")
 	config.AuthPublicKeysFile = envString("RUNNER_AUTH_PUBLIC_KEYS_FILE", "")
 	config.AuthIssuer = envString("RUNNER_AUTH_ISSUER", "")
-	if config.servesService() && config.AuthPublicKeysFile == "" {
-		return fmt.Errorf("RUNNER_API_MODE %s needs RUNNER_AUTH_PUBLIC_KEYS_FILE", config.APIMode)
+	switch value := envString("RUNNER_REQUIRE_BOUND_TOKENS", "0"); value {
+	case "0", "":
+	case "1":
+		config.RequireBoundTokens = true
+	default:
+		return fmt.Errorf("RUNNER_REQUIRE_BOUND_TOKENS is 0 or 1")
+	}
+	config.AudienceKeysFiles = map[string]string{}
+	for _, audience := range verifiedAudiences {
+		if path := envString(audienceKeysVariable(audience), ""); path != "" {
+			config.AudienceKeysFiles[audience] = path
+		}
+	}
+	if config.servesService() {
+		for _, audience := range verifiedAudiences {
+			if config.AudienceKeysFiles[audience] != "" {
+				continue
+			}
+			if config.RequireBoundTokens {
+				return fmt.Errorf("RUNNER_REQUIRE_BOUND_TOKENS=1 needs %s (RUNNER_AUTH_PUBLIC_KEYS_FILE verifies no audience then)", audienceKeysVariable(audience))
+			}
+			if config.AuthPublicKeysFile == "" {
+				return fmt.Errorf("RUNNER_API_MODE %s needs %s (or, until RUNNER_REQUIRE_BOUND_TOKENS=1, RUNNER_AUTH_PUBLIC_KEYS_FILE)",
+					config.APIMode, audienceKeysVariable(audience))
+			}
+		}
 	}
 	if config.servesService() && config.InternalPort == config.Port {
 		return fmt.Errorf("RUNNER_INTERNAL_PORT must differ from PORT")

@@ -116,12 +116,12 @@ func (api *API) guard(scopes []string, next http.HandlerFunc) http.HandlerFunc {
 		if deadline := api.runner.drainingUntil(); !deadline.IsZero() {
 			writer.Header().Set("Sandbox-Draining", deadline.UTC().Format(time.RFC3339))
 		}
-		claims, refusal := api.runner.auth.verify(bearerToken(request), AudienceData, api.runner.config.AuthIssuer, time.Now())
+		claims, refusal := api.runner.auth.verifyBound(bearerToken(request), AudienceData, api.runner.config.AuthIssuer, time.Now())
 		if refusal == nil {
 			refusal = api.runner.authorizeSandbox(claims, request.PathValue("id"), scopes)
 		}
 		if refusal != nil {
-			api.runner.metrics.tokenRefused(refusal.Code)
+			api.runner.metrics.tokenRefused(refusal.metricReason())
 			writeAuthError(writer, refusal)
 			return
 		}

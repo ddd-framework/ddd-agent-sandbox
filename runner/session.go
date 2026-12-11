@@ -84,7 +84,7 @@ type Runner struct {
 	fuseFailures atomic.Int32
 	// service mode (README "Service mode"): auth verifies tokens; draining and drainDeadline after SIGTERM (both under
 	// mutex); gone remembers the last released sandbox ids (410 instead of 404)
-	auth          *keySet
+	auth          *serviceAuth
 	draining      bool
 	drainDeadline time.Time
 	gone          []string
@@ -1464,6 +1464,9 @@ type serviceBinding struct {
 	idle       time.Duration
 	deadline   time.Time
 	metadata   map[string]string
+	// receipt: the last receipt of the broker's ledger accepted for this binding, and its version (identity.go)
+	receipt        string
+	receiptVersion int64
 }
 
 // Restore states of a bound sandbox (field restoreState of the internal status).
