@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,6 +29,8 @@ const (
 	gvisorMinimumRelease  = "release-20261102.0"
 	gvisorTestedReleases  = "release-20261102.0, release-20261207.3"
 	loopbackInterfaceName = "lo"
+	// netlinkAcknowledgementTimeout bounds the wait for the kernel's answer to RTM_NEWLINK.
+	netlinkAcknowledgementTimeout = 2 * time.Second
 )
 
 // sessionLink is one link of the session's network namespace as RTM_GETLINK answers it.
@@ -69,13 +72,14 @@ func loopbackUp() error {
 	return nil
 }
 
-// findOnlyLoopbackLink answers lo when it is the only link: any other link means the namespace reaches more than
-// itself, and a missing lo means it has no IP stack of its own.
+// findOnlyLoopbackLink answers lo when it is the only link: any other link (a second lo, or an lo without
+// IFF_LOOPBACK, counts as another) means the namespace reaches more than itself, and a missing lo means it has no IP
+// stack of its own.
 func findOnlyLoopbackLink(links []sessionLink) (sessionLink, error) {
 	var loopback *sessionLink
 	var others []string
 	for index := range links {
-		if links[index].name == loopbackInterfaceName {
+		if links[index].name == loopbackInterfaceName && loopback == nil && links[index].flags&unix.IFF_LOOPBACK != 0 {
 			loopback = &links[index]
 			continue
 		}
@@ -131,21 +135,43 @@ func parseLinkMessages(answer []byte) ([]sessionLink, error) {
 			index: int32(binary.NativeEndian.Uint32(message.Data[4:8])),
 			flags: binary.NativeEndian.Uint32(message.Data[8:12]),
 		}
-		attributes, err := syscall.ParseNetlinkRouteAttr(message)
+		name, err := linkNameOf(message.Data[unix.SizeofIfInfomsg:])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("link %d: %w", link.index, err)
 		}
-		for _, attribute := range attributes {
-			if attribute.Attr.Type == unix.IFLA_IFNAME {
-				link.name = strings.TrimRight(string(attribute.Value), "\x00")
-			}
-		}
+		link.name = name
 		if link.name == "" {
 			return nil, fmt.Errorf("link %d has no name", link.index)
 		}
 		links = append(links, link)
 	}
 	return links, nil
+}
+
+// linkNameOf walks the attributes after the ifinfomsg and answers IFLA_IFNAME. Every attribute is bounds-checked
+// before it is read and the walk always advances by at least one header (rta_len >= 4), so a crafted or truncated
+// attribute is an error, never a panic or an endless loop; syscall.ParseNetlinkRouteAttr panics on an unpadded last
+// attribute.
+func linkNameOf(attributes []byte) (string, error) {
+	name := ""
+	for len(attributes) > 0 {
+		if len(attributes) < unix.SizeofRtAttr {
+			return "", errors.New("a link attribute is truncated")
+		}
+		length := int(binary.NativeEndian.Uint16(attributes[0:2]))
+		if length < unix.SizeofRtAttr || length > len(attributes) {
+			return "", fmt.Errorf("a link attribute has the length %d of %d bytes left", length, len(attributes))
+		}
+		if binary.NativeEndian.Uint16(attributes[2:4])&^unix.NLA_F_NESTED == unix.IFLA_IFNAME {
+			name = strings.TrimRight(string(attributes[unix.SizeofRtAttr:length]), "\x00")
+		}
+		aligned := (length + unix.RTA_ALIGNTO - 1) &^ (unix.RTA_ALIGNTO - 1)
+		if aligned > len(attributes) {
+			aligned = len(attributes)
+		}
+		attributes = attributes[aligned:]
+	}
+	return name, nil
 }
 
 // netlinkErrorOf answers the errno of an NLMSG_ERROR payload (nil for an acknowledgement).
@@ -189,11 +215,30 @@ func setLinkUpByNetlink(index int32) error {
 	if err := unix.Sendto(socket, buildSetLinkUpRequest(index, sequence), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
-	buffer := make([]byte, 4096)
+	// the acknowledgement is awaited for a bounded time: a kernel that never answers fails over to the ioctl, it never
+	// holds the init until the runner's 30-s start deadline
+	acknowledgementTimeval := unix.NsecToTimeval(netlinkAcknowledgementTimeout.Nanoseconds())
+	if err := unix.SetsockoptTimeval(socket, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &acknowledgementTimeval); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(netlinkAcknowledgementTimeout)
+	buffer := make([]byte, 8192)
 	for {
-		length, _, err := unix.Recvfrom(socket, buffer, 0)
+		if time.Now().After(deadline) {
+			return errors.New("no acknowledgement from the kernel")
+		}
+		length, from, err := unix.Recvfrom(socket, buffer, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err == unix.EAGAIN {
+			return errors.New("no acknowledgement from the kernel")
+		}
 		if err != nil {
 			return err
+		}
+		if sender, isNetlink := from.(*unix.SockaddrNetlink); !isNetlink || sender.Pid != 0 {
+			continue
 		}
 		messages, err := syscall.ParseNetlinkMessage(buffer[:length])
 		if err != nil {

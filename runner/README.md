@@ -201,7 +201,7 @@ session init (`__session-init`, then `__session-reaper`) builds the session's ro
 | `/workspace` | the workspace volume, `nosuid,nodev` |
 | `/proc`, `/dev` | a new procfs of the session's PID namespace; a minimal `/dev` (null, zero, full, random, urandom, tty, `/dev/fuse` in drive mode), devpts `newinstance`, mqueue |
 | `/run/runner` | the session's socket directory (`RUNNER_SESSION_SOCKET_DIR/…`; the drive CLI socket `drive.sock`) |
-| network | loopback only, up (brought up over netlink, read back: the init fails unless `lo` is the only link and up); host name `sandbox` |
+| network | loopback only, up (links read over netlink, `lo` brought up when down, read back: the init fails unless `lo` is the only link, a loopback device and up); host name `sandbox` |
 
 Every session process enters the set with `nsenter` and `setpriv` (`RUNNER_SETPRIV`): the session uid, no groups, an
 empty bounding set, `no_new_privs`, then the session's seccomp filter. What one session leaves in `/tmp`, `/dev/shm`,
@@ -243,8 +243,10 @@ check): release-20261102.0 and release-20261207.3, both with the default `--netw
 extra runsc flags. The releases differ at the loopback of a session's network namespace: release-20261207.3 makes `lo`
 down and brings it up by `RTM_NEWLINK` or `SIOCSIFFLAGS`; release-20261102.0 makes it up already and answers
 `SIOCSIFFLAGS` with `ENOTTY` (runner 2.0.0 stopped there: `loopback: inappropriate ioctl for device`). Since 2.0.1 the
-init brings `lo` up by netlink (`RTM_NEWLINK`, the ioctl only as the fallback), reads the links back and fails unless
-`lo` is the namespace's only link and up; the namespace itself is never given up. A failure names the capability and
+init reads the links over netlink (`RTM_GETLINK`); when `lo` is down it sets `IFF_UP` by `RTM_NEWLINK` (acknowledgement
+awaited at most 2 s; the ioctl only as the fallback) and reads the links back. It fails unless `lo` is the namespace's
+only link, a loopback device (`IFF_LOOPBACK`) and up; a netlink answer it cannot parse is a failure, never a skipped
+link. The namespace itself is never given up. A failure names the capability and
 this minimum (`… session network namespaces need gVisor runsc release-20261102.0 or later (tested: …)`); the runsc
 version is not readable from inside the sandbox. `runsc --network=host` gives a nested network namespace no IP stack
 (no `lo`): refused.
