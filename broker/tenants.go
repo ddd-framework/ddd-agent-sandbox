@@ -135,6 +135,9 @@ type TenantLimits struct {
 	TransferStreams        int   `json:"transferStreams,omitempty"`
 	TransferBytesPerMinute int64 `json:"transferBytesPerMinute,omitempty"`
 	TransferMaxSeconds     int   `json:"transferMaxSeconds,omitempty"`
+	// LedgerWriteBytesPerMinute: bytes the api may send to the binding ledger for this tenant per sliding minute
+	// (default 4 MiB); above it a mutation answers 429 LEDGER_BUDGET, a release waits
+	LedgerWriteBytesPerMinute int64 `json:"ledgerWriteBytesPerMinute,omitempty"`
 }
 
 // TenantDrive: the tenant's drive service. The transfer role forwards the working-copy routes to `upstream` with the
@@ -263,6 +266,12 @@ func (tenant *Tenant) validate(file *TenantFile) error {
 	defaultInt(&tenant.Limits.MaxIdleSeconds, DefaultMaxIdleSeconds)
 	defaultInt(&tenant.Limits.MaxExecSeconds, DefaultMaxExecSeconds)
 	defaultInt(&tenant.Limits.MaxTokenTTLSeconds, DefaultMaxTokenTTLSeconds)
+	if tenant.Limits.LedgerWriteBytesPerMinute == 0 {
+		tenant.Limits.LedgerWriteBytesPerMinute = DefaultLedgerWriteBytesPerMinute
+	}
+	if tenant.Limits.LedgerWriteBytesPerMinute < 64<<10 {
+		return fmt.Errorf("limits.ledgerWriteBytesPerMinute must be at least 65536 (one full ledger shard)")
+	}
 	if tenant.Quota.LiveSandboxes < 0 || tenant.Quota.CreatePerMinute < 0 || tenant.Quota.ControlPerMinute < 0 ||
 		tenant.Quota.DataPerMinute < 0 || tenant.Limits.MaxLifetimeSeconds < 60 || tenant.Limits.MaxIdleSeconds < 60 ||
 		tenant.Limits.MaxExecSeconds < 1 || tenant.Limits.MaxTokenTTLSeconds < 60 || tenant.Limits.MemoryBytes < 0 ||

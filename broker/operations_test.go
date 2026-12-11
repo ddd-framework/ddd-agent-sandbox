@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"io"
 	"log/slog"
 	"net"
@@ -45,15 +43,15 @@ func TestForwardedForWithoutIngressListenerAsInRelease(t *testing.T) {
 	h := newHarness(t, harnessOptions{tenantYAML: rangedTenants, config: func(config *Config) {
 		config.TrustedProxies = []*net.IPNet{mustCIDR(t, "127.0.0.0/8")}
 	}})
-	if got := callFrom(t, h.server, h.keys["reader"], "203.0.113.7"); got.status != 200 {
+	if got := callFrom(t, h.server, h.apiKeys["reader"], "203.0.113.7"); got.status != 200 {
 		t.Fatalf("trusted proxy, client in range: %d %s", got.status, got.raw)
 	}
-	if got := callFrom(t, h.server, h.keys["reader"], "198.51.100.7"); got.status != 403 || !strings.Contains(got.raw, "SOURCE_NOT_ALLOWED") {
+	if got := callFrom(t, h.server, h.apiKeys["reader"], "198.51.100.7"); got.status != 403 || !strings.Contains(got.raw, "SOURCE_NOT_ALLOWED") {
 		t.Fatalf("trusted proxy, client out of range: %d %s", got.status, got.raw)
 	}
 	// an untrusted peer's header never counts
 	plain := newHarness(t, harnessOptions{tenantYAML: rangedTenants})
-	if got := callFrom(t, plain.server, plain.keys["reader"], "203.0.113.7"); got.status != 403 || !strings.Contains(got.raw, "SOURCE_NOT_ALLOWED") {
+	if got := callFrom(t, plain.server, plain.apiKeys["reader"], "203.0.113.7"); got.status != 403 || !strings.Contains(got.raw, "SOURCE_NOT_ALLOWED") {
 		t.Fatalf("untrusted peer: %d %s", got.status, got.raw)
 	}
 }
@@ -66,14 +64,14 @@ func TestIngressListenerAloneBelievesForwardedFor(t *testing.T) {
 	}})
 	ingress := httptest.NewServer(viaIngress(h.broker.publicHandler()))
 	t.Cleanup(ingress.Close)
-	got := callFrom(t, h.server, h.keys["reader"], "203.0.113.7")
+	got := callFrom(t, h.server, h.apiKeys["reader"], "203.0.113.7")
 	if got.status != 403 || !strings.Contains(got.raw, "SOURCE_NOT_ALLOWED") {
 		t.Fatalf("forged header on the main listener must be ignored: %d %s", got.status, got.raw)
 	}
-	if got := callFrom(t, ingress, h.keys["reader"], "203.0.113.7"); got.status != 200 {
+	if got := callFrom(t, ingress, h.apiKeys["reader"], "203.0.113.7"); got.status != 200 {
 		t.Fatalf("ingress listener, client in range: %d %s", got.status, got.raw)
 	}
-	if got := callFrom(t, ingress, h.keys["reader"], "198.51.100.7"); got.status != 403 {
+	if got := callFrom(t, ingress, h.apiKeys["reader"], "198.51.100.7"); got.status != 403 {
 		t.Fatalf("ingress listener, client out of range: %d %s", got.status, got.raw)
 	}
 	// the audit line names the peer on the main listener, the forwarded client on the ingress listener
@@ -88,7 +86,7 @@ func TestIngressListenerAloneBelievesForwardedFor(t *testing.T) {
 	}})
 	strictIngress := httptest.NewServer(viaIngress(strict.broker.publicHandler()))
 	t.Cleanup(strictIngress.Close)
-	if got := callFrom(t, strictIngress, strict.keys["reader"], "203.0.113.7"); got.status != 403 {
+	if got := callFrom(t, strictIngress, strict.apiKeys["reader"], "203.0.113.7"); got.status != 403 {
 		t.Fatalf("ingress listener, peer outside the trusted proxies: %d %s", got.status, got.raw)
 	}
 
@@ -96,10 +94,10 @@ func TestIngressListenerAloneBelievesForwardedFor(t *testing.T) {
 	open := newHarness(t, harnessOptions{tenantYAML: rangedTenants, config: func(config *Config) { config.IngressListen = ":8443" }})
 	openIngress := httptest.NewServer(viaIngress(open.broker.publicHandler()))
 	t.Cleanup(openIngress.Close)
-	if got := callFrom(t, openIngress, open.keys["reader"], "198.51.100.9, 203.0.113.7"); got.status != 200 {
+	if got := callFrom(t, openIngress, open.apiKeys["reader"], "198.51.100.9, 203.0.113.7"); got.status != 200 {
 		t.Fatalf("ingress listener without trusted proxies, rightmost hop in range: %d %s", got.status, got.raw)
 	}
-	if got := callFrom(t, open.server, open.keys["reader"], "203.0.113.7"); got.status != 403 {
+	if got := callFrom(t, open.server, open.apiKeys["reader"], "203.0.113.7"); got.status != 403 {
 		t.Fatalf("main listener without trusted proxies: %d %s", got.status, got.raw)
 	}
 }
@@ -125,6 +123,8 @@ func TestIngressListenerForwardedProto(t *testing.T) {
 func TestReadConfigIngressAndReload(t *testing.T) {
 	t.Setenv("BROKER_SIGNING_KEY_FILE", "/dev/null")
 	t.Setenv("BROKER_SIGNING_KEY_ID", "k1")
+	t.Setenv("BROKER_LEDGER", "file")
+	t.Setenv("BROKER_LEDGER_DIR", t.TempDir())
 	config, err := readConfig(nil)
 	if err != nil || config.IngressListen != "" || config.TenantsReloadInterval != 3*time.Second {
 		t.Fatalf("defaults: %+v %v", config, err)
@@ -155,7 +155,7 @@ func reloadHarness(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t, harnessOptions{})
 	path := filepath.Join(t.TempDir(), "tenants.yaml")
-	writeFile(t, path, defaultTenants(h.keys))
+	writeFile(t, path, defaultTenants(h.apiKeys))
 	h.broker.config.TenantsFile = path
 	if _, err := h.broker.reloadTenants(true, "test"); err != nil {
 		t.Fatal(err)
@@ -191,12 +191,12 @@ func TestReloadRevokesKeyWithoutRestart(t *testing.T) {
 	if reloaded, err := h.broker.reloadTenants(false, "test"); reloaded || err != nil {
 		t.Fatalf("unchanged file reloaded: %v %v", reloaded, err)
 	}
-	writeFile(t, path, withoutKey(withoutKey(defaultTenants(h.keys), h.keys["reader"]), h.keys["alpha"]))
+	writeFile(t, path, withoutKey(withoutKey(defaultTenants(h.apiKeys), h.apiKeys["reader"]), h.apiKeys["alpha"]))
 	// alpha keeps no key: refused, the file in force stays
 	if reloaded, err := h.broker.reloadTenants(false, "test"); reloaded || err == nil {
 		t.Fatalf("a tenant without keys must be refused: %v %v", reloaded, err)
 	}
-	writeFile(t, path, withoutKey(defaultTenants(h.keys), h.keys["reader"]))
+	writeFile(t, path, withoutKey(defaultTenants(h.apiKeys), h.apiKeys["reader"]))
 	if reloaded, err := h.broker.reloadTenants(false, "test"); !reloaded || err != nil {
 		t.Fatalf("revocation not reloaded: %v %v", reloaded, err)
 	}
@@ -221,7 +221,7 @@ func TestReloadRevokesKeyWithoutRestart(t *testing.T) {
 func TestReloadRemovedTenant(t *testing.T) {
 	h, path := reloadHarness(t)
 	id, token := h.create("beta", "space-1")
-	content := defaultTenants(h.keys)
+	content := defaultTenants(h.apiKeys)
 	writeFile(t, path, content[:strings.Index(content, "  - id: beta")])
 	if reloaded, err := h.broker.reloadTenants(false, "test"); !reloaded || err != nil {
 		t.Fatalf("reload: %v %v", reloaded, err)
@@ -229,7 +229,7 @@ func TestReloadRemovedTenant(t *testing.T) {
 	expectError(t, h.control("beta", "GET", "/v1/me", nil), 401, "UNAUTHENTICATED")
 	// as for any unknown tenant: its data tokens end at the edge; the sandbox stays bound on its runner
 	expectError(t, h.data(token, "GET", "/v1/sandboxes/"+id+"/manifest", nil), 404, "SANDBOX_NOT_FOUND")
-	if h.broker.table.countLive("beta") != 1 {
+	if h.broker.ledger.countLive("beta") != 1 {
 		t.Fatalf("the broker released the sandbox of a removed tenant")
 	}
 }
@@ -237,7 +237,7 @@ func TestReloadRemovedTenant(t *testing.T) {
 func TestReloadKeepsConfigurationOnInvalidFile(t *testing.T) {
 	h, path := reloadHarness(t)
 	before := h.broker.tenantFile()
-	for _, broken := range []string{"apiVersion: v1\nissuer: [", strings.Replace(defaultTenants(h.keys), "issuer: sandbox.test", "issuer: other.test", 1), ""} {
+	for _, broken := range []string{"apiVersion: v1\nissuer: [", strings.Replace(defaultTenants(h.apiKeys), "issuer: sandbox.test", "issuer: other.test", 1), ""} {
 		writeFile(t, path, broken)
 		if reloaded, err := h.broker.reloadTenants(false, "test"); reloaded || err == nil {
 			t.Fatalf("invalid file accepted: %q", broken)
@@ -262,7 +262,7 @@ func TestReloadKeepsConfigurationOnInvalidFile(t *testing.T) {
 	if !strings.Contains(metrics.Body.String(), "sandbox_broker_tenant_file_invalid 1") {
 		t.Fatalf("invalid gauge:\n%s", metrics.Body.String())
 	}
-	writeFile(t, path, defaultTenants(h.keys))
+	writeFile(t, path, defaultTenants(h.apiKeys))
 	if reloaded, err := h.broker.reloadTenants(false, "test"); !reloaded || err != nil {
 		t.Fatalf("valid file again: %v %v", reloaded, err)
 	}
@@ -274,7 +274,7 @@ func TestReloadFollowsConfigMapSwap(t *testing.T) {
 	h := newHarness(t, harnessOptions{})
 	volume := t.TempDir()
 	os.Mkdir(filepath.Join(volume, "..v1"), 0o755)
-	writeFile(t, filepath.Join(volume, "..v1", "tenants.yaml"), defaultTenants(h.keys))
+	writeFile(t, filepath.Join(volume, "..v1", "tenants.yaml"), defaultTenants(h.apiKeys))
 	os.Symlink("..v1", filepath.Join(volume, "..data"))
 	os.Symlink(filepath.Join("..data", "tenants.yaml"), filepath.Join(volume, "tenants.yaml"))
 	h.broker.config.TenantsFile = filepath.Join(volume, "tenants.yaml")
@@ -284,7 +284,7 @@ func TestReloadFollowsConfigMapSwap(t *testing.T) {
 	h.broker.watchTenants(ctx, 50*time.Millisecond)
 
 	os.Mkdir(filepath.Join(volume, "..v2"), 0o755)
-	writeFile(t, filepath.Join(volume, "..v2", "tenants.yaml"), withoutKey(defaultTenants(h.keys), h.keys["reader"]))
+	writeFile(t, filepath.Join(volume, "..v2", "tenants.yaml"), withoutKey(defaultTenants(h.apiKeys), h.apiKeys["reader"]))
 	os.Symlink("..v2", filepath.Join(volume, "..data_tmp"))
 	if err := os.Rename(filepath.Join(volume, "..data_tmp"), filepath.Join(volume, "..data")); err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestReloadOnSIGHUP(t *testing.T) {
 	defer cancel()
 	// no periodic check: only the signal reloads
 	h.broker.watchTenants(ctx, 0)
-	writeFile(t, path, withoutKey(defaultTenants(h.keys), h.keys["reader"]))
+	writeFile(t, path, withoutKey(defaultTenants(h.apiKeys), h.apiKeys["reader"]))
 	time.Sleep(100 * time.Millisecond)
 	if got := h.control("reader", "GET", "/v1/me", nil); got.status != 200 {
 		t.Fatalf("reloaded without a signal: %d", got.status)
@@ -332,10 +332,8 @@ tenants:
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, privateKey, _ := ed25519.GenerateKey(rand.Reader)
-	verifier := newVerifier("sandbox.test", map[string]ed25519.PublicKey{"k1": privateKey.Public().(ed25519.PublicKey)})
-	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, TenantsFile: path}, tenants, nil, verifier, nil,
-		&syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, TenantsFile: path, APIURL: "http://api.invalid"}, tenants,
+		newTestKeys(t, "sandbox.test").ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := broker.loadCredentials(); err != nil {
 		t.Fatal(err)
 	}

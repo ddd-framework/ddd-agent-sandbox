@@ -6,8 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -55,17 +53,24 @@ func newTransferFixture(t *testing.T, upstream http.Handler, limitsA, limitsB st
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, privateKey, _ := ed25519.GenerateKey(rand.Reader)
-	signer := newSigner("k1", privateKey, "sandbox.test")
-	verifier := newVerifier("sandbox.test", map[string]ed25519.PublicKey{"k1": signer.publicKey()})
+	testKeys := newTestKeys(t, "sandbox.test")
+	signer := testKeys.ring.signers[AudienceTransfer]
 	config := Config{Roles: map[string]bool{"transfer": true}}
 	if configure != nil {
 		configure(&config)
 	}
 	logs := &syncBuffer{}
-	broker := newBroker(config, tenants, nil, verifier, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(logs, nil)))
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	broker := newBroker(config, tenants, testKeys.ring, nil, nil, &syncBuffer{}, logger)
 	if err := broker.loadCredentials(); err != nil {
 		t.Fatal(err)
+	}
+	// the transfer role alone: a fresh view of the api's bindings feed with one live sandbox per tenant
+	broker.feed = newRoutingFeed("", testKeys.ring, logger, broker.metrics)
+	broker.feed.staleness = 24 * time.Hour
+	broker.feed.freshAt = time.Now()
+	for _, tenant := range []string{"tenant-a", "tenant-b"} {
+		broker.feed.bindings[feedKey(tenant, "sbx_"+tenant)] = feedBinding{Tenant: tenant, SandboxID: "sbx_" + tenant}
 	}
 	proxy := httptest.NewServer(broker.transferHandler())
 	t.Cleanup(proxy.Close)
@@ -520,11 +525,11 @@ func TestTransferLimitsInTheTenantFile(t *testing.T) {
 		}
 	}
 	for _, arguments := range [][]string{{"-transfer-streams-per-replica", "0"}, {"-transfer-streams-per-replica", "x"}} {
-		if _, err := readConfig(append([]string{"-roles", "transfer", "-public-keys", "keys.json"}, arguments...)); err == nil {
+		if _, err := readConfig(append([]string{"-roles", "transfer", "-api-url", "http://api.test"}, arguments...)); err == nil {
 			t.Errorf("%v accepted", arguments)
 		}
 	}
-	config, err := readConfig([]string{"-roles", "transfer", "-public-keys", "keys.json"})
+	config, err := readConfig([]string{"-roles", "transfer", "-api-url", "http://api.test"})
 	if err != nil || config.TransferStreamsPerReplica != 64 {
 		t.Fatalf("default per replica: %d %v", config.TransferStreamsPerReplica, err)
 	}

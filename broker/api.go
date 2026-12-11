@@ -94,6 +94,8 @@ func (broker *Broker) publicHandler() http.Handler {
 		}
 		routes.handle("GET", "/v1/pools", broker.withKey(ScopeRead, broker.listPools))
 		routes.handle("GET", "/v1/me", broker.withKey("", broker.describeKey))
+		// the bindings feed of the transfer role: a sandbox-status token, no API key
+		routes.handle("GET", "/internal/v1/bindings", broker.serveBindings)
 	}
 	if broker.config.Roles["edge"] {
 		for _, edge := range edgeRoutes {
@@ -118,6 +120,9 @@ func (broker *Broker) serveHealth(writer http.ResponseWriter, _ *http.Request) {
 	}
 	sort.Strings(roles)
 	answer := map[string]any{"status": "ok", "roles": roles, "version": version, "apiVersion": apiVersion}
+	if broker.ledger != nil {
+		answer["ledgerLoaded"] = broker.ledger.ready()
+	}
 	if broker.table != nil {
 		age, polled := broker.table.snapshotAge()
 		answer["tablePolled"] = polled
@@ -159,21 +164,31 @@ func (broker *Broker) withKey(scope string, next keyHandler) func(http.ResponseW
 	}
 }
 
-// ownSandbox answers the key tenant's sandbox, or 404 (unknown, another tenant's) / 410 (released here).
+// ownSandbox answers the key tenant's sandbox: the ledger's live binding of that tenant, at its runner. 404 for an
+// unknown id or another tenant's, 410 for a released one, 503 while the ledger is not loaded or the binding's runner
+// is not present.
 func (broker *Broker) ownSandbox(ctx context.Context, key *APIKey, id string) (*SandboxEntry, *apiError) {
-	entry := broker.table.lookup(ctx, id)
-	if entry != nil && entry.Tenant == key.tenant.ID {
-		return entry, nil
+	if !broker.ledger.ready() {
+		return nil, newAPIError(503, "UNAVAILABLE", "the broker is starting (its binding ledger is not loaded)").header("Retry-After", capacityRetryAfter)
 	}
-	if entry == nil {
+	live := broker.ledger.live(key.tenant.ID, id)
+	if live == nil {
 		broker.releasedMutex.Lock()
 		released, wasReleased := broker.released[id]
 		broker.releasedMutex.Unlock()
-		if wasReleased && released.tenant == key.tenant.ID {
+		if (wasReleased && released.tenant == key.tenant.ID) || broker.ledger.tombstoned(key.tenant.ID, id) {
 			return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox was released")
 		}
+		return nil, newAPIError(404, "SANDBOX_NOT_FOUND", "no such sandbox")
 	}
-	return nil, newAPIError(404, "SANDBOX_NOT_FOUND", "no such sandbox")
+	entry := broker.table.lookup(ctx, id)
+	if entry == nil || entry.Tenant != key.tenant.ID {
+		if broker.ledger.live(key.tenant.ID, id) == nil {
+			return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (released, expired or its pod was lost)")
+		}
+		return nil, newAPIError(503, "UNAVAILABLE", "the sandbox's runner does not answer").header("Retry-After", "2")
+	}
+	return entry, nil
 }
 
 func (broker *Broker) sandboxURL(request *http.Request, id string) string {
@@ -236,13 +251,17 @@ func tokenLifetime(tenant *Tenant, requested *int, now, sandboxExpires time.Time
 	return expires, nil
 }
 
+// mintData signs a data token bound to the sandbox's runner (key fingerprint and boot of the ledger's binding).
 func (broker *Broker) mintData(entry *SandboxEntry, scopes []string, expires time.Time) string {
-	return broker.signer.sign(Claims{Audience: AudienceData, Subject: entry.SandboxID, Tenant: entry.Tenant,
-		Gen: entry.View.Generation, Scopes: scopes, ExpiresAt: expires.Unix()}, broker.now())
+	token, _ := broker.keys.sign(AudienceData, Claims{Subject: entry.SandboxID, Tenant: entry.Tenant,
+		Gen: entry.View.Generation, Scopes: scopes, ExpiresAt: expires.Unix(), RunnerKey: entry.Runner.Identity.Fingerprint,
+		Boot: entry.Runner.Identity.BootID}, broker.now())
+	return token
 }
 
-func (broker *Broker) mintTransfer(tenant, sandboxID string, sandboxExpires time.Time) string {
-	return broker.signer.sign(Claims{Audience: AudienceTransfer, Subject: sandboxID, Tenant: tenant,
+// mintTransfer signs the sandbox's transfer token (its generation: a revocation ends older ones at the transfer role).
+func (broker *Broker) mintTransfer(tenant, sandboxID string, generation int64, sandboxExpires time.Time) (string, error) {
+	return broker.keys.sign(AudienceTransfer, Claims{Subject: sandboxID, Tenant: tenant, Gen: generation,
 		Scopes: []string{"transfer"}, ExpiresAt: sandboxExpires.Add(transferTokenGraceAfter).Unix()}, broker.now())
 }
 
@@ -256,20 +275,30 @@ func sandboxLockKey(id string) string {
 	return "sandbox\x00" + id
 }
 
-// freshEntry asks the sandbox's runner for its current account (restoreState, generation, expiry) instead of the
-// table's view of up to one poll ago. gone: the runner answered and holds no such sandbox. A runner that does not
+// freshEntry asks the sandbox's runner for its current account (restoreState, expiry) instead of the table's view of
+// up to one poll ago. The answer counts only from the runner the ledger names (its signed identity). gone: that
+// runner answered and holds no such sandbox (the binding is then released in the ledger). A runner that does not
 // answer leaves the table's view.
 func (broker *Broker) freshEntry(ctx context.Context, entry *SandboxEntry) (*SandboxEntry, bool) {
-	status, err := broker.runners.status(context.WithoutCancel(ctx), entry.Runner)
-	if err != nil {
+	asked := time.Now()
+	status, proof, err := broker.runners.status(context.WithoutCancel(ctx), entry.Runner)
+	if err != nil || !proof.signed || proof.identity != entry.Runner.Identity {
 		return entry, false
 	}
 	if status.Sandbox == nil || status.Sandbox.SandboxID != entry.SandboxID || status.Sandbox.Tenant != entry.Tenant {
-		broker.table.remove(entry.SandboxID)
-		return nil, true
+		if broker.ledger.settled(entry.SandboxID, asked) {
+			identity := entry.Runner.Identity
+			if _, err := broker.ledger.release(ctx, entry.Tenant, entry.SandboxID, &identity); err == nil {
+				broker.table.remove(entry.SandboxID)
+				return nil, true
+			}
+		}
+		return entry, false
 	}
 	fresh := *entry
-	fresh.View = *status.Sandbox
+	view := *status.Sandbox
+	view.Generation, view.ExpiresAt, view.WorkspaceKey = entry.View.Generation, entry.View.ExpiresAt, entry.View.WorkspaceKey
+	fresh.View = view
 	fresh.Draining = status.State == RunnerDraining || status.Draining
 	if status.Sandbox.Limits != nil {
 		fresh.Limits = status.Sandbox.Limits
@@ -373,8 +402,8 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 		return
 	}
 
-	// after the start, decide only on a table polled once completely (else a workspace key a runner already holds
-	// is bound a second time, and the quota counts too few)
+	// after the start, decide only on a loaded ledger and a table polled once completely (else a workspace key a
+	// runner already holds is bound a second time, and the quota counts too few)
 	if !broker.table.ready() {
 		writeAPIError(writer, request, newAPIError(503, "UNAVAILABLE", "the broker is starting; nothing was created").
 			header("Retry-After", capacityRetryAfter))
@@ -387,31 +416,38 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 	}
 	defer unlock()
 
-	existing := broker.table.findByWorkspace(tenant.ID, body.WorkspaceKey)
-	if existing != nil {
-		if fresh, gone := broker.freshEntry(request.Context(), existing); !gone {
-			existing = fresh
-		} else {
-			existing = nil
-		}
-	}
-	if existing != nil {
-		record.SandboxID = existing.SandboxID
-		if body.IfExists == "fail" {
-			writeAPIError(writer, request, newAPIError(409, "WORKSPACE_ACTIVE", "a live sandbox holds this workspace key").with("sandboxId", existing.SandboxID))
+	// the ledger names the workspace's sandbox and its runner; a runner's own claim never does
+	if bound := broker.ledger.findByWorkspace(tenant.ID, body.WorkspaceKey); bound != nil {
+		existing := broker.table.lookup(request.Context(), bound.SandboxID)
+		if existing == nil || existing.Runner.Identity != bound.identity() {
+			if broker.ledger.live(tenant.ID, bound.SandboxID) != nil {
+				writeAPIError(writer, request, newAPIError(503, "UNAVAILABLE", "the workspace's sandbox is on a runner that does not answer").
+					with("sandboxId", bound.SandboxID).header("Retry-After", "2"))
+				return
+			}
+		} else if fresh, gone := broker.freshEntry(request.Context(), existing); !gone {
+			record.SandboxID = fresh.SandboxID
+			if body.IfExists == "fail" {
+				writeAPIError(writer, request, newAPIError(409, "WORKSPACE_ACTIVE", "a live sandbox holds this workspace key").with("sandboxId", fresh.SandboxID))
+				return
+			}
+			tokenExpires, err := tokenLifetime(tenant, body.TokenTTLSeconds, broker.now(), parseTime(fresh.View.ExpiresAt))
+			if err != nil {
+				writeAPIError(writer, request, err)
+				return
+			}
+			broker.metrics.observeCreation(tenant.ID, fresh.Pool, false, 0)
+			writeJSON(writer, http.StatusOK, broker.createAnswer(request, fresh, false, broker.mintData(fresh, []string{"exec", "files", "drive"}, tokenExpires), tokenExpires))
 			return
 		}
-		expires := parseTime(existing.View.ExpiresAt)
-		tokenExpires, err := tokenLifetime(tenant, body.TokenTTLSeconds, broker.now(), expires)
-		if err != nil {
-			writeAPIError(writer, request, err)
-			return
-		}
-		broker.metrics.observeCreation(tenant.ID, existing.Pool, false, 0)
-		writeJSON(writer, http.StatusOK, broker.createAnswer(request, existing, false, broker.mintData(existing, []string{"exec", "files", "drive"}, tokenExpires), tokenExpires))
-		return
 	}
 
+	// a tenant whose ledger shard is near its 64 KiB is refused alone; the others go on
+	if broker.ledger.tenantFull(tenant.ID) {
+		writeAPIError(writer, request, newAPIError(503, "CAPACITY_EXHAUSTED", "the tenant's binding ledger is near its limit; release sandboxes or use shorter token lifetimes").
+			with("reason", "LEDGER_SHARD_FULL").header("Retry-After", capacityRetryAfter))
+		return
+	}
 	if !broker.reserveQuota(tenant) {
 		writeAPIError(writer, request, newAPIError(429, "TENANT_QUOTA_EXCEEDED", "the tenant's live sandboxes reached its quota").
 			with("limit", tenant.Quota.LiveSandboxes).header("Retry-After", capacityRetryAfter))
@@ -420,17 +456,16 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 	defer broker.releaseQuota(tenant)
 
 	now := broker.now()
-	sandboxID := newSandboxID()
-	record.SandboxID = sandboxID
 	expiresAt := now.Add(time.Duration(lifetimeSeconds) * time.Second).UTC().Truncate(time.Second)
-	bind := &bindRequest{SandboxID: sandboxID, Tenant: tenant.ID, WorkspaceKey: body.WorkspaceKey, Env: body.Env,
-		IdleTimeoutSeconds: idleSeconds, ExpiresAt: expiresAt.Format(time.RFC3339), Generation: 1, Limits: limits,
-		Network: map[string]string{"mode": tenant.Network.Mode}, Metadata: body.Metadata}
-	if tenant.Drive != nil && broker.config.TransferURL != "" {
-		bind.Transfer = &bindTransfer{URL: broker.config.TransferURL, Token: broker.mintTransfer(tenant.ID, sandboxID, expiresAt)}
-	}
+	spec := &bindSpec{tenant: tenant, pool: pool, workspaceKey: body.WorkspaceKey, expiresAt: expiresAt,
+		request: bindRequest{Tenant: tenant.ID, WorkspaceKey: body.WorkspaceKey, Env: body.Env, IdleTimeoutSeconds: idleSeconds,
+			ExpiresAt: expiresAt.Format(time.RFC3339), Generation: 1, Limits: limits,
+			Network: map[string]string{"mode": tenant.Network.Mode}, Metadata: body.Metadata}}
 	started := time.Now()
-	address, answer, err := broker.allocate(request.Context(), pool, bind, time.Duration(waitSeconds)*time.Second)
+	address, sandboxID, answer, err := broker.allocate(request.Context(), spec, time.Duration(waitSeconds)*time.Second)
+	if sandboxID != "" {
+		record.SandboxID = sandboxID
+	}
 	if err != nil {
 		if request.Context().Err() != nil {
 			return
@@ -439,23 +474,16 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 		writeAPIError(writer, request, err)
 		return
 	}
-	generation := answer.Generation
-	if generation == 0 {
-		generation = 1
-	}
 	createdAt := now.UTC().Format(time.RFC3339)
 	if answer.CreatedAt != "" {
 		createdAt = answer.CreatedAt
-	}
-	if answered := parseTime(answer.ExpiresAt); !answered.IsZero() {
-		expiresAt = answered.UTC()
 	}
 	if answer.IdleTimeoutSeconds > 0 {
 		idleSeconds = answer.IdleTimeoutSeconds
 	}
 	entry := &SandboxEntry{SandboxID: sandboxID, Tenant: tenant.ID, Pool: pool, Runner: address, Info: answer.Runner,
 		Limits: answer.Limits, View: RunnerSandbox{SandboxID: sandboxID, Tenant: tenant.ID, WorkspaceKey: body.WorkspaceKey,
-			Generation: generation, RestoreState: restoreStateOf(RunnerSandbox{RestoreState: answer.RestoreState}), UID: answer.UID, CreatedAt: createdAt, LastActivityAt: now.UTC().Format(time.RFC3339),
+			Generation: 1, RestoreState: restoreStateOf(RunnerSandbox{RestoreState: answer.RestoreState}), UID: answer.UID, CreatedAt: createdAt, LastActivityAt: now.UTC().Format(time.RFC3339),
 			ExpiresAt: expiresAt.Format(time.RFC3339), IdleTimeoutSeconds: idleSeconds, Metadata: body.Metadata, Limits: answer.Limits}}
 	broker.table.put(entry)
 	tokenExpires, _ := tokenLifetime(tenant, body.TokenTTLSeconds, now, expiresAt)
@@ -467,7 +495,7 @@ func (broker *Broker) createSandbox(writer http.ResponseWriter, request *http.Re
 func (broker *Broker) reserveQuota(tenant *Tenant) bool {
 	broker.pendingMutex.Lock()
 	defer broker.pendingMutex.Unlock()
-	if broker.table.countLive(tenant.ID)+broker.pending[tenant.ID] >= tenant.Quota.LiveSandboxes {
+	if broker.ledger.countLive(tenant.ID)+broker.pending[tenant.ID] >= tenant.Quota.LiveSandboxes {
 		return false
 	}
 	broker.pending[tenant.ID]++
@@ -480,17 +508,28 @@ func (broker *Broker) releaseQuota(tenant *Tenant) {
 	broker.pending[tenant.ID]--
 }
 
+// bindSpec: what a create binds; each attempt gets its own sandbox id, ledger entry, receipt and transfer token.
+type bindSpec struct {
+	tenant       *Tenant
+	pool         string
+	workspaceKey string
+	expiresAt    time.Time
+	request      bindRequest
+}
+
 // allocate binds an idle runner of the pool; a busy one (503, 409) or one that could not be reached (dial error)
-// passes to the next. With wait > 0 it waits for a free runner (polls of the table), then answers 503
-// CAPACITY_EXHAUSTED. A bind runs on its own context: a caller that leaves does not leave a bind of unknown outcome
-// behind, and no further runner is tried for it. Bind attempts end wait + bindBudget after the start.
-func (broker *Broker) allocate(ctx context.Context, pool string, bind *bindRequest, wait time.Duration) (RunnerAddress, *bindAnswer, *apiError) {
+// passes to the next. Each attempt first writes version 1 of the binding into the ledger (naming the runner), then
+// binds with its receipt; a failed bind writes the release. With wait > 0 it waits for a free runner (polls of the
+// table), then answers 503 CAPACITY_EXHAUSTED. A bind runs on its own context: a caller that leaves does not leave a
+// bind of unknown outcome behind, and no further runner is tried for it. Bind attempts end wait + bindBudget after
+// the start.
+func (broker *Broker) allocate(ctx context.Context, spec *bindSpec, wait time.Duration) (RunnerAddress, string, *bindAnswer, *apiError) {
 	deadline := time.Now().Add(wait)
 	attemptsEnd := deadline.Add(bindBudget)
 	refreshed := false
 	for {
 		changes := broker.table.changes()
-		candidates := broker.table.idleRunners(pool)
+		candidates := broker.table.idleRunners(spec.pool)
 		if len(candidates) == 0 && !refreshed {
 			broker.table.refresh(ctx)
 			refreshed = true
@@ -498,29 +537,29 @@ func (broker *Broker) allocate(ctx context.Context, pool string, bind *bindReque
 		}
 		for _, address := range candidates {
 			if ctx.Err() != nil {
-				return RunnerAddress{}, nil, newAPIError(503, "UNAVAILABLE", "the call was canceled")
+				return RunnerAddress{}, "", nil, newAPIError(503, "UNAVAILABLE", "the call was canceled")
 			}
 			if time.Now().After(attemptsEnd) {
 				break
 			}
-			answer, next, apiErr := broker.bindRunner(ctx, pool, address, bind)
+			sandboxID, answer, next, apiErr := broker.attemptBind(ctx, spec, address)
 			if answer != nil {
-				return address, answer, nil
+				return address, sandboxID, answer, nil
 			}
 			if apiErr != nil {
-				return RunnerAddress{}, nil, apiErr
+				return RunnerAddress{}, sandboxID, nil, apiErr
 			}
 			if !next {
 				break
 			}
 		}
 		if ctx.Err() != nil {
-			return RunnerAddress{}, nil, newAPIError(503, "UNAVAILABLE", "the call was canceled")
+			return RunnerAddress{}, "", nil, newAPIError(503, "UNAVAILABLE", "the call was canceled")
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return RunnerAddress{}, nil, newAPIError(503, "CAPACITY_EXHAUSTED", "every runner of the pool is busy").
-				with("pool", pool).header("Retry-After", capacityRetryAfter)
+			return RunnerAddress{}, "", nil, newAPIError(503, "CAPACITY_EXHAUSTED", "every runner of the pool is busy").
+				with("pool", spec.pool).header("Retry-After", capacityRetryAfter)
 		}
 		// wait for the next poll (at most 500 ms, so a release seen by another replica is found soon)
 		timer := time.NewTimer(min(remaining, 500*time.Millisecond))
@@ -532,6 +571,50 @@ func (broker *Broker) allocate(ctx context.Context, pool string, bind *bindReque
 		}
 		timer.Stop()
 	}
+}
+
+// attemptBind: ledger version 1 naming this runner, the bind with its receipt, the release in the ledger when the
+// runner does not hold the sandbox.
+func (broker *Broker) attemptBind(ctx context.Context, spec *bindSpec, address RunnerAddress) (string, *bindAnswer, bool, *apiError) {
+	own := context.WithoutCancel(ctx)
+	tenant := spec.tenant
+	sandboxID := newSandboxID()
+	ledgerEntry := LedgerEntry{SandboxID: sandboxID, Pool: spec.pool, WorkspaceKey: spec.workspaceKey, Generation: 1,
+		RunnerKeyFingerprint: address.Identity.Fingerprint, BootID: address.Identity.BootID, Version: 1,
+		ExpiresAt: spec.expiresAt.Format(time.RFC3339), RevokedBefore: 1}
+	endTouch := broker.ledger.beginTouch(sandboxID)
+	defer endTouch()
+	if err := broker.ledger.bindEntry(own, tenant.ID, ledgerEntry); err != nil {
+		return "", nil, false, ledgerFailure(err)
+	}
+	receipt, err := broker.mintReceipt(tenant.ID, &ledgerEntry)
+	if err != nil {
+		broker.ledger.release(own, tenant.ID, sandboxID, nil)
+		return "", nil, false, newAPIError(500, "INTERNAL", "the receipt could not be signed")
+	}
+	bind := spec.request
+	bind.SandboxID, bind.Receipt = sandboxID, receipt
+	if tenant.Drive != nil && broker.config.TransferURL != "" {
+		transfer, err := broker.mintTransfer(tenant.ID, sandboxID, 1, spec.expiresAt)
+		if err != nil {
+			broker.ledger.release(own, tenant.ID, sandboxID, nil)
+			return "", nil, false, newAPIError(500, "INTERNAL", "the transfer token could not be signed")
+		}
+		bind.Transfer = &bindTransfer{URL: broker.config.TransferURL, Token: transfer}
+	}
+	answer, next, apiErr := broker.bindRunner(ctx, spec.pool, address, &bind)
+	if answer != nil {
+		broker.table.acknowledge(sandboxID, 1)
+		return sandboxID, answer, false, nil
+	}
+	if apiErr != nil && apiErr.Code == "UPSTREAM_UNCLEAR" {
+		// the runner may hold it: the binding stays; a poll confirms it (receipt) or releases it (runner without it)
+		return sandboxID, nil, false, apiErr
+	}
+	if _, err := broker.ledger.release(own, tenant.ID, sandboxID, nil); err != nil {
+		broker.logger.Error("ledger release after a failed bind did not land; the next poll retries it", "sandbox", sandboxID, "error", err.Error())
+	}
+	return sandboxID, nil, next, apiErr
 }
 
 // bindBudget: how long bind attempts may go on past the create's wait (one bind may take up to 30 s).
@@ -662,7 +745,7 @@ func (broker *Broker) listSandboxes(writer http.ResponseWriter, request *http.Re
 		after = string(decoded)
 	}
 	workspaceKey := query.Get("workspaceKey")
-	entries := broker.table.sandboxesOf(key.tenant.ID)
+	entries := broker.tenantSandboxes(key.tenant.ID)
 	views := []map[string]any{}
 	answer := map[string]any{}
 	for _, entry := range entries {
@@ -726,7 +809,54 @@ func (broker *Broker) runnerRefusal(ctx context.Context, sandboxID string, err e
 	return newAPIError(503, "UNAVAILABLE", "the sandbox's runner refused the call").header("Retry-After", "1")
 }
 
+// patchSandbox: PATCH /v1/sandboxes/{id}. A PATCH that changes the ledger (a longer lifetime) writes it first and
+// sends the runner the new receipt; one that only extends the lifetime and/or sets the idle timeout is coalesced with
+// the sandbox's other such PATCHes into one ledger write per window (expiryWindow, 10 s) and answered after it.
+// Metadata and the idle timeout alone are no ledger fields: they go to the runner without a write.
 func (broker *Broker) patchSandbox(writer http.ResponseWriter, request *http.Request, params map[string]string, key *APIKey) {
+	var body patchSandboxRequest
+	if err := decodeJSONBody(writer, request, controlBodyLimit, &body); err != nil {
+		writeAPIError(writer, request, err)
+		return
+	}
+	tenant := key.tenant
+	if body.IdleTimeoutSeconds != nil && (*body.IdleTimeoutSeconds < 60 || *body.IdleTimeoutSeconds > tenant.Limits.MaxIdleSeconds) {
+		writeAPIError(writer, request, limitError("idleTimeoutSeconds", int64(tenant.Limits.MaxIdleSeconds)))
+		return
+	}
+	if body.ExtendLifetimeSeconds != nil && *body.ExtendLifetimeSeconds < 1 {
+		writeAPIError(writer, request, limitError("extendLifetimeSeconds", int64(tenant.Limits.MaxLifetimeSeconds)))
+		return
+	}
+	if body.Metadata != nil {
+		if err := validateMetadata(body.Metadata); err != nil {
+			writeAPIError(writer, request, err)
+			return
+		}
+	}
+	if body.ExtendLifetimeSeconds != nil && body.Metadata == nil {
+		if _, apiErr := broker.ownSandbox(request.Context(), key, params["id"]); apiErr != nil {
+			writeAPIError(writer, request, apiErr)
+			return
+		}
+		change := &expiryChange{extendSeconds: *body.ExtendLifetimeSeconds, idleSeconds: body.IdleTimeoutSeconds,
+			maxLifetime: tenant.Limits.MaxLifetimeSeconds}
+		broker.coalesceExpiry(request.Context(), tenant, params["id"], change)
+		if request.Context().Err() != nil {
+			return
+		}
+		if change.result != nil {
+			writeAPIError(writer, request, change.result)
+			return
+		}
+		if change.entry == nil {
+			writeAPIError(writer, request, newAPIError(410, "SANDBOX_GONE", "the sandbox was released"))
+			return
+		}
+		writeJSON(writer, http.StatusOK, sandboxView(change.entry))
+		return
+	}
+
 	unlock, lockErr := broker.locks.acquire(request.Context(), sandboxLockKey(params["id"]))
 	if lockErr != nil {
 		return
@@ -737,59 +867,30 @@ func (broker *Broker) patchSandbox(writer http.ResponseWriter, request *http.Req
 		writeAPIError(writer, request, apiErr)
 		return
 	}
-	var body patchSandboxRequest
-	if err := decodeJSONBody(writer, request, controlBodyLimit, &body); err != nil {
-		writeAPIError(writer, request, err)
-		return
-	}
-	tenant := key.tenant
-	patch := &patchRequest{}
-	if body.IdleTimeoutSeconds != nil {
-		if *body.IdleTimeoutSeconds < 60 || *body.IdleTimeoutSeconds > tenant.Limits.MaxIdleSeconds {
-			writeAPIError(writer, request, limitError("idleTimeoutSeconds", int64(tenant.Limits.MaxIdleSeconds)))
-			return
-		}
-		patch.IdleTimeoutSeconds = body.IdleTimeoutSeconds
-	}
-	if body.ExtendLifetimeSeconds != nil {
-		created, expires := parseTime(entry.View.CreatedAt), parseTime(entry.View.ExpiresAt)
-		if *body.ExtendLifetimeSeconds < 1 || created.IsZero() || expires.IsZero() {
-			writeAPIError(writer, request, limitError("extendLifetimeSeconds", int64(tenant.Limits.MaxLifetimeSeconds)))
-			return
-		}
-		newExpires := expires.Add(time.Duration(*body.ExtendLifetimeSeconds) * time.Second)
-		if newExpires.Sub(created) > time.Duration(tenant.Limits.MaxLifetimeSeconds)*time.Second {
-			writeAPIError(writer, request, limitError("extendLifetimeSeconds", int64(tenant.Limits.MaxLifetimeSeconds)))
-			return
-		}
-		patch.ExpiresAt = newExpires.UTC().Format(time.RFC3339)
-		if tenant.Drive != nil && broker.config.TransferURL != "" {
-			// the transfer token held by the runner ends with the old expiry; the generation goes with it (the runner
-			// refuses a transfer of an older generation with 409 GENERATION_STALE)
-			patch.Transfer = &bindTransfer{Token: broker.mintTransfer(tenant.ID, entry.SandboxID, newExpires)}
-			generation := entry.View.Generation
-			patch.Generation = &generation
-		}
-	}
+	patch := &patchRequest{IdleTimeoutSeconds: body.IdleTimeoutSeconds}
 	if body.Metadata != nil {
-		if err := validateMetadata(body.Metadata); err != nil {
-			writeAPIError(writer, request, err)
-			return
-		}
 		patch.Metadata = &body.Metadata
 	}
-	view, err := broker.runners.patch(request.Context(), entry.Runner, entry.SandboxID, patch)
-	var refusal *runnerError
-	if err != nil && patch.Generation != nil && errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == "GENERATION_STALE" {
-		// the table's generation is older than the runner's (a revoke it has not polled yet): read it and try once more
-		if fresh, gone := broker.freshEntry(request.Context(), entry); gone {
-			writeAPIError(writer, request, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (released, expired or its pod was lost)"))
+	var view *RunnerSandbox
+	var err error
+	if body.ExtendLifetimeSeconds != nil {
+		created, expires := parseTime(entry.View.CreatedAt), parseTime(entry.View.ExpiresAt)
+		newExpires := expires.Add(time.Duration(*body.ExtendLifetimeSeconds) * time.Second)
+		if created.IsZero() || expires.IsZero() || newExpires.Sub(created) > time.Duration(tenant.Limits.MaxLifetimeSeconds)*time.Second {
+			writeAPIError(writer, request, limitError("extendLifetimeSeconds", int64(tenant.Limits.MaxLifetimeSeconds)))
 			return
-		} else {
-			entry = fresh
 		}
-		generation := entry.View.Generation
-		patch.Generation = &generation
+		endTouch := broker.ledger.beginTouch(entry.SandboxID)
+		defer endTouch()
+		updated, ledgerErr := broker.ledger.update(request.Context(), tenant.ID, entry.SandboxID, func(ledgerEntry *LedgerEntry) {
+			ledgerEntry.ExpiresAt = newExpires.UTC().Format(time.RFC3339)
+		})
+		if ledgerErr != nil {
+			writeAPIError(writer, request, ledgerFailure(ledgerErr))
+			return
+		}
+		view, err = broker.sendReceipt(request.Context(), tenant.ID, updated, entry.Runner, patch)
+	} else {
 		view, err = broker.runners.patch(request.Context(), entry.Runner, entry.SandboxID, patch)
 	}
 	if err != nil {
@@ -803,25 +904,31 @@ func (broker *Broker) patchSandbox(writer http.ResponseWriter, request *http.Req
 		}
 		broker.table.put(entry)
 	}
+	if fresh := broker.table.sandbox(entry.SandboxID); fresh != nil {
+		entry = fresh
+	}
 	writeJSON(writer, http.StatusOK, sandboxView(entry))
 }
 
+// deleteSandbox: DELETE /v1/sandboxes/{id}. The tombstone is written first (never refused for budget: it waits), then
+// the runner releases the sandbox. A runner that does not answer owes the release: the next poll sends it again.
 func (broker *Broker) deleteSandbox(writer http.ResponseWriter, request *http.Request, params map[string]string, key *APIKey) {
+	unlock, lockErr := broker.locks.acquire(request.Context(), sandboxLockKey(params["id"]))
+	if lockErr != nil {
+		return
+	}
+	defer unlock()
 	entry, apiErr := broker.ownSandbox(request.Context(), key, params["id"])
 	if apiErr != nil {
 		writeAPIError(writer, request, apiErr)
 		return
 	}
 	started := time.Now()
-	_, err := broker.runners.release(request.Context(), entry.Runner, entry.SandboxID)
-	if err != nil {
-		var refusal *runnerError
-		if errors.As(err, &refusal) && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusGone) {
-			broker.table.remove(entry.SandboxID)
-			writeAPIError(writer, request, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone"))
-			return
-		}
-		writeAPIError(writer, request, broker.runnerRefusal(request.Context(), entry.SandboxID, err))
+	endTouch := broker.ledger.beginTouch(entry.SandboxID)
+	defer endTouch()
+	identity := entry.Runner.Identity
+	if _, err := broker.ledger.release(request.Context(), key.tenant.ID, entry.SandboxID, &identity); err != nil {
+		writeAPIError(writer, request, ledgerFailure(err))
 		return
 	}
 	broker.table.remove(entry.SandboxID)
@@ -829,9 +936,23 @@ func (broker *Broker) deleteSandbox(writer http.ResponseWriter, request *http.Re
 	broker.released[entry.SandboxID] = releasedSandbox{tenant: key.tenant.ID, at: time.Now()}
 	broker.releasedMutex.Unlock()
 	broker.lifecycle(request, "released", entry)
+	_, err := broker.runners.release(context.WithoutCancel(request.Context()), entry.Runner, entry.SandboxID)
+	if err != nil {
+		var refusal *runnerError
+		if errors.As(err, &refusal) && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusGone) {
+			broker.table.acknowledgeRelease(entry.SandboxID)
+			writeAPIError(writer, request, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone"))
+			return
+		}
+		writeAPIError(writer, request, broker.runnerRefusal(request.Context(), entry.SandboxID, err))
+		return
+	}
+	broker.table.acknowledgeRelease(entry.SandboxID)
 	writeJSON(writer, http.StatusOK, map[string]any{"released": true, "durationMs": time.Since(started).Milliseconds()})
 }
 
+// mintSandboxToken: POST /v1/sandboxes/{id}/token. revokeOlder writes generation + 1 and revokedBefore into the ledger
+// first, then sends the runner the new generation with its receipt (and a transfer token of that generation).
 func (broker *Broker) mintSandboxToken(writer http.ResponseWriter, request *http.Request, params map[string]string, key *APIKey) {
 	unlock, lockErr := broker.locks.acquire(request.Context(), sandboxLockKey(params["id"]))
 	if lockErr != nil {
@@ -877,21 +998,45 @@ func (broker *Broker) mintSandboxToken(writer http.ResponseWriter, request *http
 		return
 	}
 	if body.RevokeOlder {
-		generation := entry.View.Generation + 1
-		view, err := broker.runners.patch(request.Context(), entry.Runner, entry.SandboxID, &patchRequest{Generation: &generation})
+		endTouch := broker.ledger.beginTouch(entry.SandboxID)
+		defer endTouch()
+		updated, ledgerErr := broker.ledger.update(request.Context(), key.tenant.ID, entry.SandboxID, func(ledgerEntry *LedgerEntry) {
+			ledgerEntry.Generation++
+			ledgerEntry.RevokedBefore = ledgerEntry.Generation
+		})
+		if ledgerErr != nil {
+			writeAPIError(writer, request, ledgerFailure(ledgerErr))
+			return
+		}
+		view, err := broker.sendReceipt(request.Context(), key.tenant.ID, updated, entry.Runner, &patchRequest{})
 		if err != nil {
 			writeAPIError(writer, request, broker.runnerRefusal(request.Context(), entry.SandboxID, err))
 			return
 		}
-		if view.SandboxID == entry.SandboxID && view.Generation >= generation {
+		if view.SandboxID == entry.SandboxID {
 			entry.View = *view
-		} else {
-			entry.View.Generation = generation
 		}
+		entry.View.Generation = updated.Generation
 		broker.table.put(entry)
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"token": broker.mintData(entry, scopes, expires),
 		"tokenExpiresAt": expires.UTC().Format(time.RFC3339), "generation": entry.View.Generation})
+}
+
+// tenantSandboxes answers a tenant's live bindings with their runner's view (the ledger's fields where no runner
+// confirmed one yet), sorted by id.
+func (broker *Broker) tenantSandboxes(tenant string) []*SandboxEntry {
+	var result []*SandboxEntry
+	for _, binding := range broker.ledger.entries(tenant) {
+		if entry := broker.table.sandbox(binding.SandboxID); entry != nil && entry.Tenant == tenant {
+			result = append(result, entry)
+			continue
+		}
+		result = append(result, &SandboxEntry{SandboxID: binding.SandboxID, Tenant: tenant, Pool: binding.Pool,
+			View: RunnerSandbox{SandboxID: binding.SandboxID, Tenant: tenant, WorkspaceKey: binding.WorkspaceKey,
+				Generation: binding.Generation, ExpiresAt: binding.ExpiresAt}})
+	}
+	return result
 }
 
 func (broker *Broker) inspectSandbox(kind string) keyHandler {
@@ -951,7 +1096,7 @@ func (broker *Broker) describeKey(writer http.ResponseWriter, _ *http.Request, _
 		"limits": map[string]any{"maxLifetimeSeconds": tenant.Limits.MaxLifetimeSeconds, "maxIdleSeconds": tenant.Limits.MaxIdleSeconds,
 			"maxExecSeconds": tenant.Limits.MaxExecSeconds, "maxTokenTtlSeconds": tenant.Limits.MaxTokenTTLSeconds,
 			"memoryBytes": tenant.Limits.MemoryBytes, "workspaceBytes": tenant.Limits.WorkspaceBytes},
-		"usage": map[string]any{"liveSandboxes": broker.table.countLive(tenant.ID)},
+		"usage": map[string]any{"liveSandboxes": broker.ledger.countLive(tenant.ID)},
 	})
 }
 

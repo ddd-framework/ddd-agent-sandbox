@@ -129,7 +129,7 @@ func (broker *Broker) forwardData(edge edgeRoute) func(http.ResponseWriter, *htt
 			record.ExecID = execID
 		}
 
-		claims, err := broker.verifier.verify(bearerToken(request.Header.Get("Authorization")), AudienceData, broker.now())
+		claims, err := broker.keys.verify(bearerToken(request.Header.Get("Authorization")), AudienceData, broker.now())
 		if err != nil {
 			code, message := "TOKEN_INVALID", "a valid sandbox token is required (Authorization: Bearer)"
 			if errors.Is(err, errTokenExpired) {
@@ -185,8 +185,18 @@ func (broker *Broker) forwardData(edge edgeRoute) func(http.ResponseWriter, *htt
 			writeAPIError(writer, request, newAPIError(404, "SANDBOX_NOT_FOUND", "no such sandbox"))
 			return
 		}
-		if claims.Gen < entry.View.Generation {
+		// the binding of the ledger: revocation, and the runner the token is bound to
+		live := broker.ledger.live(claims.Tenant, sandboxID)
+		if live == nil {
+			writeAPIError(writer, request, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (released, expired or its pod was lost)"))
+			return
+		}
+		if claims.Gen < live.RevokedBefore || claims.Gen < entry.View.Generation {
 			writeAPIError(writer, request, newAPIError(401, "TOKEN_INVALID", "the token was revoked (an earlier generation)"))
+			return
+		}
+		if claims.RunnerKey != live.RunnerKeyFingerprint || claims.Boot != live.BootID {
+			writeAPIError(writer, request, newAPIError(401, "TOKEN_INVALID", "the token is not bound to the sandbox's runner; refresh it"))
 			return
 		}
 

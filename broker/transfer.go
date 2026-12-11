@@ -15,13 +15,20 @@ package main
 // upstream's answer headers does not count, the transport's header timeout bounds it). BROKER_TRANSFER_STREAMS_PER_REPLICA
 // caps the streams of all tenants together. Admission comes before any byte goes upstream: 429 TRANSFER_STREAMS or
 // TRANSFER_BUDGET with Retry-After. A cut ends the upstream request and closes the client's connection.
+//
+// Liveness: a transfer token counts only while its sandbox is a live binding of its tenant and its generation is not
+// below the binding's revokedBefore. Beside the api the role reads the ledger in memory; alone it reads the api's
+// bindings feed (GET /internal/v1/bindings, every second, ETag). A view older than maxFeedStalenessSeconds (5 s)
+// answers every transfer 503 ROUTING_STALE until it is fresh again.
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -31,6 +38,9 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// maxFeedStalenessSeconds: the oldest bindings view the transfer role routes on.
+const maxFeedStalenessSeconds = 5
 
 const transferPathPrefix = "/drive-content/workingCopies/"
 
@@ -56,8 +66,13 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		method = request.Method
 	}
 	record.Route = method + " " + transferPathPrefix + "*"
+	if broker.table == nil && (broker.feed == nil || !broker.feed.fresh(time.Now())) {
+		writeAPIError(writer, request, newAPIError(503, "ROUTING_STALE", "the transfer role's view of the bindings is older than 5 s; nothing was sent").
+			header("Retry-After", "1"))
+		return
+	}
 	token := request.Header.Get("X-Transfer-Token")
-	claims, err := broker.verifier.verify(token, AudienceTransfer, broker.now())
+	claims, err := broker.keys.verify(token, AudienceTransfer, broker.now())
 	if err != nil {
 		message := "transfer token missing or invalid"
 		if errors.Is(err, errTokenExpired) {
@@ -92,13 +107,10 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		transferRefused(writer, request, "host is not this tenant's drive")
 		return
 	}
-	// beside api/edge in one process the role knows the table: a released (or lost) sandbox's token ends at once.
-	// Alone (the shipped Deployment) it has no table; its tokens end 300 s after the sandbox's expiry.
-	if broker.table != nil {
-		if live := broker.table.lookup(request.Context(), claims.Subject); live == nil || live.Tenant != claims.Tenant {
-			transferRefused(writer, request, "the sandbox of this transfer token is no longer live")
-			return
-		}
+	// a released (or lost) sandbox's token ends at once, a revoked generation too
+	if !broker.transferLive(claims) {
+		transferRefused(writer, request, "the sandbox of this transfer token is no longer live")
+		return
 	}
 	// admission before any byte goes upstream; the slot is released exactly once however the call ends
 	stream, refusal := broker.admitTransfer(tenant, writer, request)
@@ -555,4 +567,137 @@ func transferPathAllowed(request *http.Request) bool {
 		}
 	}
 	return !strings.Contains(path, "//")
+}
+
+// transferLive: the token's sandbox is a live binding of its tenant and its generation is not revoked.
+func (broker *Broker) transferLive(claims *Claims) bool {
+	if broker.ledger != nil {
+		live := broker.ledger.live(claims.Tenant, claims.Subject)
+		return live != nil && claims.Gen >= live.RevokedBefore
+	}
+	if broker.feed != nil {
+		return broker.feed.live(claims.Tenant, claims.Subject, claims.Gen)
+	}
+	return false
+}
+
+// routingFeed: the transfer role's copy of the api's bindings feed.
+type routingFeed struct {
+	url     string
+	keys    *KeyRing
+	logger  *slog.Logger
+	metrics *metrics
+	client  *http.Client
+	// interval and staleness (tests shorten them)
+	interval  time.Duration
+	staleness time.Duration
+
+	mutex      sync.RWMutex
+	etag       string
+	freshAt    time.Time
+	bindings   map[string]feedBinding
+	tombstones map[string]bool
+}
+
+func newRoutingFeed(apiURL string, keys *KeyRing, logger *slog.Logger, registry *metrics) *routingFeed {
+	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second}
+	return &routingFeed{url: apiURL, keys: keys, logger: logger, metrics: registry, client: &http.Client{Transport: transport, Timeout: 2 * time.Second},
+		interval: time.Second, staleness: maxFeedStalenessSeconds * time.Second, bindings: map[string]feedBinding{}, tombstones: map[string]bool{}}
+}
+
+func feedKey(tenant, sandboxID string) string {
+	return tenant + "\x00" + sandboxID
+}
+
+// fresh: the view is at most maxFeedStalenessSeconds old.
+func (feed *routingFeed) fresh(now time.Time) bool {
+	feed.mutex.RLock()
+	defer feed.mutex.RUnlock()
+	return !feed.freshAt.IsZero() && now.Sub(feed.freshAt) <= feed.staleness
+}
+
+// live: a live binding of the tenant, not tombstoned, generation not revoked.
+func (feed *routingFeed) live(tenant, sandboxID string, generation int64) bool {
+	feed.mutex.RLock()
+	defer feed.mutex.RUnlock()
+	key := feedKey(tenant, sandboxID)
+	binding, found := feed.bindings[key]
+	return found && !feed.tombstones[key] && generation >= binding.RevokedBefore
+}
+
+// run fetches the feed every interval until ctx ends.
+func (feed *routingFeed) run(ctx context.Context) {
+	ticker := time.NewTicker(feed.interval)
+	defer ticker.Stop()
+	for {
+		feed.fetch(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// fetch reads the feed once; a 200 replaces the view, a 304 confirms it, anything else leaves it to age.
+func (feed *routingFeed) fetch(ctx context.Context) {
+	defer func() {
+		feed.mutex.RLock()
+		age := -1.0
+		if !feed.freshAt.IsZero() {
+			age = time.Since(feed.freshAt).Seconds()
+		}
+		feed.mutex.RUnlock()
+		feed.metrics.observeFeedAge(age)
+	}()
+	token, err := feed.keys.statusToken(time.Now())
+	if err != nil {
+		feed.logger.Error("bindings feed: no status token", "error", err.Error())
+		return
+	}
+	asked := time.Now()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, feed.url+"/internal/v1/bindings", nil)
+	if err != nil {
+		return
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	feed.mutex.RLock()
+	if feed.etag != "" {
+		request.Header.Set("If-None-Match", feed.etag)
+	}
+	feed.mutex.RUnlock()
+	response, err := feed.client.Do(request)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNotModified:
+		feed.mutex.Lock()
+		feed.freshAt = asked
+		feed.mutex.Unlock()
+	case http.StatusOK:
+		content, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+		if err != nil {
+			return
+		}
+		var decoded bindingsFeed
+		if err := json.Unmarshal(content, &decoded); err != nil {
+			feed.logger.Error("bindings feed: not the contract's JSON")
+			return
+		}
+		bindings, tombstones := map[string]feedBinding{}, map[string]bool{}
+		for _, binding := range decoded.Bindings {
+			bindings[feedKey(binding.Tenant, binding.SandboxID)] = binding
+		}
+		for _, tombstone := range decoded.Tombstones {
+			tombstones[feedKey(tombstone.Tenant, tombstone.SandboxID)] = true
+		}
+		feed.mutex.Lock()
+		feed.bindings, feed.tombstones, feed.etag, feed.freshAt = bindings, tombstones, response.Header.Get("ETag"), asked
+		feed.mutex.Unlock()
+	default:
+		io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	}
 }

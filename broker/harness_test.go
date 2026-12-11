@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -34,9 +35,112 @@ func (discoverer *staticDiscoverer) Resolve(_ context.Context, pool *PoolConfig)
 	return append([]RunnerAddress(nil), discoverer.pools[pool.name]...), nil
 }
 
+// testKeys: one key per audience, as a broker of the api role holds them.
+type testKeys struct {
+	ring    *KeyRing
+	private map[string]ed25519.PrivateKey
+}
+
+func newTestKeys(t *testing.T, issuer string) *testKeys {
+	t.Helper()
+	keys := &testKeys{ring: newKeyRing(), private: map[string]ed25519.PrivateKey{}}
+	for _, audience := range allAudiences {
+		_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer := newSigner(audienceShortName[audience]+"-k1", privateKey, issuer)
+		keys.private[audience] = privateKey
+		keys.ring.signers[audience] = signer
+		keys.ring.verifiers[audience] = newVerifier(issuer, map[string]ed25519.PublicKey{signer.keyID: signer.publicKey()})
+	}
+	return keys
+}
+
+// ringSigner and ringVerifier: the harness's h.signer and h.verifier (each token with its audience's key).
+type ringSigner struct{ ring *KeyRing }
+
+func (signer ringSigner) sign(claims Claims, now time.Time) string {
+	return signer.ring.signers[claims.Audience].sign(claims, now)
+}
+
+type ringVerifier struct{ ring *KeyRing }
+
+func (verifier ringVerifier) verify(token, audience string, now time.Time) (*Claims, error) {
+	return verifier.ring.verify(token, audience, now)
+}
+
+// memoryLedgerStore: the ledger store of the tests: versions, every payload size, an unreachable switch and a hook
+// before each write (conflicts).
+type memoryLedgerStore struct {
+	mutex     sync.Mutex
+	shards    map[string]StoredShard
+	counter   int64
+	sizes     []int
+	down      atomic.Bool
+	beforePut func(name string)
+}
+
+func newMemoryLedgerStore() *memoryLedgerStore {
+	return &memoryLedgerStore{shards: map[string]StoredShard{}}
+}
+
+func (store *memoryLedgerStore) LoadAll(context.Context) ([]StoredShard, error) {
+	if store.down.Load() {
+		return nil, fmt.Errorf("store down")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	var shards []StoredShard
+	for _, shard := range store.shards {
+		shards = append(shards, shard)
+	}
+	return shards, nil
+}
+
+func (store *memoryLedgerStore) Get(_ context.Context, name string) (StoredShard, bool, error) {
+	if store.down.Load() {
+		return StoredShard{}, false, fmt.Errorf("store down")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	shard, found := store.shards[name]
+	return shard, found, nil
+}
+
+func (store *memoryLedgerStore) Encode(_ string, data []byte, _ string) ([]byte, error) {
+	return append([]byte(nil), data...), nil
+}
+
+func (store *memoryLedgerStore) Put(_ context.Context, name string, payload []byte, version string) (string, error) {
+	if hook := store.beforePut; hook != nil {
+		hook(name)
+	}
+	if store.down.Load() {
+		return "", fmt.Errorf("store down")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	current, found := store.shards[name]
+	if (version == "") == found || (found && current.Version != version) {
+		return "", errLedgerConflict
+	}
+	store.counter++
+	next := fmt.Sprint(store.counter)
+	store.shards[name] = StoredShard{Name: name, Data: append([]byte(nil), payload...), Version: next}
+	store.sizes = append(store.sizes, len(payload))
+	return next, nil
+}
+
+func (store *memoryLedgerStore) writeSizes() []int {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	return append([]int(nil), store.sizes...)
+}
+
 type fakeRunner struct {
-	t        *testing.T
-	verifier *Verifier
+	t         *testing.T
+	verifiers map[string]*Verifier
 
 	mutex        sync.Mutex
 	state        string
@@ -52,20 +156,35 @@ type fakeRunner struct {
 	lastPath     string
 	statusCalls  atomic.Int32
 	dataCalls    atomic.Int32
+	// identity: the key and boot id of this runner process (a restart makes new ones)
+	privateKey ed25519.PrivateKey
+	publicKey  ed25519.PublicKey
+	bootID     string
+	// receipt and receiptVersion: the last receipt the runner accepted for its sandbox
+	receipt        string
+	receiptVersion int64
+	// test hooks: unsigned (no signature), statusHook (change the answer before it is signed), refusals by reason
+	unsigned   bool
+	statusHook func(answer map[string]any)
+	refusals   map[string]int
 
 	internal *httptest.Server
 	data     *httptest.Server
 	address  RunnerAddress
 }
 
-func newFakeRunner(t *testing.T, verifier *Verifier, pool string) *fakeRunner {
-	runner := &fakeRunner{t: t, verifier: verifier, state: RunnerIdle, released: map[string]bool{}}
+func newFakeRunner(t *testing.T, ring *KeyRing, pool string) *fakeRunner {
+	runner := &fakeRunner{t: t, verifiers: map[string]*Verifier{}, state: RunnerIdle, released: map[string]bool{}, refusals: map[string]int{}}
+	for _, audience := range []string{AudienceData, AudienceInternal, AudienceReceipt, AudienceStatus} {
+		runner.verifiers[audience] = ring.verifiers[audience]
+	}
+	runner.newIdentity()
 	internal := http.NewServeMux()
-	internal.HandleFunc("GET /internal/v1/status", runner.withInternal(runner.status))
-	internal.HandleFunc("POST /internal/v1/bind", runner.withInternal(runner.bind))
-	internal.HandleFunc("POST /internal/v1/sandboxes/{id}/release", runner.withInternal(runner.release))
-	internal.HandleFunc("PATCH /internal/v1/sandboxes/{id}", runner.withInternal(runner.patch))
-	internal.HandleFunc("GET /internal/v1/sandboxes/{id}/{kind}", runner.withInternal(runner.inspect))
+	internal.HandleFunc("GET /internal/v1/status", runner.withToken([]string{AudienceStatus, AudienceInternal}, runner.status))
+	internal.HandleFunc("POST /internal/v1/bind", runner.withToken([]string{AudienceInternal}, runner.bind))
+	internal.HandleFunc("POST /internal/v1/sandboxes/{id}/release", runner.withToken([]string{AudienceInternal}, runner.release))
+	internal.HandleFunc("PATCH /internal/v1/sandboxes/{id}", runner.withToken([]string{AudienceInternal}, runner.patch))
+	internal.HandleFunc("GET /internal/v1/sandboxes/{id}/{kind}", runner.withToken([]string{AudienceInternal}, runner.inspect))
 	runner.internal = httptest.NewServer(internal)
 	runner.data = httptest.NewServer(http.HandlerFunc(runner.serveData))
 	t.Cleanup(func() { runner.internal.Close(); runner.data.Close() })
@@ -73,26 +192,102 @@ func newFakeRunner(t *testing.T, verifier *Verifier, pool string) *fakeRunner {
 	return runner
 }
 
-func (runner *fakeRunner) withInternal(next http.HandlerFunc) http.HandlerFunc {
+// newIdentity makes a new key and boot id (the start of a runner process).
+func (runner *fakeRunner) newIdentity() {
+	publicKey, privateKey, _ := ed25519.GenerateKey(rand.Reader)
+	runner.privateKey, runner.publicKey, runner.bootID = privateKey, publicKey, randomToken(16)
+}
+
+// restart: a new runner process on the same address (new key, new boot, nothing bound).
+func (runner *fakeRunner) restart() {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	runner.newIdentity()
+	runner.sandbox, runner.state, runner.receipt, runner.receiptVersion = nil, RunnerIdle, "", 0
+	runner.released = map[string]bool{}
+}
+
+func (runner *fakeRunner) identity() RunnerIdentity {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	return RunnerIdentity{Fingerprint: keyFingerprint(runner.publicKey), BootID: runner.bootID}
+}
+
+func (runner *fakeRunner) refuse(writer http.ResponseWriter, status int, reason, code string) {
+	runner.mutex.Lock()
+	runner.refusals[reason]++
+	runner.mutex.Unlock()
+	writeJSON(writer, status, map[string]string{"error": code, "reason": reason})
+}
+
+func (runner *fakeRunner) refusalCount(reason string) int {
+	runner.mutex.Lock()
+	defer runner.mutex.Unlock()
+	return runner.refusals[reason]
+}
+
+// withToken: a token of one of the audiences, and (data, internal) bound to this runner, as the real runner with
+// RUNNER_REQUIRE_BOUND_TOKENS=1.
+func (runner *fakeRunner) withToken(audiences []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		if _, err := runner.verifier.verify(bearerToken(request.Header.Get("Authorization")), AudienceInternal, time.Now()); err != nil {
-			writeJSON(writer, 401, map[string]string{"error": "TOKEN_INVALID"})
+		token := bearerToken(request.Header.Get("Authorization"))
+		for _, audience := range audiences {
+			claims, err := runner.verifiers[audience].verify(token, audience, time.Now())
+			if err != nil {
+				continue
+			}
+			if audience == AudienceInternal && !runner.boundToMe(claims) {
+				runner.refuse(writer, 401, "RUNNER_MISMATCH", "TOKEN_INVALID")
+				return
+			}
+			next(writer, request)
 			return
 		}
-		next(writer, request)
+		runner.refuse(writer, 401, "TOKEN_INVALID", "TOKEN_INVALID")
 	}
 }
 
-func (runner *fakeRunner) status(writer http.ResponseWriter, _ *http.Request) {
+func (runner *fakeRunner) boundToMe(claims *Claims) bool {
+	identity := runner.identity()
+	return claims.RunnerKey == identity.Fingerprint && claims.Boot == identity.BootID
+}
+
+func (runner *fakeRunner) status(writer http.ResponseWriter, request *http.Request) {
 	runner.statusCalls.Add(1)
 	runner.mutex.Lock()
-	defer runner.mutex.Unlock()
 	answer := map[string]any{"state": runner.state, "runner": map[string]any{"apiVersion": "v1", "contractVersion": "0.7.0-test",
-		"capabilities": map[string]bool{"drive": true}}, "limits": map[string]any{"memoryBytes": 2048}}
+		"capabilities": map[string]bool{"drive": true}}, "limits": map[string]any{"memoryBytes": 2048},
+		"runnerKey": base64.RawURLEncoding.EncodeToString(runner.publicKey), "runnerKeyFingerprint": keyFingerprint(runner.publicKey),
+		"bootId": runner.bootID, "requireBoundTokens": true}
 	if runner.sandbox != nil {
-		answer["sandbox"] = runner.viewLocked()
+		view := runner.viewLocked()
+		if runner.receipt != "" {
+			view["receipt"] = runner.receipt
+		}
+		answer["sandbox"] = view
 	}
-	writeJSON(writer, 200, answer)
+	hook, unsigned, privateKey := runner.statusHook, runner.unsigned, runner.privateKey
+	runner.mutex.Unlock()
+	if hook != nil {
+		hook(answer)
+	}
+	body, _ := json.Marshal(answer)
+	if nonce := request.URL.Query().Get("nonce"); nonce != "" && !unsigned {
+		message := append([]byte(runnerStatusContext+"\n"+nonce+"\n"), body...)
+		writer.Header().Set(runnerStatusSignatureHeader, base64.RawURLEncoding.EncodeToString(ed25519.Sign(privateKey, message)))
+	}
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(200)
+	writer.Write(body)
+}
+
+// checkReceipt: the receipt names this runner, the sandbox and tenant (the real runner's check).
+func (runner *fakeRunner) checkReceipt(raw, sandboxID, tenant string) (*Claims, bool) {
+	claims, err := runner.verifiers[AudienceReceipt].verify(raw, AudienceReceipt, time.Now())
+	if err != nil || !runner.boundToMe(claims) || claims.Subject != sandboxID || claims.Tenant != tenant || claims.Version < 1 {
+		return nil, false
+	}
+	return claims, true
 }
 
 // viewLocked answers the bound sandbox as the runner's status shows it (with restoreState).
@@ -113,6 +308,7 @@ type fakePatch struct {
 	Generation         *int64            `json:"generation"`
 	Metadata           map[string]string `json:"metadata"`
 	Transfer           *bindTransfer     `json:"transfer"`
+	Receipt            string            `json:"receipt"`
 }
 
 func (runner *fakeRunner) bind(writer http.ResponseWriter, request *http.Request) {
@@ -139,6 +335,15 @@ func (runner *fakeRunner) bind(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, 503, map[string]string{"error": "RUNNER_BUSY"})
 		return
 	}
+	runner.mutex.Unlock()
+	claims, ok := runner.checkReceipt(body.Receipt, body.SandboxID, body.Tenant)
+	runner.mutex.Lock()
+	if !ok {
+		runner.refusals["RECEIPT_INVALID"]++
+		writeJSON(writer, 400, map[string]string{"error": "RECEIPT_INVALID"})
+		return
+	}
+	runner.receipt, runner.receiptVersion = body.Receipt, claims.Version
 	runner.binds = append(runner.binds, body)
 	uid := int64(1001)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -166,7 +371,7 @@ func (runner *fakeRunner) release(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	runner.released[id] = true
-	runner.sandbox, runner.state = nil, RunnerIdle
+	runner.sandbox, runner.state, runner.receipt, runner.receiptVersion = nil, RunnerIdle, "", 0
 	writeJSON(writer, 200, map[string]any{"released": true, "durationMs": 3})
 }
 
@@ -174,7 +379,7 @@ func (runner *fakeRunner) release(writer http.ResponseWriter, request *http.Requ
 func (runner *fakeRunner) releaseOutOfBand() {
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
-	runner.sandbox, runner.state = nil, RunnerIdle
+	runner.sandbox, runner.state, runner.receipt, runner.receiptVersion = nil, RunnerIdle, "", 0
 }
 
 func (runner *fakeRunner) patch(writer http.ResponseWriter, request *http.Request) {
@@ -198,6 +403,30 @@ func (runner *fakeRunner) patch(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	runner.patches = append(runner.patches, body)
+	var receiptVersion int64
+	if body.Receipt != "" {
+		runner.mutex.Unlock()
+		claims, ok := runner.checkReceipt(body.Receipt, runner.sandbox.SandboxID, runner.sandbox.Tenant)
+		runner.mutex.Lock()
+		if !ok {
+			runner.refusals["RECEIPT_INVALID"]++
+			writeJSON(writer, 400, map[string]string{"error": "RECEIPT_INVALID"})
+			return
+		}
+		if claims.Version <= runner.receiptVersion {
+			runner.refusals["RECEIPT_STALE"]++
+			writeJSON(writer, 409, map[string]string{"error": "RECEIPT_STALE"})
+			return
+		}
+		receiptVersion = claims.Version
+	} else if body.ExpiresAt != "" || body.Generation != nil {
+		runner.refusals["RECEIPT_REQUIRED"]++
+		writeJSON(writer, 400, map[string]string{"error": "RECEIPT_REQUIRED"})
+		return
+	}
+	if receiptVersion > 0 {
+		defer func() { runner.receipt, runner.receiptVersion = body.Receipt, receiptVersion }()
+	}
 	if body.Transfer != nil && (body.Generation == nil || *body.Generation < runner.sandbox.Generation) {
 		// the real runner: a transfer of an older generation is refused
 		writeJSON(writer, 409, map[string]string{"error": "GENERATION_STALE"})
@@ -247,9 +476,13 @@ func (runner *fakeRunner) serveData(writer http.ResponseWriter, request *http.Re
 		writeJSON(writer, 410, map[string]string{"error": "SANDBOX_GONE"})
 		return
 	}
-	claims, err := runner.verifier.verify(bearerToken(request.Header.Get("Authorization")), AudienceData, time.Now())
+	claims, err := runner.verifiers[AudienceData].verify(bearerToken(request.Header.Get("Authorization")), AudienceData, time.Now())
 	if err != nil {
-		writeJSON(writer, 401, map[string]string{"error": "TOKEN_INVALID"})
+		runner.refuse(writer, 401, "TOKEN_INVALID", "TOKEN_INVALID")
+		return
+	}
+	if !runner.boundToMe(claims) {
+		runner.refuse(writer, 401, "RUNNER_MISMATCH", "TOKEN_INVALID")
 		return
 	}
 	if bound == nil || claims.Subject != bound.SandboxID || parts[0] != bound.SandboxID {
@@ -311,12 +544,14 @@ type harness struct {
 	t          *testing.T
 	broker     *Broker
 	server     *httptest.Server
-	signer     *Signer
-	verifier   *Verifier
+	keys       *testKeys
+	store      *memoryLedgerStore
+	signer     ringSigner
+	verifier   ringVerifier
 	discoverer *staticDiscoverer
 	runners    []*fakeRunner
 	audit      *syncBuffer
-	keys       map[string]testKey
+	apiKeys    map[string]testKey
 }
 
 type harnessOptions struct {
@@ -361,17 +596,21 @@ func newHarness(t *testing.T, options harnessOptions) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, privateKey, _ := ed25519.GenerateKey(rand.Reader)
-	signer := newSigner("k1", privateKey, tenants.Issuer)
-	verifier := newVerifier(tenants.Issuer, map[string]ed25519.PublicKey{"k1": signer.publicKey()})
+	testKeys := newTestKeys(t, tenants.Issuer)
 	config := Config{Roles: map[string]bool{"api": true, "edge": true}, PollInterval: time.Second, GatewayHeaders: []string{"X-Gateway-Token"}}
 	if options.config != nil {
 		options.config(&config)
 	}
 	discoverer := &staticDiscoverer{pools: map[string][]RunnerAddress{}}
 	audit := &syncBuffer{}
-	broker := newBroker(config, tenants, signer, verifier, discoverer, audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	h := &harness{t: t, broker: broker, signer: signer, verifier: verifier, discoverer: discoverer, audit: audit, keys: keys}
+	store := newMemoryLedgerStore()
+	broker := newBroker(config, tenants, testKeys.ring, store, discoverer, audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	broker.expiryWindow = 0
+	if err := broker.ledger.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, broker: broker, keys: testKeys, store: store, signer: ringSigner{testKeys.ring}, verifier: ringVerifier{testKeys.ring},
+		discoverer: discoverer, audit: audit, apiKeys: keys}
 	runnerCount := options.runners
 	if runnerCount == 0 {
 		runnerCount = 1
@@ -389,7 +628,7 @@ func newHarness(t *testing.T, options harnessOptions) *harness {
 }
 
 func (h *harness) addRunner(pool string) *fakeRunner {
-	runner := newFakeRunner(h.t, h.verifier, pool)
+	runner := newFakeRunner(h.t, h.keys.ring, pool)
 	h.discoverer.mutex.Lock()
 	h.discoverer.pools[pool] = append(h.discoverer.pools[pool], runner.address)
 	h.discoverer.mutex.Unlock()
@@ -437,7 +676,7 @@ func (h *harness) call(method, path string, headers map[string]string, body any)
 
 func (h *harness) control(key, method, path string, body any) answer {
 	h.t.Helper()
-	return h.call(method, path, map[string]string{"X-API-Key": h.keys[key].value}, body)
+	return h.call(method, path, map[string]string{"X-API-Key": h.apiKeys[key].value}, body)
 }
 
 func (h *harness) data(token, method, path string, body any, headers ...string) answer {
@@ -457,6 +696,43 @@ func (h *harness) create(key, workspaceKey string) (string, string) {
 		h.t.Fatalf("create %s: %d %s", workspaceKey, created.status, created.raw)
 	}
 	return created.body["sandboxId"].(string), created.body["token"].(string)
+}
+
+// settle waits (≤ 3 s) until the actions of the polls have run.
+func (h *harness) settle() {
+	h.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for h.broker.actionsPending.Load() > 0 {
+		if time.Now().After(deadline) {
+			h.t.Fatal("poll actions still running after 3 s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// eventually polls cond (≤ 3 s).
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within 3 s: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// runnerOf answers the fake runner holding a sandbox.
+func (h *harness) runnerHolding(id string) *fakeRunner {
+	for _, runner := range h.runners {
+		runner.mutex.Lock()
+		holds := runner.sandbox != nil && runner.sandbox.SandboxID == id
+		runner.mutex.Unlock()
+		if holds {
+			return runner
+		}
+	}
+	return nil
 }
 
 func expectError(t *testing.T, got answer, status int, code string) {

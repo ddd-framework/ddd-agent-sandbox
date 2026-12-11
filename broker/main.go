@@ -1,14 +1,16 @@
 // Command broker is the sandbox service's front: one binary, roles chosen by BROKER_ROLES / -roles:
 //
-//	api       control plane: keys, tenants, create / list / release, quotas, token minting
-//	edge      data plane: checks the token, finds the pod, forwards without buffering
+//	api       control plane: keys, tenants, create / list / release, quotas, token minting, the binding ledger
+//	edge      data plane: checks the token, finds the pod, forwards without buffering (runs in the api process)
 //	transfer  the runners' only way out: transfer token → the tenant's drive with the tenant's credential
 //
-// Version 1 runs api+edge in one process and transfer in another. No Kubernetes API, no database: runners are found
-// through the DNS of the pool's headless Service and asked for their state.
+// api+edge run in one process, transfer in another (it reads the api's bindings feed). Runners are found through the
+// DNS of the pool's headless Service and asked for their signed state; the binding ledger (BROKER_LEDGER: configmap or
+// file) records which runner holds which sandbox.
 //
-//	broker                         serve (configuration from the environment, flags override)
-//	broker keygen -kid K -out DIR  write signing-key.pem and public-keys.json for a new key id
+//	broker                                     serve (configuration from the environment, flags override)
+//	broker keygen -audiences -kid K -out DIR   one key pair per audience: <audience>-signing-key.pem, -public-keys.json
+//	broker keygen -kid K -out DIR              one key pair: signing-key.pem and public-keys.json
 //	broker apikey                  print a new API key and the sha256 line for the tenant file
 //	broker version
 package main
@@ -55,16 +57,27 @@ type Config struct {
 	TenantsFile   string
 	// TenantsReloadInterval: how often the tenant file's content is compared (0 = never; SIGHUP still reloads)
 	TenantsReloadInterval time.Duration
-	SigningKeyFile        string
-	SigningKeyID          string
-	PublicKeysFile        string
-	PublicURL             string
-	TransferURL           string
-	TrustedProxies        []*net.IPNet
-	GatewayHeaders        []string
-	GatewayIDHeader       string
-	PollInterval          time.Duration
-	LogFormat             string
+	// AudienceKeys: the key files per audience (keys.go); LegacySigningKeyFile and LegacyPublicKeysFile are the single
+	// key of 1.0 (no longer read; named in the start refusal)
+	AudienceKeys         map[string]AudienceKeyConfig
+	LegacySigningKeyFile string
+	LegacyPublicKeysFile string
+	// Ledger: configmap or file (required for the api role); LedgerDir (file), LedgerNamespace and
+	// LedgerServiceAccountDir (configmap), LedgerKubernetesURL (configmap, default from KUBERNETES_SERVICE_HOST/PORT)
+	Ledger                  string
+	LedgerDir               string
+	LedgerNamespace         string
+	LedgerServiceAccountDir string
+	LedgerKubernetesURL     string
+	// APIURL: the api the transfer role reads its bindings feed from (transfer without api)
+	APIURL          string
+	PublicURL       string
+	TransferURL     string
+	TrustedProxies  []*net.IPNet
+	GatewayHeaders  []string
+	GatewayIDHeader string
+	PollInterval    time.Duration
+	LogFormat       string
 	// TransferStreamsPerReplica: the transfer streams one replica carries at once (all tenants; 0 = the default)
 	TransferStreamsPerReplica int
 }
@@ -74,16 +87,18 @@ type Broker struct {
 	config Config
 	// tenants is the tenant file in force, swapped whole on a reload (reload.go); a call reads it once and keeps
 	// that snapshot (its key, tenant, pools and drive credential belong together)
-	tenants  atomic.Pointer[TenantFile]
-	signer   *Signer
-	verifier *Verifier
-	table    *Table
-	runners  *runnerClient
-	limiter  *rateLimiter
-	audit    *auditWriter
-	metrics  *metrics
-	logger   *slog.Logger
-	now      func() time.Time
+	tenants atomic.Pointer[TenantFile]
+	keys    *KeyRing
+	table   *Table
+	ledger  *Ledger
+	runners *runnerClient
+	// feed: the transfer role's view of the api's bindings (transfer without api)
+	feed    *routingFeed
+	limiter *rateLimiter
+	audit   *auditWriter
+	metrics *metrics
+	logger  *slog.Logger
+	now     func() time.Time
 
 	edgeTransport     *http.Transport
 	transferTransport *http.Transport
@@ -105,6 +120,13 @@ type Broker struct {
 
 	// transfers: the transfer budgets of this replica (streams, bytes, lifetime, minimum rate; transfer.go)
 	transfers *transferBudgets
+	// coalescer and expiryWindow: expiry-only PATCHes of one sandbox share one ledger write per window
+	coalescer    *expiryCoalescer
+	expiryWindow time.Duration
+	// actions of the polls (bindings.go), each running at most once at a time
+	actionsMutex   sync.Mutex
+	actionsRunning map[string]bool
+	actionsPending atomic.Int64
 }
 
 // Stream and upstream bounds (review round 0.7): a body read or answer write without progress for streamIdleTimeout
@@ -159,9 +181,12 @@ func readConfig(arguments []string) (Config, error) {
 	ingressListen := flags.String("ingress-listen", envOr("BROKER_INGRESS_LISTEN", ""), "second api+edge address for the ingress only; its X-Forwarded-For counts, the main listener's never (default none)")
 	tenants := flags.String("tenants", envOr("BROKER_TENANTS_FILE", "/etc/sandbox-broker/tenants.yaml"), "tenant file (YAML)")
 	tenantsReload := flags.String("tenants-reload-interval", envOr("BROKER_TENANTS_RELOAD_INTERVAL", "3s"), "how often the tenant file is checked for a change (0 or off: only on SIGHUP)")
-	signingKey := flags.String("signing-key", envOr("BROKER_SIGNING_KEY_FILE", ""), "Ed25519 private key, PEM PKCS#8 (api, edge)")
-	signingKeyID := flags.String("signing-key-id", envOr("BROKER_SIGNING_KEY_ID", ""), "key id of the signing key")
-	publicKeys := flags.String("public-keys", envOr("BROKER_PUBLIC_KEYS_FILE", ""), "public keys JSON (every key id that verifies)")
+	ledger := flags.String("ledger", envOr("BROKER_LEDGER", ""), "binding ledger of the api: configmap or file (required with role api)")
+	ledgerDir := flags.String("ledger-dir", envOr("BROKER_LEDGER_DIR", ""), "directory of the file ledger")
+	ledgerNamespace := flags.String("ledger-namespace", envOr("BROKER_LEDGER_NAMESPACE", ""), "state namespace of the configmap ledger")
+	ledgerServiceAccount := flags.String("ledger-serviceaccount-dir", envOr("BROKER_LEDGER_SERVICEACCOUNT_DIR", DefaultServiceAccountDir), "token, ca.crt of the configmap ledger")
+	ledgerKubernetesURL := flags.String("ledger-kubernetes-url", envOr("BROKER_LEDGER_KUBERNETES_URL", ""), "Kubernetes API of the configmap ledger (default from KUBERNETES_SERVICE_HOST/PORT)")
+	apiURL := flags.String("api-url", envOr("BROKER_API_URL", ""), "the api the transfer role reads its bindings feed from (transfer without api)")
 	publicURL := flags.String("public-url", envOr("BROKER_PUBLIC_URL", ""), "base URL clients use (the create answer's url); default from the request")
 	transferURL := flags.String("transfer-url", envOr("BROKER_TRANSFER_URL", ""), "address of the transfer role the runners use (given at bind)")
 	trustedProxies := flags.String("trusted-proxies", envOr("BROKER_TRUSTED_PROXIES", ""), "CIDRs whose X-Forwarded-For is trusted (the ingress)")
@@ -182,7 +207,11 @@ func readConfig(arguments []string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{Roles: map[string]bool{}, Listen: *listen, TransferListen: *transferListen, MetricsListen: *metricsListen,
-		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants, SigningKeyFile: *signingKey, SigningKeyID: *signingKeyID, PublicKeysFile: *publicKeys,
+		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants,
+		LegacySigningKeyFile: os.Getenv("BROKER_SIGNING_KEY_FILE"), LegacyPublicKeysFile: os.Getenv("BROKER_PUBLIC_KEYS_FILE"),
+		AudienceKeys: map[string]AudienceKeyConfig{}, Ledger: strings.TrimSpace(*ledger), LedgerDir: *ledgerDir,
+		LedgerNamespace: *ledgerNamespace, LedgerServiceAccountDir: *ledgerServiceAccount, LedgerKubernetesURL: *ledgerKubernetesURL,
+		APIURL:    strings.TrimRight(*apiURL, "/"),
 		PublicURL: strings.TrimRight(*publicURL, "/"), TransferURL: strings.TrimRight(*transferURL, "/"),
 		GatewayIDHeader: *gatewayIDHeader, PollInterval: *pollInterval, LogFormat: *logFormat}
 	streamsPerReplica, err := strconv.Atoi(strings.TrimSpace(*transferStreams))
@@ -232,11 +261,32 @@ func readConfig(arguments []string) (Config, error) {
 	if config.PollInterval < 200*time.Millisecond {
 		return Config{}, fmt.Errorf("poll interval must be at least 200ms")
 	}
-	if (config.Roles["api"] || config.Roles["edge"]) && (config.SigningKeyFile == "" || config.SigningKeyID == "") {
-		return Config{}, fmt.Errorf("roles api and edge need BROKER_SIGNING_KEY_FILE and BROKER_SIGNING_KEY_ID (internal tokens for the runners)")
+	for _, audience := range allAudiences {
+		name := audienceEnvName[audience]
+		config.AudienceKeys[audience] = AudienceKeyConfig{SigningKeyFile: os.Getenv("BROKER_" + name + "_SIGNING_KEY_FILE"),
+			SigningKeyID: os.Getenv("BROKER_" + name + "_SIGNING_KEY_ID"), PublicKeysFile: os.Getenv("BROKER_" + name + "_PUBLIC_KEYS_FILE")}
 	}
-	if config.Roles["transfer"] && config.PublicKeysFile == "" && config.SigningKeyFile == "" {
-		return Config{}, fmt.Errorf("role transfer needs BROKER_PUBLIC_KEYS_FILE")
+	if config.Roles["edge"] && !config.Roles["api"] {
+		return Config{}, fmt.Errorf("role edge runs in the api process in this release (BROKER_ROLES=api,edge): it reads the binding ledger in memory")
+	}
+	if config.Roles["api"] {
+		switch config.Ledger {
+		case "configmap":
+			if config.LedgerNamespace == "" {
+				return Config{}, fmt.Errorf("BROKER_LEDGER=configmap needs BROKER_LEDGER_NAMESPACE (the state namespace of the ledger)")
+			}
+		case "file":
+			if config.LedgerDir == "" {
+				return Config{}, fmt.Errorf("BROKER_LEDGER=file needs BROKER_LEDGER_DIR")
+			}
+		case "":
+			return Config{}, fmt.Errorf("role api needs BROKER_LEDGER (configmap: ConfigMaps in BROKER_LEDGER_NAMESPACE; file: a directory BROKER_LEDGER_DIR): the binding ledger is written before every bind, PATCH and release")
+		default:
+			return Config{}, fmt.Errorf("BROKER_LEDGER is configmap or file, not %q", config.Ledger)
+		}
+	}
+	if config.Roles["transfer"] && !config.Roles["api"] && config.APIURL == "" {
+		return Config{}, fmt.Errorf("role transfer without api needs BROKER_API_URL (it reads the api's bindings feed)")
 	}
 	return config, nil
 }
@@ -251,38 +301,6 @@ func splitList(value string) []string {
 	return items
 }
 
-// loadKeys answers the signer (nil without a signing key) and the verifier: every key id of the public-keys file
-// plus the signing key's own public key.
-func loadKeys(config Config, issuer string) (*Signer, *Verifier, error) {
-	keys := map[string]ed25519.PublicKey{}
-	if config.PublicKeysFile != "" {
-		loaded, err := loadPublicKeys(config.PublicKeysFile)
-		if err != nil {
-			return nil, nil, err
-		}
-		keys = loaded
-	}
-	var signer *Signer
-	if config.SigningKeyFile != "" {
-		privateKey, err := loadSigningKey(config.SigningKeyFile)
-		if err != nil {
-			return nil, nil, err
-		}
-		if config.SigningKeyID == "" {
-			return nil, nil, fmt.Errorf("BROKER_SIGNING_KEY_ID is required with a signing key")
-		}
-		signer = newSigner(config.SigningKeyID, privateKey, issuer)
-		if known, ok := keys[config.SigningKeyID]; ok && !known.Equal(signer.publicKey()) {
-			return nil, nil, fmt.Errorf("public keys: kid %s does not belong to the signing key", config.SigningKeyID)
-		}
-		keys[config.SigningKeyID] = signer.publicKey()
-	}
-	if len(keys) == 0 {
-		return nil, nil, fmt.Errorf("no public key to verify tokens with")
-	}
-	return signer, newVerifier(issuer, keys), nil
-}
-
 func newLogger(format string) *slog.Logger {
 	if format == "text" {
 		return slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -290,12 +308,13 @@ func newLogger(format string) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stderr, nil))
 }
 
-// newBroker wires the state of every role; tests build it with fakes.
-func newBroker(config Config, tenants *TenantFile, signer *Signer, verifier *Verifier, discoverer Discoverer, auditOutput io.Writer, logger *slog.Logger) *Broker {
-	broker := &Broker{config: config, signer: signer, verifier: verifier, limiter: newRateLimiter(),
+// newBroker wires the state of every role; tests build it with fakes. store: the ledger's store (api role).
+func newBroker(config Config, tenants *TenantFile, keys *KeyRing, store LedgerStore, discoverer Discoverer, auditOutput io.Writer, logger *slog.Logger) *Broker {
+	broker := &Broker{config: config, keys: keys, limiter: newRateLimiter(),
 		audit: newAuditWriter(auditOutput), metrics: newMetrics(), logger: logger, now: time.Now,
 		pending: map[string]int{}, released: map[string]releasedSandbox{},
-		locks: newKeyedLocks(), streamIdle: streamIdleTimeout, transfers: newTransferBudgets()}
+		locks: newKeyedLocks(), streamIdle: streamIdleTimeout, transfers: newTransferBudgets(), coalescer: newExpiryCoalescer(),
+		expiryWindow: DefaultExpiryCoalesceWindow, actionsRunning: map[string]bool{}}
 	broker.tenants.Store(tenants)
 	broker.edgeTransport = &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -312,10 +331,21 @@ func newBroker(config Config, tenants *TenantFile, signer *Signer, verifier *Ver
 		ResponseHeaderTimeout: 300 * time.Second,
 		DisableCompression:    true,
 	}
-	if signer != nil {
-		broker.runners = newRunnerClient(signer)
+	if config.Roles["api"] && store != nil {
+		broker.ledger = newLedger(store, broker.metrics, logger, func(tenant string) int64 {
+			if found := broker.tenantFile().tenantsByID[tenant]; found != nil {
+				return found.Limits.LedgerWriteBytesPerMinute
+			}
+			return DefaultLedgerWriteBytesPerMinute
+		})
+		broker.runners = newRunnerClient(keys)
 		// the pools of the tenant file in force: a reload's pools count from the next poll
-		broker.table = newTable(discoverer, broker.runners, func() map[string]*PoolConfig { return broker.tenantFile().Pools })
+		broker.table = newTable(discoverer, broker.runners, func() map[string]*PoolConfig { return broker.tenantFile().Pools },
+			broker.ledger, broker.verifyReceipt, logger)
+		broker.table.reconcile = broker.runActions
+	}
+	if config.Roles["transfer"] && broker.table == nil {
+		broker.feed = newRoutingFeed(config.APIURL, keys, logger, broker.metrics)
 	}
 	return broker
 }
@@ -330,11 +360,26 @@ func serve(config Config) error {
 	if err != nil {
 		return err
 	}
-	signer, verifier, err := loadKeys(config, tenants.Issuer)
+	keys, err := loadKeyRing(config, tenants.Issuer)
 	if err != nil {
 		return err
 	}
-	broker := newBroker(config, tenants, signer, verifier, &dnsDiscoverer{resolver: net.DefaultResolver}, os.Stdout, logger)
+	if config.LegacySigningKeyFile != "" || config.LegacyPublicKeysFile != "" {
+		logger.Warn("BROKER_SIGNING_KEY_FILE and BROKER_PUBLIC_KEYS_FILE are no longer read; the keys per audience are in force")
+	}
+	var store LedgerStore
+	if config.Roles["api"] {
+		switch config.Ledger {
+		case "file":
+			store, err = newFileLedgerStore(config.LedgerDir)
+		case "configmap":
+			store, err = newConfigMapLedgerStore(config.LedgerKubernetesURL, config.LedgerNamespace, config.LedgerServiceAccountDir)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	broker := newBroker(config, tenants, keys, store, &dnsDiscoverer{resolver: net.DefaultResolver}, os.Stdout, logger)
 	if config.Roles["transfer"] {
 		if err := broker.loadCredentials(); err != nil {
 			return err
@@ -347,6 +392,13 @@ func serve(config Config) error {
 	// every role reads the tenant file: reload it on a change of its content and at once on SIGHUP
 	broker.watchTenants(ctx, config.TenantsReloadInterval)
 	var servers []*http.Server
+	if broker.ledger != nil {
+		// creates, PATCHes and releases answer 503 until every shard is loaded
+		go broker.ledger.run(ctx)
+	}
+	if broker.feed != nil {
+		go broker.feed.run(ctx)
+	}
 	if config.Roles["api"] || config.Roles["edge"] {
 		go broker.table.run(ctx, config.PollInterval)
 		go broker.sweepReleased(ctx)
@@ -458,16 +510,16 @@ func newSandboxID() string {
 }
 
 func runKeygen(arguments []string) int {
-	flags := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	keyID := flags.String("kid", "", "key id of the new key")
-	output := flags.String("out", ".", "directory for signing-key.pem and public-keys.json")
-	merge := flags.String("merge", "", "an existing public-keys.json whose keys stay in the new file (rotation)")
+	flags, keyID, output, merge, audiences := keygenFlags()
 	if err := flags.Parse(arguments); err != nil {
 		return 2
 	}
 	if !regexpKeyID(*keyID) {
 		fmt.Fprintln(os.Stderr, "keygen: -kid must match [A-Za-z0-9._-]{1,64}")
 		return 2
+	}
+	if *audiences {
+		return runKeygenAudiences(*keyID, *output, *merge)
 	}
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

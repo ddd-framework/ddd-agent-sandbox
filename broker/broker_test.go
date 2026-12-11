@@ -27,7 +27,7 @@ func TestKeyParsingAndConstantTimeCompare(t *testing.T) {
 	h := newHarness(t, harnessOptions{})
 	tenants := h.broker.tenantFile()
 	now := time.Now()
-	valid := h.keys["alpha"].value
+	valid := h.apiKeys["alpha"].value
 	if key, err := tenants.authenticateKey(valid, nil, now); err != nil || key.tenant.ID != "alpha" {
 		t.Fatalf("valid key refused: %v", err)
 	}
@@ -376,7 +376,7 @@ func TestEdgeHeaderRemovalAndAudit(t *testing.T) {
 	h := newHarness(t, harnessOptions{})
 	id, token := h.create("alpha", "space-1")
 	got := h.data(token, "POST", "/v1/sandboxes/"+id+"/execs", map[string]any{"command": "echo very-secret-output"},
-		"X-API-Key", h.keys["alpha"].value, "X-Gateway-Token", "gw", "X-Sandbox-Tenant", "beta", "X-Sandbox-Id", "other",
+		"X-API-Key", h.apiKeys["alpha"].value, "X-Gateway-Token", "gw", "X-Sandbox-Tenant", "beta", "X-Sandbox-Id", "other",
 		"X-Request-Id", "req-123", "X-Forwarded-For", "1.2.3.4", "Cookie", "a=b")
 	if got.status != 201 || got.header.Get("X-Request-Id") != "req-123" {
 		t.Fatalf("exec: %d %s", got.status, got.raw)
@@ -392,7 +392,7 @@ func TestEdgeHeaderRemovalAndAudit(t *testing.T) {
 	}
 	line := waitAudit(t, h.audit, byRoute("POST /v1/sandboxes/{id}/execs"))
 	audit := h.audit.String()
-	if strings.Contains(audit, "very-secret-output") || strings.Contains(audit, token) || strings.Contains(audit, h.keys["alpha"].value) {
+	if strings.Contains(audit, "very-secret-output") || strings.Contains(audit, token) || strings.Contains(audit, h.apiKeys["alpha"].value) {
 		t.Fatal("the audit line holds command text, a token or a key")
 	}
 	if line.CommandSHA256 == "" || line.ExecID != "ex_42" || line.Tenant != "alpha" || line.TokenID == "" || line.SandboxID != id ||
@@ -567,13 +567,18 @@ func TestTokenChecksAndRotationWithTwoKeyIDs(t *testing.T) {
 	directory := t.TempDir()
 	os.WriteFile(filepath.Join(directory, "signing.pem"), encodePrivateKeyPEM(secondKey), 0o600)
 	os.WriteFile(filepath.Join(directory, "public.json"), encodePublicKeys(map[string]ed25519.PublicKey{"k1": first.publicKey()}), 0o644)
-	signer, verifier, err := loadKeys(Config{SigningKeyFile: filepath.Join(directory, "signing.pem"), SigningKeyID: "k2",
-		PublicKeysFile: filepath.Join(directory, "public.json")}, "iss")
-	if err != nil || signer.keyID != "k2" || len(verifier.keys) != 2 {
-		t.Fatalf("loadKeys: %v", err)
+	audienceKeys := writeAudienceKeys(t, directory)
+	audienceKeys[AudienceData] = AudienceKeyConfig{SigningKeyFile: filepath.Join(directory, "signing.pem"), SigningKeyID: "k2",
+		PublicKeysFile: filepath.Join(directory, "public.json")}
+	ring, err := loadKeyRing(Config{Roles: map[string]bool{"api": true, "edge": true}, AudienceKeys: audienceKeys}, "iss")
+	if err != nil || ring.signers[AudienceData].keyID != "k2" || len(ring.verifiers[AudienceData].keys) != 2 {
+		t.Fatalf("loadKeyRing: %v", err)
 	}
-	if _, err := verifier.verify(oldToken, AudienceData, now); err != nil {
-		t.Fatalf("old kid after loadKeys: %v", err)
+	if _, err := ring.verify(oldToken, AudienceData, now); err != nil {
+		t.Fatalf("old kid after loadKeyRing: %v", err)
+	}
+	if _, err := ring.verify(oldToken, AudienceInternal, now); err == nil {
+		t.Fatal("a data key verifies the internal audience")
 	}
 	// expired data token at the edge
 	h := newHarness(t, harnessOptions{})
@@ -615,11 +620,11 @@ tenants:
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, privateKey, _ := ed25519.GenerateKey(rand.Reader)
-	signer := newSigner("k1", privateKey, "sandbox.test")
-	verifier := newVerifier("sandbox.test", map[string]ed25519.PublicKey{"k1": signer.publicKey()})
+	keys := newTestKeys(t, "sandbox.test")
+	signer := ringSigner{keys.ring}
 	audit := &syncBuffer{}
-	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}}, tenants, nil, verifier, nil, audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, APIURL: "http://api.invalid"}, tenants, keys.ring, nil, nil, audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	injectFeed(broker, feedBinding{Tenant: "alpha", SandboxID: "sbx_one", Generation: 1, RevokedBefore: 1}, feedBinding{Tenant: "beta", SandboxID: "sbx_two", Generation: 1, RevokedBefore: 1})
 	if err := broker.loadCredentials(); err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +633,7 @@ tenants:
 	proxyURL, _ := url.Parse(transfer.URL)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 	now := time.Now()
-	token := signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_one", Tenant: "alpha", Scopes: []string{"transfer"}, ExpiresAt: now.Add(time.Hour).Unix()}, now)
+	token := signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_one", Tenant: "alpha", Gen: 1, Scopes: []string{"transfer"}, ExpiresAt: now.Add(time.Hour).Unix()}, now)
 	send := func(method, target, transferToken string, body string) (int, string) {
 		var reader io.Reader
 		if body != "" {
@@ -668,7 +673,7 @@ tenants:
 	}
 	expired := signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_one", Tenant: "alpha", ExpiresAt: now.Add(-time.Minute).Unix()}, now.Add(-time.Hour))
 	dataToken := signer.sign(Claims{Audience: AudienceData, Subject: "sbx_one", Tenant: "alpha", ExpiresAt: now.Add(time.Hour).Unix()}, now)
-	betaToken := signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_two", Tenant: "beta", ExpiresAt: now.Add(time.Hour).Unix()}, now)
+	betaToken := signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_two", Tenant: "beta", Gen: 1, ExpiresAt: now.Add(time.Hour).Unix()}, now)
 	for name, probe := range map[string][3]string{
 		"no token":        {"GET", good, ""},
 		"expired":         {"GET", good, expired},

@@ -1,11 +1,14 @@
 package main
 
-// Tokens: JWT with `alg` fixed to EdDSA (Ed25519) and a `kid` header. Three audiences:
-//   sandbox-data      one sandbox, scopes exec|files|drive or read; minted at create and by POST …/token
-//   sandbox-internal  the broker's calls to a runner's port 8081, 60 s
-//   sandbox-transfer  one sandbox's way to its tenant's drive through the transfer role, ends with the sandbox
-// Rotation: the verifier holds every key id of the public-keys file; the signer uses one. Add the new key id to the
-// public keys everywhere, switch the signer, remove the old key id after the longest token lifetime.
+// Tokens: JWT with `alg` fixed to EdDSA (Ed25519) and a `kid` header. Five audiences, each with its own key (keys.go):
+//   sandbox-data      one sandbox, scopes exec|files|drive or read; bound to the runner's key and boot (rk, boot);
+//                     minted at create and by POST …/token
+//   sandbox-internal  the broker's calls to one runner's port 8081, bound to that runner's key and boot, 60 s
+//   sandbox-receipt   the ledger entry of one binding with its version (ledger.go), sent to the runner at bind and PATCH
+//   sandbox-transfer  one sandbox's way to its tenant's drive through the transfer role, ends with the sandbox + grace
+//   sandbox-status    the runners' status route and the api's bindings feed (no binding, no mutation)
+// Rotation: the verifier of an audience holds every key id of its public-keys file; the signer uses one. Add the new
+// key id to the public keys everywhere, switch the signer, remove the old key id after the longest token lifetime.
 
 import (
 	"crypto/ed25519"
@@ -18,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -26,6 +28,8 @@ const (
 	AudienceData     = "sandbox-data"
 	AudienceInternal = "sandbox-internal"
 	AudienceTransfer = "sandbox-transfer"
+	AudienceReceipt  = "sandbox-receipt"
+	AudienceStatus   = "sandbox-status"
 
 	internalTokenLifetime = 60 * time.Second
 	// tokenLeeway: clock skew tolerated on exp and iat
@@ -49,6 +53,17 @@ type Claims struct {
 	IssuedAt  int64    `json:"iat"`
 	ExpiresAt int64    `json:"exp"`
 	ID        string   `json:"jti"`
+
+	// RunnerKey and Boot bind a data or internal token (and a receipt) to one runner: the fingerprint of its
+	// in-memory key and its boot id
+	RunnerKey string `json:"rk,omitempty"`
+	Boot      string `json:"boot,omitempty"`
+	// receipt fields: the ledger entry the receipt stands for (gen is Gen, exp the sandbox's hard deadline)
+	Pool          string `json:"pool,omitempty"`
+	WorkspaceKey  string `json:"wsk,omitempty"`
+	Version       int64  `json:"ver,omitempty"`
+	Epoch         int64  `json:"epoch,omitempty"`
+	RevokedBefore int64  `json:"rb,omitempty"`
 }
 
 type jwtHeader struct {
@@ -71,10 +86,6 @@ type Signer struct {
 	keyID      string
 	privateKey ed25519.PrivateKey
 	issuer     string
-
-	internalMutex   sync.Mutex
-	internalToken   string
-	internalExpires time.Time
 }
 
 func newSigner(keyID string, privateKey ed25519.PrivateKey, issuer string) *Signer {
@@ -102,20 +113,6 @@ func (signer *Signer) sign(claims Claims, now time.Time) string {
 	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
 	signature := ed25519.Sign(signer.privateKey, []byte(signingInput))
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
-}
-
-// internal answers a token for the runners' internal port, reused while it has more than half its life left.
-func (signer *Signer) internal(now time.Time) string {
-	signer.internalMutex.Lock()
-	defer signer.internalMutex.Unlock()
-	if signer.internalToken != "" && now.Add(internalTokenLifetime/2).Before(signer.internalExpires) {
-		return signer.internalToken
-	}
-	expires := now.Add(internalTokenLifetime)
-	signer.internalToken = signer.sign(Claims{Audience: AudienceInternal, Subject: "broker", Scopes: []string{"internal"},
-		ExpiresAt: expires.Unix()}, now)
-	signer.internalExpires = expires
-	return signer.internalToken
 }
 
 // Verifier checks tokens against every known public key.

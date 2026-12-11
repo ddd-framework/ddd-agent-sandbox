@@ -29,13 +29,20 @@ type metrics struct {
 	transferBytes   map[string]float64
 	transferCuts    map[string]float64
 	transferRefused map[string]float64
+	// ledger (ledger.go): bytes sent to the store and writes by tenant and result, the largest shard per tenant
+	ledgerBytes    map[string]float64
+	ledgerWrites   map[string]float64
+	ledgerShardMax map[string]float64
+	// routing feed of the transfer role (transfer.go): seconds since its last fresh view; -1 before the first one
+	feedAge float64
 }
 
 func newMetrics() *metrics {
 	return &metrics{calls: map[string]float64{}, refusals: map[string]float64{}, creations: map[string]float64{},
 		waitSum: map[string]float64{}, waitCount: map[string]float64{}, reloads: map[string]float64{},
 		transferStreams: map[string]float64{}, transferBytes: map[string]float64{}, transferCuts: map[string]float64{},
-		transferRefused: map[string]float64{}}
+		transferRefused: map[string]float64{},
+		ledgerBytes:     map[string]float64{}, ledgerWrites: map[string]float64{}, ledgerShardMax: map[string]float64{}, feedAge: -1}
 }
 
 func (registry *metrics) setTransferStreams(tenant string, open int) {
@@ -102,6 +109,31 @@ func (registry *metrics) observeReload(ok bool) {
 	registry.tenantFileInvalid = 1
 }
 
+func (registry *metrics) observeLedgerBytes(tenant string, bytes int) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.ledgerBytes[labels("tenant", tenant)] += float64(bytes)
+}
+
+// observeLedgerWrite counts a ledger write by result: ok, conflict, budget, too_large, unavailable.
+func (registry *metrics) observeLedgerWrite(tenant, result string, _ int) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.ledgerWrites[labels("tenant", tenant, "result", result)]++
+}
+
+func (registry *metrics) observeShardMax(tenant string, bytes int) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.ledgerShardMax[labels("tenant", tenant)] = float64(bytes)
+}
+
+func (registry *metrics) observeFeedAge(seconds float64) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	registry.feedAge = seconds
+}
+
 func writeSeries(builder *strings.Builder, name, kind, help string, series map[string]float64) {
 	fmt.Fprintf(builder, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
 	keys := make([]string, 0, len(series))
@@ -129,6 +161,12 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 	writeSeries(&builder, "sandbox_transfer_bytes_total", "counter", "Transfer body bytes by tenant and direction (upload: to the drive, download: from it).", registry.transferBytes)
 	writeSeries(&builder, "sandbox_transfer_cut_total", "counter", "Transfer streams cut by tenant and reason (lifetime, min_rate, budget).", registry.transferCuts)
 	writeSeries(&builder, "sandbox_transfer_refused_total", "counter", "Transfers refused at admission by tenant and code (TRANSFER_STREAMS, TRANSFER_BUDGET).", registry.transferRefused)
+	writeSeries(&builder, "sandbox_broker_ledger_write_bytes_total", "counter", "Bytes the api sent to the ledger store, by tenant (counted against limits.ledgerWriteBytesPerMinute).", registry.ledgerBytes)
+	writeSeries(&builder, "sandbox_broker_ledger_writes_total", "counter", "Ledger shard writes by tenant and result (ok, conflict, budget, too_large, unavailable).", registry.ledgerWrites)
+	writeSeries(&builder, "sandbox_broker_ledger_shard_bytes_max", "gauge", "The largest ledger shard of a tenant in bytes (at 80 % of 65536 the tenant's creates answer 503).", registry.ledgerShardMax)
+	if broker.config.Roles["transfer"] && broker.table == nil {
+		writeSeries(&builder, "sandbox_broker_routing_feed_age_seconds", "gauge", "Seconds since the transfer role's last fresh bindings feed (-1: none yet; above 5 every transfer answers 503 ROUTING_STALE).", map[string]float64{"": registry.feedAge})
+	}
 	registry.mutex.Unlock()
 	if broker.table != nil {
 		live := map[string]float64{}
@@ -145,6 +183,16 @@ func (broker *Broker) serveMetrics(writer http.ResponseWriter, _ *http.Request) 
 			}
 		}
 		writeSeries(&builder, "sandbox_broker_runners", "gauge", "Runner pods by pool and state.", runners)
+		suspect := map[string]float64{}
+		for pool, count := range broker.table.suspectCounts() {
+			suspect[labels("pool", pool)] = float64(count)
+		}
+		for _, name := range tenants.poolNames {
+			if _, seen := suspect[labels("pool", name)]; !seen {
+				suspect[labels("pool", name)] = 0
+			}
+		}
+		writeSeries(&builder, "sandbox_runner_suspect", "gauge", "Runners marked suspect (changed key, unsigned status after a signed one, a receipt that does not match the ledger); never offered for a bind.", suspect)
 		age := map[string]float64{}
 		if seconds, polled := broker.table.snapshotAge(); polled {
 			age[""] = seconds.Seconds()

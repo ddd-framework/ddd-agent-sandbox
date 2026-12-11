@@ -144,6 +144,9 @@ func TestClientLeavingDuringBindKeepsTheSandboxAndTheOtherRunners(t *testing.T) 
 					inner.ServeHTTP(recorder, request)
 					close(entered)
 					time.Sleep(300 * time.Millisecond)
+					for name, values := range recorder.Header() {
+						writer.Header()[name] = values
+					}
 					writer.WriteHeader(recorder.Code)
 					writer.Write(recorder.Body.Bytes())
 					return
@@ -154,7 +157,7 @@ func TestClientLeavingDuringBindKeepsTheSandboxAndTheOtherRunners(t *testing.T) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	request, _ := http.NewRequestWithContext(ctx, "POST", h.server.URL+"/v1/sandboxes", strings.NewReader(`{"workspaceKey":"ws-left"}`))
-	request.Header.Set("X-API-Key", h.keys["alpha"].value)
+	request.Header.Set("X-API-Key", h.apiKeys["alpha"].value)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -165,7 +168,9 @@ func TestClientLeavingDuringBindKeepsTheSandboxAndTheOtherRunners(t *testing.T) 
 	<-entered
 	cancel()
 	<-done
-	if !waitFor(func() bool { return h.broker.table.findByWorkspace("alpha", "ws-left") != nil }) {
+	if !waitFor(func() bool {
+		return h.broker.ledger.findByWorkspace("alpha", "ws-left") != nil && h.broker.table.sandbox(h.broker.ledger.findByWorkspace("alpha", "ws-left").SandboxID) != nil
+	}) {
 		t.Fatalf("the bound sandbox never reached the table (bound: %v)", boundIDs(h))
 	}
 	if idle := h.broker.table.idleRunners("default"); len(idle) != 2 {
@@ -304,7 +309,8 @@ func TestTransferMetricsKeepMethodsFinite(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t, harnessOptions{})
-	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}}, tenants, nil, h.verifier, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, APIURL: "http://api.invalid"}, tenants, h.keys.ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	injectFeed(broker)
 	transfer := httptest.NewServer(broker.transferHandler())
 	defer transfer.Close()
 	for _, method := range []string{"M000001", "M000002", "M000003", "PROPFIND"} {
@@ -379,17 +385,17 @@ func TestTransferRefusesTheTokenOfAReleasedSandbox(t *testing.T) {
 // completely (a create before it could bind a workspace key a runner already holds).
 func TestCreateWaitsForTheFirstFullPoll(t *testing.T) {
 	h := newHarness(t, harnessOptions{runners: 2})
-	tenants, err := parseTenantFile([]byte(defaultTenants(h.keys)))
+	tenants, err := parseTenantFile([]byte(defaultTenants(h.apiKeys)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := Config{Roles: map[string]bool{"api": true, "edge": true}, PollInterval: time.Second}
-	fresh := newBroker(config, tenants, h.signer, h.verifier, h.discoverer, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	fresh := newBroker(config, tenants, h.keys.ring, h.store, h.discoverer, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := httptest.NewServer(fresh.publicHandler())
 	defer server.Close()
 	create := func() answer {
 		request, _ := http.NewRequest("POST", server.URL+"/v1/sandboxes", strings.NewReader(`{"workspaceKey":"ws-start"}`))
-		request.Header.Set("X-API-Key", h.keys["alpha"].value)
+		request.Header.Set("X-API-Key", h.apiKeys["alpha"].value)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -408,6 +414,12 @@ func TestCreateWaitsForTheFirstFullPoll(t *testing.T) {
 	if len(boundIDs(h)) != 0 {
 		t.Fatal("a create before the first poll bound a runner")
 	}
+	// a polled table without a loaded ledger binds nothing either
+	fresh.table.refresh(context.Background())
+	expectError(t, create(), 503, "UNAVAILABLE")
+	if err := fresh.ledger.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	fresh.table.refresh(context.Background())
 	if later := create(); later.status != 201 {
 		t.Fatalf("create after the first poll: %d %s", later.status, later.raw)
@@ -417,18 +429,11 @@ func TestCreateWaitsForTheFirstFullPoll(t *testing.T) {
 // a poll runs with its own context. A caller that left (canceled context) must not empty the shared table.
 func TestAPollWithACanceledCallerContextKeepsTheTable(t *testing.T) {
 	h := newHarness(t, harnessOptions{runners: 2})
-	runner := h.runners[0]
-	uid := int64(1001)
-	now := time.Now().UTC()
-	runner.mutex.Lock()
-	runner.state, runner.restoreState = RunnerBusy, "done"
-	runner.sandbox = &RunnerSandbox{SandboxID: "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa", Tenant: "alpha", WorkspaceKey: "ws-live", Generation: 1, UID: &uid,
-		CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), IdleTimeoutSeconds: 900}
-	runner.mutex.Unlock()
+	id, _ := h.create("alpha", "ws-live")
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	h.broker.table.refresh(canceled)
-	if h.broker.table.sandbox("sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa") == nil {
+	if h.broker.table.sandbox(id) == nil {
 		t.Fatal("a poll with a canceled caller context lost a live sandbox")
 	}
 	if idle := h.broker.table.idleRunners("default"); len(idle) != 1 {
@@ -452,6 +457,9 @@ func TestAPollInFlightDuringAReleaseDoesNotBringItBack(t *testing.T) {
 				inner.ServeHTTP(recorder, request)
 				close(answered)
 				<-release
+				for name, values := range recorder.Header() {
+					writer.Header()[name] = values
+				}
 				writer.WriteHeader(recorder.Code)
 				writer.Write(recorder.Body.Bytes())
 				return
@@ -720,14 +728,15 @@ func TestTransferRemovesConnectionAndForwardingHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t, harnessOptions{})
-	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}}, tenants, nil, h.verifier, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, APIURL: "http://api.invalid"}, tenants, h.keys.ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := broker.loadCredentials(); err != nil {
 		t.Fatal(err)
 	}
+	injectFeed(broker, feedBinding{Tenant: "alpha", SandboxID: "sbx_one", Generation: 1, RevokedBefore: 1})
 	transfer := httptest.NewServer(broker.transferHandler())
 	defer transfer.Close()
 	now := time.Now()
-	token := h.signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_one", Tenant: "alpha", Scopes: []string{"transfer"}, ExpiresAt: now.Add(time.Hour).Unix()}, now)
+	token := h.signer.sign(Claims{Audience: AudienceTransfer, Subject: "sbx_one", Tenant: "alpha", Gen: 1, Scopes: []string{"transfer"}, ExpiresAt: now.Add(time.Hour).Unix()}, now)
 	proxyURL, _ := url.Parse(transfer.URL)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 	request, _ := http.NewRequest("GET", drive.URL+"/drive-content/workingCopies/blobs/abc", nil)
@@ -782,8 +791,8 @@ func TestRestoreStateIsAlwaysAnswered(t *testing.T) {
 	}
 }
 
-// Runner lane: an extension carries the new transfer token together with the generation; a 409 GENERATION_STALE (the
-// table had not seen a raise yet) reads the runner and tries once more; a runner's 410 on PATCH is SANDBOX_GONE at once.
+// Runner lane: an extension carries the new transfer token together with the ledger's generation and the new receipt;
+// a runner's 410 on PATCH is SANDBOX_GONE at once.
 func TestExtensionSendsTheGenerationWithTheTransfer(t *testing.T) {
 	directory := t.TempDir()
 	os.WriteFile(filepath.Join(directory, "alpha"), []byte("alpha-credential\n"), 0o600)
@@ -797,18 +806,19 @@ func TestExtensionSendsTheGenerationWithTheTransfer(t *testing.T) {
 	created := h.control("alpha", "POST", "/v1/sandboxes", map[string]any{"workspaceKey": "ws-gen", "maxLifetimeSeconds": 3600})
 	id := created.body["sandboxId"].(string)
 	runner := h.runners[0]
-	runner.mutex.Lock()
-	runner.sandbox.Generation = 3
-	runner.mutex.Unlock()
+	if revoked := h.control("alpha", "POST", "/v1/sandboxes/"+id+"/token", map[string]any{"revokeOlder": true}); revoked.status != 200 {
+		t.Fatalf("revokeOlder: %d %s", revoked.status, revoked.raw)
+	}
 	got := h.control("alpha", "PATCH", "/v1/sandboxes/"+id, map[string]any{"extendLifetimeSeconds": 60})
 	if got.status != 200 {
-		t.Fatalf("extension with a stale table generation: %d %s", got.status, got.raw)
+		t.Fatalf("extension: %d %s", got.status, got.raw)
 	}
 	runner.mutex.Lock()
 	last := runner.patches[len(runner.patches)-1]
+	version := runner.receiptVersion
 	runner.mutex.Unlock()
-	if last.Transfer == nil || last.Generation == nil || *last.Generation != 3 {
-		t.Fatalf("last PATCH: %+v", last)
+	if last.Transfer == nil || last.Generation == nil || *last.Generation != 2 || last.Receipt == "" || version != 3 {
+		t.Fatalf("last PATCH: %+v (receipt version %d)", last, version)
 	}
 	runner.mutex.Lock()
 	runner.released[id], runner.sandbox, runner.state = true, nil, RunnerIdle
