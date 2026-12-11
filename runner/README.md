@@ -201,7 +201,7 @@ session init (`__session-init`, then `__session-reaper`) builds the session's ro
 | `/workspace` | the workspace volume, `nosuid,nodev` |
 | `/proc`, `/dev` | a new procfs of the session's PID namespace; a minimal `/dev` (null, zero, full, random, urandom, tty, `/dev/fuse` in drive mode), devpts `newinstance`, mqueue |
 | `/run/runner` | the session's socket directory (`RUNNER_SESSION_SOCKET_DIR/…`; the drive CLI socket `drive.sock`) |
-| network | loopback only, up; host name `sandbox` |
+| network | loopback only, up (brought up over netlink, read back: the init fails unless `lo` is the only link and up); host name `sandbox` |
 
 Every session process enters the set with `nsenter` and `setpriv` (`RUNNER_SETPRIV`): the session uid, no groups, an
 empty bounding set, `no_new_privs`, then the session's seccomp filter. What one session leaves in `/tmp`, `/dev/shm`,
@@ -238,8 +238,20 @@ default seccomp profile under runc) the runner exits with code 2 naming `RUNNER_
 | `RUNNER_SETPRIV` | `/usr/bin/setpriv` | |
 | `RUNNER_PROBE_UID` | `RUNNER_UID_BASE - 1` | the probe's uid: above 0, outside the session uids, not the FUSE holder uid |
 
+**gVisor releases.** Minimum supported: runsc **release-20261102.0**. Tested and working (W-S suite and the start
+check): release-20261102.0 and release-20261207.3, both with the default `--network=sandbox` netstack and without
+extra runsc flags. The releases differ at the loopback of a session's network namespace: release-20261207.3 makes `lo`
+down and brings it up by `RTM_NEWLINK` or `SIOCSIFFLAGS`; release-20261102.0 makes it up already and answers
+`SIOCSIFFLAGS` with `ENOTTY` (runner 2.0.0 stopped there: `loopback: inappropriate ioctl for device`). Since 2.0.1 the
+init brings `lo` up by netlink (`RTM_NEWLINK`, the ioctl only as the fallback), reads the links back and fails unless
+`lo` is the namespace's only link and up; the namespace itself is never given up. A failure names the capability and
+this minimum (`… session network namespaces need gVisor runsc release-20261102.0 or later (tested: …)`); the runsc
+version is not readable from inside the sandbox. `runsc --network=host` gives a nested network namespace no IP stack
+(no `lo`): refused.
+
 Tests: `runner/test/gvisor-namespaces.sh` runs the Go tests under runsc as in the pod (root with `SETUID`, `SETGID`,
-`KILL`, `no_new_privs`); the namespace tests (`sandbox_test.go`) must pass there. The image build and
+`KILL`, `no_new_privs`); the namespace tests (`sandbox_test.go`) must pass there. `GVISOR_RELEASE=<yyyymmdd.n>` picks
+another pinned release (default release-20261207.3; release-20261102.0 for the minimum). The image build and
 `integration.sh` run under runc, where they skip or run with `RUNNER_SESSION_NAMESPACES=0`
 (`RUNNER_TEST_SESSION_NAMESPACES=1` under runsc).
 

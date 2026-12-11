@@ -108,12 +108,27 @@ What the plan's sandbox items S0–S3 asked and 2.0 does not do yet (later relea
   W-S*, X-S*, T-S* suites have not yet run with gVisor in a real cluster.
 - One `api,edge` replica (no lease or fencing).
 
+## gVisor releases
+
+| | runsc release |
+|---|---|
+| minimum supported | release-20261102.0 |
+| tested and working (W-S suite, start check) | release-20261102.0, release-20261207.3 |
+
+Default `--network=sandbox`, no extra runsc flags; the platform (kvm, systrap) does not matter for the session
+namespaces. A runner 2.0.0 on release-20261102.0 exits with code 2 at every start (`start check: … session init:
+loopback: inappropriate ioctl for device`): that release answers `SIOCSIFFLAGS` in a nested network namespace with
+`ENOTTY`. Runner 2.0.1 brings `lo` up by netlink and checks it, so it starts there; no host step, no node-wide runsc
+upgrade. Below the minimum the start check fails naming the loopback capability and the minimum release. `runsc
+--network=host` is not supported (a nested network namespace has no IP stack there). Details: `runner/README.md`
+"Session namespaces" › "gVisor releases".
+
 ## Tests of a release
 
 | What | How |
 |---|---|
 | runner and broker unit tests | `go test ./...` in `runner/` and `broker/` (the image builds run them) |
-| session namespaces on gVisor | `runner/test/gvisor-namespaces.sh` (W-S1, W-S4, W-S6, W-S7, W-S8, W-S9 must pass, not skip) |
+| session namespaces on gVisor | `runner/test/gvisor-namespaces.sh` (W-S1, W-S4, W-S6, W-S7, W-S8, W-S9 must pass, not skip), on the latest tested release and with `GVISOR_RELEASE=20261102.0` (the minimum) |
 | runner image under runc | `runner/test/integration.sh <image>` (namespaces off: runc's default seccomp refuses them) |
 | sandbox service | `runner/test/service-e2e.sh` (compose, own project name with `SBX_IT_PROJECT`) |
 | PHP | `vendor/bin/phpunit` |

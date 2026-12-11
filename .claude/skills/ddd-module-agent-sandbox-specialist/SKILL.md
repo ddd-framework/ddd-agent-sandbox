@@ -91,8 +91,10 @@ metadata:
   and namespaces are checked against an allowlist at claim and release, the release waits until no process holds the
   namespaces and probes a fresh set (`RUNNER_PROBE_UID`); a finding leaves the runner `broken`. The runner refuses to
   start where user namespaces are refused (runc's default seccomp): `0` only for development (compose and
-  `integration.sh` set it); `runner/test/gvisor-namespaces.sh` runs the Go tests under runsc (`runner/README.md`
-  "Session namespaces"). The signed status carries `measurement` (binary hash, namespaces, allowlist digest).
+  `integration.sh` set it); `runner/test/gvisor-namespaces.sh` runs the Go tests under runsc (`GVISOR_RELEASE` picks
+  the pinned release; `runner/README.md` "Session namespaces"). Minimum runsc release-20261102.0 (tested: 20261102.0,
+  20261207.3; default `--network=sandbox`): the session init brings `lo` up by netlink and fails unless it is the only
+  link and up (`runner/README.md` › "gVisor releases", `docs/operations.md` "gVisor releases"). The signed status carries `measurement` (binary hash, namespaces, allowlist digest).
 - Service hardening 2.0 (`broker/README.md`, `docs/operations.md`): signing keys per audience (data, internal,
   receipt, transfer, status; `broker keygen -audiences`, Secret `sandbox-signing-keys`), runner identity (key, boot
   id, signed status over a nonce), tokens bound to the runner (`RUNNER_REQUIRE_BOUND_TOKENS`), versioned receipts;
@@ -174,6 +176,7 @@ metadata:
 | an own `SandboxLiveWorkspaceStore` fails to load after 0.8 (signature mismatch) | add the optional `?callable $continueExec` to `answerPausedCommand()` and continue through it when given |
 | `/healthz` `503` `state: broken` after a release, log `session release failed` with `error` | a kill, wipe, IPC listing or verification failed, or a call admitted before the release outlived the 15-s bound: the pod leaves service by design; the liveness probe restarts it (`runner/README.md` "Release and wipe") |
 | the runner exits with code 2, log `session namespaces unavailable` | the runtime refuses user namespaces (runc with Docker's default seccomp) or `nsenter` / `setpriv` are missing: run under gVisor; `RUNNER_SESSION_NAMESPACES=0` only for development |
+| the runner exits with code 2, `start check: … session init: loopback: inappropriate ioctl for device` | runner 2.0.0 on runsc release-20261102.0 (its `SIOCSIFFLAGS` answers `ENOTTY` in a nested network namespace): deploy runner 2.0.1 (netlink), no runsc upgrade; a 2.0.1 error naming `session network namespaces need gVisor runsc …` means an older runsc or `--network=host` |
 | a runner pod restarts in a loop, log names a probe finding in `/workspace` or `/tmp` | the start wipes before its start check; a finding left after it means the wipe failed (log `startup wipe failed`, state `broken`): check the volume's permissions and the wipe error; `RUNNER_SESSION_NAMESPACES=0` is no fix |
 | `/healthz` `503` `broken` after a release, error names a mount, descriptor, namespace or probe finding | a session left something past its namespaces (extra mount, survivor, residue): by design out of service; the pod restarts |
 | the broker refuses to start naming `BROKER_<AUDIENCE>_SIGNING_KEY_FILE` or `BROKER_LEDGER` | 2.0 reads keys per audience and needs a ledger for the api role: `docs/operations.md` "Upgrade to 2.0" |
