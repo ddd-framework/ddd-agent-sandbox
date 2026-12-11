@@ -104,6 +104,8 @@ services:
       RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"
       RUNNER_SESSION_MEMORY_LIMIT_BYTES: "1073741824"
       RUNNER_SESSION_TZ: UTC
+      # Docker's default seccomp profile (runc) refuses user namespaces: off here; on under gVisor (the default)
+      RUNNER_SESSION_NAMESPACES: ${SBX_IT_SESSION_NAMESPACES:-0}
 
   runner-b:
     <<: *runner
@@ -115,6 +117,8 @@ services:
       RUNNER_WORKSPACE_LIMIT_BYTES: "268435456"
       RUNNER_SESSION_MEMORY_LIMIT_BYTES: "1073741824"
       RUNNER_SESSION_TZ: UTC
+      # Docker's default seccomp profile (runc) refuses user namespaces: off here; on under gVisor (the default)
+      RUNNER_SESSION_NAMESPACES: ${SBX_IT_SESSION_NAMESPACES:-0}
 
   fakedrive:
     image: sbx-it/testkit:local

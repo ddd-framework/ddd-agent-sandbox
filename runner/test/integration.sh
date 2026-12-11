@@ -20,8 +20,12 @@ small="sandbox-runner-it-small-$$"
 cleanup() { [[ -n "${RUNNER_TEST_KEEP:-}" ]] || docker rm -f "$name" "$small" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
+# Session namespaces: Docker's default seccomp profile (runc) refuses user namespaces, so this run switches them off
+# (RUNNER_TEST_SESSION_NAMESPACES=1 under runsc keeps them on); runner/test/gvisor-namespaces.sh tests them on gVisor.
+namespaces="${RUNNER_TEST_SESSION_NAMESPACES:-0}"
 docker run -d --name "$name" \
   --network none \
+  -e RUNNER_SESSION_NAMESPACES="$namespaces" \
   --read-only \
   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   --security-opt no-new-privileges \
@@ -391,7 +395,7 @@ http DELETE "/v1/sessions/$drive" >/dev/null
 
 # ENOSPC: a second runner whose workspace tmpfs holds only 64 MiB (the default quota of 3.6 GiB never applies), as
 # the 4Gi workspace volume does on the cluster: the free space of the mount is the limit that decides
-docker run -d --name "$small" --network none --read-only \
+docker run -d --name "$small" --network none --read-only -e RUNNER_SESSION_NAMESPACES="$namespaces" \
   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges \
   --tmpfs /workspace:rw,exec,mode=0777,size=64m --tmpfs /tmp:rw,exec,mode=1777,size=256m --pids-limit 1024 \
   -e RUNNER_QUOTA_WATCH_MODE=statfs \
@@ -430,7 +434,7 @@ check "small runner releases" "200" "$(status <<<"$out")"
 name="$main"
 
 # without a volume at /workspace the runner refuses to start
-docker run --name "$small-nomount" --network none --read-only --tmpfs /tmp:rw,mode=1777 \
+docker run --name "$small-nomount" --network none --read-only -e RUNNER_SESSION_NAMESPACES="$namespaces" --tmpfs /tmp:rw,mode=1777 \
   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL "$image" >/dev/null 2>&1 && code=0 || code=$?
 docker rm -f "$small-nomount" >/dev/null 2>&1 || true
 check "runner refuses to start without a workspace mount" "2" "$code"

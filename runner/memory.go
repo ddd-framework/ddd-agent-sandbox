@@ -192,6 +192,11 @@ func (session *Session) startAdopted(command *exec.Cmd) error {
 		return startErr
 	}
 	session.adoptProcess(command.Process.Pid)
+	// a process that enters the session's namespaces (nsenter) forks the one that waits for this byte: its children
+	// are placed too (a fork after this point inherits the cgroup of its parent)
+	for pid := range descendantSet(command.Process.Pid) {
+		session.adoptProcess(pid)
+	}
 	syncWriter.Write([]byte{1})
 	syncWriter.Close()
 	return nil
@@ -392,6 +397,10 @@ func (session *Session) killProcesses() {
 
 // removeShmFiles removes the session's entries in /dev/shm (a memory disk) and answers their size.
 func (session *Session) removeShmFiles() int64 {
+	if session.sandbox != nil {
+		// the session's /dev/shm is part of its own tmpfs, bounded by RUNNER_SESSION_TMPFS_BYTES and ended at release
+		return 0
+	}
 	const shm = "/dev/shm"
 	entries, err := os.ReadDir(shm)
 	if err != nil {

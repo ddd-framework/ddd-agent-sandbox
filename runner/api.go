@@ -375,7 +375,7 @@ func (api *API) restoreInto(writer http.ResponseWriter, session *Session, files 
 	}
 	answer := map[string]any{"restoredFiles": len(files), "mode": "legacy"}
 	if drive != nil {
-		session.env = append(session.env, "DRIVE_SOCKET="+session.config.DriveSocket)
+		session.env = append(session.env, "DRIVE_SOCKET="+session.driveSocketInside())
 		result, err := session.initDrive(*drive)
 		if err == nil {
 			err = session.serveDriveSocket()
@@ -609,7 +609,7 @@ func (api *API) readFile(writer http.ResponseWriter, request *http.Request) {
 	// the runner's own files (spilled output, conflict markers) carry what the commands printed, secrets included:
 	// served with the claim's env masked, as the administration reads show them
 	masked := LeadsIntoRunnerDir(session.config.Workspace, relativePath)
-	command := api.runner.helperCommand(session.UID, session.env, "read", session.config.Workspace, relativePath)
+	command := session.helperCommand(session.env, "read", session.config.Workspace, relativePath)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "FILE_OPERATION_FAILED", "could not start the reader")

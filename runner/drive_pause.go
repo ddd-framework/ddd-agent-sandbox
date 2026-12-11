@@ -440,10 +440,27 @@ type cliReply struct {
 	Stderr   string `json:"stderr,omitempty"`
 }
 
+// driveSocketPath answers where the runner listens for the drive CLI: the configured path, or with session namespaces
+// the socket directory that the session sees at /run/runner.
+func (session *Session) driveSocketPath() string {
+	if session.sandbox != nil {
+		return filepath.Join(session.config.SessionSocketDir, "drive.sock")
+	}
+	return session.config.DriveSocket
+}
+
+// driveSocketInside answers the path of the drive CLI's socket as the session sees it (DRIVE_SOCKET).
+func (session *Session) driveSocketInside() string {
+	if session.sandbox != nil {
+		return sessionSocketDir + "/drive.sock"
+	}
+	return session.config.DriveSocket
+}
+
 // serveDriveSocket listens for the drive CLI of this session (mode 0666: the session uid connects; the peer's uid is
 // checked per connection).
 func (session *Session) serveDriveSocket() error {
-	socket := session.config.DriveSocket
+	socket := session.driveSocketPath()
 	os.Remove(socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {

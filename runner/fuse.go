@@ -142,6 +142,9 @@ type fuseService struct {
 	views   atomic.Pointer[map[string]*fuseView]
 	// started: the time every placeholder shows as its modification time (the snapshot carries no dates)
 	started time.Time
+	// perSession: the holder lives in the session's own namespaces and mounted onto its folder (no bind, no unbind;
+	// it ends with the session)
+	perSession bool
 }
 
 // fuseView is the immutable snapshot of one mount that the file system serves.
@@ -185,7 +188,8 @@ func (runner *Runner) fuseService() (*fuseService, error) {
 	return service, nil
 }
 
-// startFuse starts the holder, receives the mounted /dev/fuse descriptor and serves it.
+// startFuse starts the runner-wide holder in its own user and mount namespace (sessions without namespaces of their
+// own), receives the mounted /dev/fuse descriptor and serves it.
 func (runner *Runner) startFuse() (*fuseService, error) {
 	config := runner.config
 	root := config.FuseRoot
@@ -193,22 +197,7 @@ func (runner *Runner) startFuse() (*fuseService, error) {
 		return nil, fmt.Errorf("root: %w", err)
 	}
 	os.Chmod(root, 0o755)
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	parent := os.NewFile(uintptr(pair[0]), "fuse-holder")
-	child := os.NewFile(uintptr(pair[1]), "fuse-runner")
-	stdinReader, stdinWriter, err := os.Pipe()
-	if err != nil {
-		parent.Close()
-		child.Close()
-		return nil, err
-	}
 	command := exec.Command(runner.executable, fuseHolderArgument, root)
-	command.Env = []string{"PATH=" + config.Path}
-	command.Stdin = stdinReader
-	command.ExtraFiles = []*os.File{child}
 	// inner 0 is the holder; the whole session uid range maps onto itself, so every session's uid exists inside
 	mapping := []syscall.SysProcIDMap{{ContainerID: 0, HostID: config.FuseHolderUID, Size: 1},
 		{ContainerID: config.UIDBase, HostID: config.UIDBase, Size: config.UIDSpan}}
@@ -221,6 +210,42 @@ func (runner *Runner) startFuse() (*fuseService, error) {
 		// no Pdeathsig: Go sends it when the starting thread ends, not the runner; a runner that ends takes the
 		// container (tini) with it
 	}
+	return runner.serveFuseHolder(command, root, false)
+}
+
+// startSessionFuse starts a holder inside the session's own namespaces (as their root) that mounts the file system
+// straight onto the session's drivespaces folder; the mount, the holder and the connection end with the session's
+// namespaces at its release, so no entry, attribute or page of one session reaches the next (R4).
+func (runner *Runner) startSessionFuse(session *Session) (*fuseService, error) {
+	prefix := "/proc/" + strconv.Itoa(session.sandbox.initPID) + "/ns/"
+	target := path.Join(session.config.Workspace, DriveSpacesDir)
+	command := exec.Command(runner.config.NsenterPath, "--user="+prefix+"user", "--mount="+prefix+"mnt",
+		"--pid="+prefix+"pid", "--ipc="+prefix+"ipc", "--uts="+prefix+"uts", "--net="+prefix+"net", "--",
+		runner.executable, fuseHolderArgument, target)
+	command.Args[0] = "nsenter"
+	command.SysProcAttr = &syscall.SysProcAttr{}
+	return runner.serveFuseHolder(command, target, true)
+}
+
+// serveFuseHolder starts a prepared holder command, receives the mounted /dev/fuse descriptor and serves it.
+// perSession: the holder mounted onto the session's folder itself (no bind and unbind commands).
+func (runner *Runner) serveFuseHolder(command *exec.Cmd, root string, perSession bool) (*fuseService, error) {
+	config := runner.config
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	parent := os.NewFile(uintptr(pair[0]), "fuse-holder")
+	child := os.NewFile(uintptr(pair[1]), "fuse-runner")
+	stdinReader, stdinWriter, err := os.Pipe()
+	if err != nil {
+		parent.Close()
+		child.Close()
+		return nil, err
+	}
+	command.Env = []string{"PATH=" + config.Path}
+	command.Stdin = stdinReader
+	command.ExtraFiles = []*os.File{child}
 	startErr := command.Start()
 	stdinReader.Close()
 	child.Close()
@@ -230,7 +255,7 @@ func (runner *Runner) startFuse() (*fuseService, error) {
 		return nil, fmt.Errorf("holder: %w", startErr)
 	}
 	service := &fuseService{runner: runner, root: root, holderPID: command.Process.Pid, holderStdin: stdinWriter,
-		socket: parent, exited: make(chan struct{}), started: time.Now()}
+		socket: parent, exited: make(chan struct{}), started: time.Now(), perSession: perSession}
 	go func() {
 		command.Wait()
 		close(service.exited)
@@ -344,6 +369,9 @@ func (service *fuseService) alive() bool {
 func (service *fuseService) attach(session *Session, state *DriveState) error {
 	service.session.Store(session)
 	service.publish(state)
+	if service.perSession {
+		return nil
+	}
 	if err := service.command("bind", path.Join(session.config.Workspace, DriveSpacesDir)); err != nil {
 		service.detach(session)
 		return fmt.Errorf("bind: %w", err)
@@ -358,6 +386,19 @@ func (service *fuseService) detach(session *Session) error {
 	}
 	empty := map[string]*fuseView{}
 	service.views.Store(&empty)
+	if service.perSession {
+		// the mount ended with the session's namespaces; the connection and the holder go with this service
+		service.holderStdin.Close()
+		if service.server != nil {
+			service.server.Unmount()
+		}
+		if service.device != nil {
+			service.device.Close()
+		}
+		syscall.Kill(service.holderPID, syscall.SIGKILL)
+		service.socket.Close()
+		return nil
+	}
 	return service.command("unbind", path.Join(session.config.Workspace, DriveSpacesDir))
 }
 
@@ -717,6 +758,12 @@ func (session *Session) recordMiss(workspacePath string, pid int) {
 	if pid <= 0 {
 		return
 	}
+	if session.sandbox != nil {
+		// a holder inside the session's namespaces reports pids of the session's PID namespace
+		if pid = session.sandbox.outerPID(pid); pid <= 0 {
+			return
+		}
+	}
 	run, job := session.callOfProcess(pid)
 	switch {
 	case run != nil:
@@ -778,7 +825,13 @@ func (session *Session) mountFilesystem(state *DriveState) {
 		return
 	}
 	started := time.Now()
-	service, err := session.runner.fuseService()
+	var service *fuseService
+	var err error
+	if session.sandbox != nil {
+		service, err = session.runner.startSessionFuse(session)
+	} else {
+		service, err = session.runner.fuseService()
+	}
 	if err == nil {
 		err = service.attach(session, state)
 	}

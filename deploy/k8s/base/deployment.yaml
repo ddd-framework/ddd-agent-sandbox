@@ -38,6 +38,12 @@ spec:
               value: "2147483648"
             - name: RUNNER_SESSION_TZ
               value: UTC
+            # session namespaces (default on; 0 only for development without user namespaces): every session runs in
+            # its own user, mount, PID, IPC, UTS and network namespace with its own memory-backed tmpfs for /tmp,
+            # /var/tmp, /dev/shm and /run/lock (RUNNER_SESSION_TMPFS_BYTES, 256 MiB; counted in the pod's memory
+            # beside RUNNER_SESSION_MEMORY_LIMIT_BYTES, so the limit below keeps room for it)
+            - name: RUNNER_SESSION_NAMESPACES
+              value: "1"
           resources:
             requests:
               cpu: 250m
@@ -45,9 +51,10 @@ spec:
             limits:
               cpu: "2"
               memory: 3Gi
-          # read-only root: a session writes only below /workspace and /tmp (HOME, caches, the drive state, the CLI
-          # socket and the FUSE root live in /tmp), and in /dev/shm and /dev/mqueue (runtime mounts); the runner wipes
-          # all of them at release. /var/tmp and /run/lock stay read-only, so nothing outlives a session there.
+          # read-only root: a session writes only below /workspace and in its own session tmpfs (/tmp, /var/tmp,
+          # /dev/shm, /run/lock; gone with its namespaces at release). The runner's /tmp holds the session root's mount
+          # point, the session socket directory, the drive state, the CLI socket and the FUSE root; the runner wipes
+          # it and the workspace at release.
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
@@ -72,8 +79,9 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        # /tmp: HOME of the sessions, their temporary files, the drive state (RUNNER_DRIVE_STATE_DIR), the drive CLI
-        # socket (RUNNER_DRIVE_SOCKET) and the FUSE root (RUNNER_FUSE_ROOT)
+        # /tmp of the runner: the session root's mount point (RUNNER_SESSION_ROOT), the session sockets
+        # (RUNNER_SESSION_SOCKET_DIR), the drive state (RUNNER_DRIVE_STATE_DIR), the drive CLI socket and the FUSE
+        # root; with RUNNER_SESSION_NAMESPACES=0 also HOME and the temporary files of the sessions
         - name: tmp
           emptyDir:
             medium: Memory

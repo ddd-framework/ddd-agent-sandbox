@@ -185,6 +185,61 @@ The deployment runs the runner with `readOnlyRootFilesystem: true` (`deploy/k8s/
 writable paths are the volumes `/workspace` and `/tmp` (HOME, `RUNNER_DRIVE_STATE_DIR`, `RUNNER_DRIVE_SOCKET`,
 `RUNNER_FUSE_ROOT`) and the runtime's `/dev/shm` and `/dev/mqueue`. `/var/tmp` and `/run/lock` stay read-only there.
 
+### Session namespaces
+
+Since 1.1.0 every session runs in namespaces of its own, made at the claim and torn down at the release
+(`RUNNER_SESSION_NAMESPACES`, default on; `0` for development without user namespaces only). The runner's core (root
+with only `SETUID`, `SETGID`, `KILL`) creates a user, mount, PID, IPC, UTS and network namespace (no cgroup
+namespace: gVisor answers `EINVAL`); the uid map is `0 → <FuseHolderUID>` and `<session uid> → <session uid>`. A
+session init (`__session-init`, then `__session-reaper`) builds the session's root and stays as PID 1, reaping:
+
+| Path in the session | What |
+|---|---|
+| `/` | a tmpfs at `RUNNER_SESSION_ROOT` (pivot_root), read-only |
+| `/usr`, `/etc`, `/opt`, … (every top-level directory of the image) | bound read-only, every submount too |
+| `/run` | the session tmpfs (`RUNNER_SESSION_TMPFS_BYTES`, 256 MiB; `RUNNER_SESSION_TMPFS_INODES`, 65536); `/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock` are binds of its parts |
+| `/workspace` | the workspace volume, `nosuid,nodev` |
+| `/proc`, `/dev` | a new procfs of the session's PID namespace; a minimal `/dev` (null, zero, full, random, urandom, tty, `/dev/fuse` in drive mode), devpts `newinstance`, mqueue |
+| `/run/runner` | the session's socket directory (`RUNNER_SESSION_SOCKET_DIR/…`; the drive CLI socket `drive.sock`) |
+| network | loopback only, up; host name `sandbox` |
+
+Every session process enters the set with `nsenter` and `setpriv` (`RUNNER_SETPRIV`): the session uid, no groups, an
+empty bounding set, `no_new_privs`, then the session's seccomp filter. What one session leaves in `/tmp`, `/dev/shm`,
+SysV IPC, POSIX queues, abstract sockets, loopback listeners or background processes ends with its namespaces; the
+next session (also on the same uid) sees none of it.
+
+**Allowlist.** At the claim and at the release the runner compares the init's `mountinfo` with the planned list
+(mount point, type, read-only; any extra, missing, stacked or writable mount fails), its descriptors (0–2 and the Go
+runtime's poller only; read as the namespace root where gVisor keeps `/proc/<pid>/fd` from the runner's root) and its
+namespace inodes (all different from the runner's, unchanged since the claim). The plan's SHA-256 is the allowlist
+digest.
+
+**Release** (the steps of "Release and wipe" plus): check the allowlist, kill the init and wait until no process holds
+any of the session's namespaces (`15 s`), then the wipe; after it a **probe** runs in a fresh set as the next uid, the
+released uid and `RUNNER_PROBE_UID` (default `RUNNER_UID_BASE - 1`, never a session uid): every writable place empty,
+no SysV object, no foreign process. Any finding or error leaves the runner `broken`. SysV objects are counted with
+`shmctl(SHM_INFO)`, `msgctl(MSG_INFO)`, `semctl(SEM_INFO)` where `/proc/sysvipc` is missing (gVisor): a count that
+cannot be read is an error, never zero.
+
+**Start check.** At start the runner plans the layout (a workspace below another directory is refused), checks that
+`nsenter` and `setpriv` exist and runs the probe once as `RUNNER_PROBE_UID`. If user namespaces are refused (Docker's
+default seccomp profile under runc) the runner exits with code 2 naming `RUNNER_SESSION_NAMESPACES=0`.
+
+| Env | Default | |
+|---|---|---|
+| `RUNNER_SESSION_NAMESPACES` | `1` | `0`/`off`/`false`: no session namespaces (development) |
+| `RUNNER_SESSION_ROOT` | `/tmp/.session-root` | mount point of the session roots (absolute, not `/`) |
+| `RUNNER_SESSION_SOCKET_DIR` | `/tmp/.session-sockets` | the sessions' socket directories (absolute, not `/`) |
+| `RUNNER_SESSION_TMPFS_BYTES` | `268435456` | size of the session tmpfs (at least 1 MiB; memory of the pod) |
+| `RUNNER_SESSION_TMPFS_INODES` | `65536` | inodes of the session tmpfs (at least 64) |
+| `RUNNER_SETPRIV` | `/usr/bin/setpriv` | |
+| `RUNNER_PROBE_UID` | `RUNNER_UID_BASE - 1` | the probe's uid: above 0, outside the session uids, not the FUSE holder uid |
+
+Tests: `runner/test/gvisor-namespaces.sh` runs the Go tests under runsc as in the pod (root with `SETUID`, `SETGID`,
+`KILL`, `no_new_privs`); the namespace tests (`sandbox_test.go`) must pass there. The image build and
+`integration.sh` run under runc, where they skip or run with `RUNNER_SESSION_NAMESPACES=0`
+(`RUNNER_TEST_SESSION_NAMESPACES=1` under runsc).
+
 ### Memory
 
 The pod's memory limit is the host's: past it the host's memory cgroup kills `gvisor_sentry` and the whole runner

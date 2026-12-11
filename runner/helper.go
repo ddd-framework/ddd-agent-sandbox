@@ -135,6 +135,10 @@ func RunHelper(arguments []string) {
 		err = helperIPCWipe(arguments[1])
 	case "usage":
 		err = helperUsage(arguments[1], arguments[2:])
+	case "probe":
+		err = helperProbe(arguments[1])
+	case "descriptors":
+		err = helperDescriptors(arguments[1])
 	case "list":
 		err = helperList(arguments[1], arguments[2], arguments[3])
 	default:

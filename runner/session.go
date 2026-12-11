@@ -98,6 +98,8 @@ type Runner struct {
 	killProcesses func(uid int) error
 	// ipcUnlistedLogged: /proc/sysvipc is missing (gVisor may not list it); logged once
 	ipcUnlistedLogged atomic.Bool
+	// sandboxPlan: the layout and allowlist of the session namespaces (sandbox.go); nil: sessions run without them
+	sandboxPlan *sandboxPlan
 }
 
 // goneMemory: how many released sandbox ids the runner remembers.
@@ -168,9 +170,22 @@ func (runner *Runner) helperCommand(uid int, environment []string, arguments ...
 	return command
 }
 
-// processCommand prepares a shell or job helper of the session: inside the placeholder file system's namespaces when
-// the session has one (nsenter as root, then the session uid there), else directly under the session uid.
+// helperCommand prepares a helper of the session: inside the session's namespaces when it has them, else directly
+// under the session uid.
+func (session *Session) helperCommand(environment []string, arguments ...string) *exec.Cmd {
+	if session.sandbox != nil {
+		return session.runner.helperInside(session.sandbox, session.UID, environment, arguments...)
+	}
+	return session.runner.helperCommand(session.UID, environment, arguments...)
+}
+
+// processCommand prepares a shell or job helper of the session: inside the session's namespaces when it has them;
+// else inside the placeholder file system's namespaces when the session has one (nsenter as root, then the session
+// uid there), else directly under the session uid.
 func (session *Session) processCommand(environment []string, arguments ...string) *exec.Cmd {
+	if session.sandbox != nil {
+		return session.helperCommand(environment, arguments...)
+	}
 	command := session.runner.helperCommand(session.UID, environment, arguments...)
 	if session.fuse != nil && !session.fuse.alive() {
 		// the holder ended unexpectedly: new shells start outside, with empty mount points, instead of not at all
@@ -237,8 +252,10 @@ func (runner *Runner) sessionOwned(uid int) bool {
 func (runner *Runner) Wipe() error {
 	defer TidyLostAndFound(runner.config.Workspace, runner.ownUID)
 	// drive mode: the root-only state (emptied, the directory may be a mount point) and the CLI socket
-	if err := os.Remove(runner.config.DriveSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the drive socket: %w", err)
+	for _, socket := range []string{runner.config.DriveSocket, filepath.Join(runner.config.SessionSocketDir, "drive.sock")} {
+		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove the drive socket: %w", err)
+		}
 	}
 	if _, err := clearStateDir(runner.config.DriveStateDir); err != nil {
 		return err
@@ -491,6 +508,17 @@ func (runner *Runner) claim(spec claimSpec) (*Session, bool, error) {
 	if spec.service != nil {
 		id = spec.service.SandboxID
 	}
+	// the session's own namespaces (sandbox.go), checked against the allowlist; a set that cannot be built or does
+	// not match takes the runner out of service
+	var sandbox *sessionSandbox
+	if runner.sandboxPlan != nil {
+		var err error
+		if sandbox, err = runner.startSandbox(uid); err != nil {
+			runner.state = StateBroken
+			runner.logger.Error("session namespaces failed at claim; runner takes no sessions", "uid", uid, "error", err.Error())
+			return nil, false, fmt.Errorf("%w: %v", ErrRunnerBroken, err)
+		}
+	}
 	runner.generations++
 	lifetime, cancelLifetime := context.WithCancel(context.Background())
 	session := &Session{
@@ -509,6 +537,7 @@ func (runner *Runner) claim(spec claimSpec) (*Session, bool, error) {
 		jobs:           map[string]*Job{},
 		runs:           map[int64]*execRun{},
 		stopWatch:      make(chan struct{}),
+		sandbox:        sandbox,
 	}
 	session.env = session.buildEnvironment(spec.environment)
 	session.history = newSessionHistory(spec.environment)
@@ -589,11 +618,24 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 	drainErr := session.awaitAdmittedCalls(releaseDrainTimeout)
 	// once more before the wipe: nothing of the session may write while the wipe and its verification run
 	preWipeKillErr := errors.Join(session.killUnswitchedProcesses(), runner.killAll(session.UID))
+	// the session's namespaces: the allowlist once more, then the init ends and with it every process, tmpfs, IPC
+	// object, socket and mount of the session (R3); nothing may be left in any of its namespaces
+	var namespaceErr error
+	if session.sandbox != nil {
+		checkErr := runner.checkSandbox(session.sandbox)
+		teardownErr := session.sandbox.teardown(sessionTeardownTimeout)
+		namespaceErr = errors.Join(checkErr, teardownErr)
+	}
 	// no session process is left inside the placeholder file system's namespace: its bind goes
 	session.detachFuse()
 	wipeErr := runner.Wipe()
 	// a process that a call started a moment before the gate closed, and forked since: killed before the next bind
 	finalKillErr := runner.killAll(session.UID)
+	// the probe as the uids that come next, each in a fresh namespace set (R6)
+	var probeErr error
+	if session.sandbox != nil && errors.Join(namespaceErr, wipeErr, finalKillErr) == nil {
+		probeErr = runner.probe(runner.probeUIDs(session.UID))
+	}
 
 	runner.mutex.Lock()
 	defer runner.mutex.Unlock()
@@ -605,7 +647,7 @@ func (runner *Runner) releaseWhen(id, reason string, condition func(session *Ses
 		}
 	}
 	runner.metrics.released(reason, time.Since(started), session)
-	if err := errors.Join(driveErr, killErr, drainErr, preWipeKillErr, wipeErr, finalKillErr); err != nil {
+	if err := errors.Join(driveErr, killErr, drainErr, preWipeKillErr, namespaceErr, wipeErr, finalKillErr, probeErr); err != nil {
 		runner.state = StateBroken
 		runner.logger.Error("session release failed", "session", session.ID, "uid", session.UID,
 			"reason", reason, "durationMs", time.Since(started).Milliseconds(), "state", runner.state, "error", err.Error())
@@ -702,8 +744,11 @@ type Session struct {
 	// drive: the working-copy state in drive mode (nil in the legacy mode)
 	drive         *DriveState
 	driveListener net.Listener
+	// sandbox: the session's own namespaces (nil: none, the runner runs without them); every process of the session
+	// starts inside them, and the release ends them (sandbox.go)
+	sandbox *sessionSandbox
 	// fuse: the placeholder file system of the mounts (nil: none, or Plan B); shells and jobs start inside its
-	// namespaces; fuseLost: its holder ended unexpectedly (logged once)
+	// namespaces (inside the session's own namespaces when it has them); fuseLost: its holder ended unexpectedly
 	fuse     *fuseService
 	fuseLost atomic.Bool
 	// memory (memory.go): the generation moves with every excess; memoryReported is the usage after the last kill
@@ -1099,7 +1144,7 @@ func (session *Session) buildEnvironment(extra map[string]string) []string {
 
 // helper runs one helper of this session to completion.
 func (session *Session) helper(stdin io.Reader, arguments ...string) ([]byte, int, error) {
-	return runHelperCommand(session.runner.helperCommand(session.UID, session.env, arguments...), stdin, session.startGated)
+	return runHelperCommand(session.helperCommand(session.env, arguments...), stdin, session.startGated)
 }
 
 // ResolveCwd turns the cwd of a call into an absolute path: relative paths are below the workspace.
@@ -1165,7 +1210,7 @@ type ExecResult struct {
 
 func (session *Session) spillOpener(relativePath string) SpillOpener {
 	return func() (io.WriteCloser, error) {
-		command := session.runner.helperCommand(session.UID, session.env, "spill", session.config.Workspace,
+		command := session.helperCommand(session.env, "spill", session.config.Workspace,
 			relativePath, strconv.FormatUint(session.config.MaxFileBytes, 10))
 		stdin, err := command.StdinPipe()
 		if err != nil {

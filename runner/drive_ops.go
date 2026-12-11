@@ -1175,7 +1175,7 @@ func (session *Session) writeIndexes(state *DriveState) {
 // Tree operations through the helper (session uid)
 
 func (session *Session) driveHelper(stdin io.Reader, extra []*os.File, arguments ...string) ([]byte, error) {
-	command := session.runner.helperCommand(session.UID, session.env, arguments...)
+	command := session.helperCommand(session.env, arguments...)
 	var stdout bytes.Buffer
 	command.Stdin = stdin
 	command.Stdout = &stdout
@@ -1562,7 +1562,7 @@ func (session *Session) closeDrive() error {
 	// an operation still in flight finishes before the state goes, and none starts on it afterwards
 	session.drive.mutex.Lock()
 	defer session.drive.mutex.Unlock()
-	os.Remove(config.DriveSocket)
+	os.Remove(session.driveSocketPath())
 	os.Chmod(config.Workspace, 0o777)
 	_, err := clearStateDir(config.DriveStateDir)
 	return err

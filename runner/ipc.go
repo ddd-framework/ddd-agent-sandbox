@@ -4,9 +4,11 @@ package main
 // queues outlive the processes that made them, and the pod's IPC namespace is shared by every session the runner
 // holds one after the other: the wipe removes every object a session uid created or owns. The runner itself holds no
 // CAP_IPC_OWNER (only SETUID, SETGID and KILL), so the removal runs as that uid (`ipcwipe` helper): the creator and
-// the owner of an object may always remove it. The listing comes from /proc/sysvipc; where it is missing the runner
-// logs that once and cannot clean them (a per-session IPC namespace is the later fix). POSIX message queues are files
-// of /dev/mqueue, a wipe directory.
+// the owner of an object may always remove it. The listing comes from /proc/sysvipc. Where it is missing (gVisor) the
+// runner counts the objects with the IPC control calls (sysv_count.go): none is fine, any is a failure, because it
+// cannot tell whose they are (fail closed). With session namespaces (sandbox.go) every session has its own IPC
+// namespace, which ends with the session; this wipe then checks the runner's own namespace only. POSIX message queues
+// are files of /dev/mqueue, a wipe directory.
 
 import (
 	"bufio"
@@ -104,8 +106,17 @@ func (runner *Runner) sessionSysvIPCObjects() ([]sysvIPCObject, error) {
 	}
 	objects, err := readSysvIPCObjects(sysvIPCDirectory)
 	if errors.Is(err, os.ErrNotExist) {
+		// not listed (gVisor): count them; an object nobody can attribute fails the wipe
 		if runner.ipcUnlistedLogged.CompareAndSwap(false, true) {
-			runner.logger.Warn("SysV IPC objects are not listed (no " + sysvIPCDirectory + "); the wipe cannot remove them")
+			runner.logger.Info("SysV IPC objects are not listed (no " + sysvIPCDirectory + "); the wipe counts them instead")
+		}
+		counts, countErr := countSysvIPCObjects()
+		if countErr != nil {
+			return nil, fmt.Errorf("count SysV IPC objects: %w", countErr)
+		}
+		if counts.total() > 0 {
+			return nil, fmt.Errorf("%d SysV IPC objects exist and %s does not list them (shm %d, msg %d, sem %d)",
+				counts.total(), sysvIPCDirectory, counts.SharedMemory, counts.MessageQueues, counts.Semaphores)
 		}
 		return nil, nil
 	}

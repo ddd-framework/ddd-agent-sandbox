@@ -118,6 +118,19 @@ type Config struct {
 	ServiceMaxExec time.Duration
 	// DrainGrace: after SIGTERM a service runner refuses binds and waits this long for the release of its sandbox
 	DrainGrace time.Duration
+	// Session namespaces (sandbox.go): SessionNamespaces gives every session of a privileged runner its own user,
+	// mount, PID, IPC, UTS and network namespace (RUNNER_SESSION_NAMESPACES, default on; off for development only).
+	// SessionRoot is the empty directory where a session's root is mounted (in the session's own mount namespace);
+	// SessionTmpfsBytes and SessionTmpfsInodes bound the session tmpfs (/tmp, /var/tmp, /dev/shm, /run together);
+	// SessionSocketDir holds the runner's sockets for the session (bound at /run/runner); SetprivPath switches a
+	// process inside the set to the session uid; ProbeUID is the uid no session ever gets (the release's probe).
+	SessionNamespaces  bool
+	SessionRoot        string
+	SessionTmpfsBytes  int64
+	SessionTmpfsInodes int64
+	SessionSocketDir   string
+	SetprivPath        string
+	ProbeUID           int
 }
 
 // API modes.
@@ -310,6 +323,9 @@ func LoadConfig() (Config, error) {
 	if err := loadDriveConfig(&config); err != nil {
 		return config, err
 	}
+	if err := loadNamespaceConfig(&config); err != nil {
+		return config, err
+	}
 	return config, loadServiceConfig(&config)
 }
 
@@ -433,5 +449,43 @@ func loadDriveConfig(config *Config) error {
 		config.TransferProxyToken = envString("RUNNER_TRANSFER_PROXY_TOKEN", "")
 	}
 	os.Unsetenv("RUNNER_TRANSFER_PROXY_TOKEN")
+	return nil
+}
+
+// loadNamespaceConfig reads the settings of the session namespaces (sandbox.go).
+func loadNamespaceConfig(config *Config) error {
+	switch value := envString("RUNNER_SESSION_NAMESPACES", "1"); value {
+	case "1", "on", "true":
+		config.SessionNamespaces = true
+	case "0", "off", "false":
+		config.SessionNamespaces = false
+	default:
+		return fmt.Errorf("RUNNER_SESSION_NAMESPACES must be 1 or 0")
+	}
+	config.SessionRoot = envString("RUNNER_SESSION_ROOT", "/tmp/.session-root")
+	config.SessionSocketDir = envString("RUNNER_SESSION_SOCKET_DIR", "/tmp/.session-sockets")
+	config.SetprivPath = envString("RUNNER_SETPRIV", "/usr/bin/setpriv")
+	tmpfsBytes, err := envInt("RUNNER_SESSION_TMPFS_BYTES", 256<<20)
+	if err != nil || tmpfsBytes < 1<<20 {
+		return fmt.Errorf("RUNNER_SESSION_TMPFS_BYTES must be at least 1048576")
+	}
+	config.SessionTmpfsBytes = int64(tmpfsBytes)
+	tmpfsInodes, err := envInt("RUNNER_SESSION_TMPFS_INODES", 65536)
+	if err != nil || tmpfsInodes < 64 {
+		return fmt.Errorf("RUNNER_SESSION_TMPFS_INODES must be at least 64")
+	}
+	config.SessionTmpfsInodes = int64(tmpfsInodes)
+	if config.ProbeUID, err = envInt("RUNNER_PROBE_UID", config.UIDBase-1); err != nil {
+		return err
+	}
+	inSpan := func(uid int) bool { return uid >= config.UIDBase && uid < config.UIDBase+config.UIDSpan }
+	if config.ProbeUID <= 0 || inSpan(config.ProbeUID) || config.ProbeUID == config.FuseHolderUID {
+		return fmt.Errorf("RUNNER_PROBE_UID must be above 0, outside the session uid range and not RUNNER_FUSE_HOLDER_UID")
+	}
+	for name, path := range map[string]string{"RUNNER_SESSION_ROOT": config.SessionRoot, "RUNNER_SESSION_SOCKET_DIR": config.SessionSocketDir} {
+		if !strings.HasPrefix(path, "/") || path == "/" {
+			return fmt.Errorf("%s must be an absolute directory", name)
+		}
+	}
 	return nil
 }

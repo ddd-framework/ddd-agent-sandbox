@@ -20,6 +20,14 @@ func main() {
 		RunHelper(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == sessionReaperArgument {
+		RunSessionReaper()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == sessionInitArgument {
+		RunSessionInit(os.Args[2:])
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == fuseHolderArgument {
 		RunFuseHolder(os.Args[2:])
 		return
@@ -76,6 +84,13 @@ func main() {
 			logger.Error("configuration invalid", "error", err.Error())
 			os.Exit(2)
 		}
+	}
+	// session namespaces: planned once, then proven by a start check (a namespace set and the probe); a runner that
+	// cannot give its sessions their own namespaces does not start (RUNNER_SESSION_NAMESPACES=0 for development only)
+	if err := runner.setUpSessionNamespaces(); err != nil {
+		logger.Error("session namespaces unavailable; the runner does not start (RUNNER_SESSION_NAMESPACES=0 is for "+
+			"local development only)", "error", err.Error())
+		os.Exit(2)
 	}
 	// a container restart keeps the emptyDir: wipe what an earlier process left
 	if err := runner.Wipe(); err != nil {

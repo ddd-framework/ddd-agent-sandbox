@@ -36,6 +36,18 @@ func TestMain(m *testing.M) {
 		probeSyscalls()
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == sessionReaperArgument {
+		RunSessionReaper()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == sessionInitArgument {
+		RunSessionInit(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "__residue" {
+		residue(os.Args[2:])
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "__memhog" {
 		memoryHog(os.Args[2:])
 		return
