@@ -460,8 +460,9 @@ func TestXS11AddressReuse(t *testing.T) {
 }
 
 // T-S2: a released sandbox's data and transfer tokens are refused within 2 s at the edge and at a separate transfer
-// role reading the api's bindings feed; a revoked generation's transfer token too; while the api is unreachable every
-// transfer call answers 503 ROUTING_STALE once the view is older than the staleness bound.
+// role reading the api's bindings feed; a revoked generation's transfer token too; a binding newer than the view is
+// fetched on its first use; while the api is unreachable every transfer call answers 503 ROUTING_STALE once the view
+// is older than the staleness bound.
 func TestTS2TombstonesAndRoutingStale(t *testing.T) {
 	if maxFeedStalenessSeconds != 5 {
 		t.Fatalf("maxFeedStalenessSeconds is %d, the design says 5", maxFeedStalenessSeconds)
@@ -512,15 +513,26 @@ func TestTS2TombstonesAndRoutingStale(t *testing.T) {
 		code, _ := decoded["error"].(string)
 		return response.StatusCode, code
 	}
-	// before the first feed: stale
+	// before the first poll (a transfer role just started, a sandbox just created): the call fetches the feed once
+	// itself and passes; it is neither ROUTING_STALE nor refused
 	id, dataToken := h.create("alpha", "ws-t2")
 	holder := h.runnerHolding(id)
 	holder.mutex.Lock()
 	transferToken := holder.binds[len(holder.binds)-1].Transfer.Token
 	holder.mutex.Unlock()
-	if status, code := send(transferToken); status != 503 || code != "ROUTING_STALE" {
-		t.Fatalf("before the first feed: %d %s", status, code)
+	if status, code := send(transferToken); status != 200 {
+		t.Fatalf("first use before the first poll: %d %s", status, code)
 	}
+	// a sandbox created after the last fetch: the miss fetches again and passes
+	fresher, _ := h.create("alpha", "ws-t2-new")
+	fresherHolder := h.runnerHolding(fresher)
+	fresherHolder.mutex.Lock()
+	fresherToken := fresherHolder.binds[len(fresherHolder.binds)-1].Transfer.Token
+	fresherHolder.mutex.Unlock()
+	if status, code := send(fresherToken); status != 200 {
+		t.Fatalf("a sandbox newer than the view: %d %s", status, code)
+	}
+	h.control("alpha", "DELETE", "/v1/sandboxes/"+fresher, nil)
 	go transfer.feed.run(ctx)
 	eventually(t, "the feed is fresh", func() bool { return transfer.feed.fresh(time.Now()) })
 	if status, _ := send(transferToken); status != 200 {

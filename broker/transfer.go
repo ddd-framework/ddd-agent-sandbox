@@ -66,6 +66,10 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		method = request.Method
 	}
 	record.Route = method + " " + transferPathPrefix + "*"
+	if broker.table == nil && broker.feed != nil && !broker.feed.fresh(time.Now()) {
+		// one fetch now (shared by concurrent calls) before the call is refused as stale
+		broker.feed.refresh(request.Context(), time.Now())
+	}
 	if broker.table == nil && (broker.feed == nil || !broker.feed.fresh(time.Now())) {
 		writeAPIError(writer, request, newAPIError(503, "ROUTING_STALE", "the transfer role's view of the bindings is older than 5 s; nothing was sent").
 			header("Retry-After", "1"))
@@ -108,7 +112,7 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	// a released (or lost) sandbox's token ends at once, a revoked generation too
-	if !broker.transferLive(claims) {
+	if !broker.transferLive(claims) && !broker.transferLiveAfterRefresh(request.Context(), claims) {
 		transferRefused(writer, request, "the sandbox of this transfer token is no longer live")
 		return
 	}
@@ -581,6 +585,17 @@ func (broker *Broker) transferLive(claims *Claims) bool {
 	return false
 }
 
+// transferLiveAfterRefresh: a transfer role whose view does not know the token's binding yet (a sandbox created or a
+// generation raised within the last poll interval) reads the feed once more before refusing. A tombstoned binding is
+// refused at once; a refresh can only make the view newer, never let an ended binding back in.
+func (broker *Broker) transferLiveAfterRefresh(ctx context.Context, claims *Claims) bool {
+	if broker.ledger != nil || broker.feed == nil || broker.feed.tombstoned(claims.Tenant, claims.Subject) {
+		return false
+	}
+	broker.feed.refresh(ctx, time.Now())
+	return broker.feed.live(claims.Tenant, claims.Subject, claims.Gen)
+}
+
 // routingFeed: the transfer role's copy of the api's bindings feed.
 type routingFeed struct {
 	url     string
@@ -591,6 +606,10 @@ type routingFeed struct {
 	// interval and staleness (tests shorten them)
 	interval  time.Duration
 	staleness time.Duration
+
+	// fetching: one fetch at a time (the poll and refreshes share it); fetchedAt: when the last one was asked
+	fetching  sync.Mutex
+	fetchedAt time.Time
 
 	mutex      sync.RWMutex
 	etag       string
@@ -626,6 +645,23 @@ func (feed *routingFeed) live(tenant, sandboxID string, generation int64) bool {
 	return found && !feed.tombstones[key] && generation >= binding.RevokedBefore
 }
 
+// tombstoned: the view holds a tombstone of the binding.
+func (feed *routingFeed) tombstoned(tenant, sandboxID string) bool {
+	feed.mutex.RLock()
+	defer feed.mutex.RUnlock()
+	return feed.tombstones[feedKey(tenant, sandboxID)]
+}
+
+// refresh fetches the feed unless a fetch was asked at or after since (concurrent callers share one fetch).
+func (feed *routingFeed) refresh(ctx context.Context, since time.Time) {
+	feed.fetching.Lock()
+	defer feed.fetching.Unlock()
+	if !feed.fetchedAt.Before(since) {
+		return
+	}
+	feed.fetchLocked(ctx)
+}
+
 // run fetches the feed every interval until ctx ends.
 func (feed *routingFeed) run(ctx context.Context) {
 	ticker := time.NewTicker(feed.interval)
@@ -642,6 +678,13 @@ func (feed *routingFeed) run(ctx context.Context) {
 
 // fetch reads the feed once; a 200 replaces the view, a 304 confirms it, anything else leaves it to age.
 func (feed *routingFeed) fetch(ctx context.Context) {
+	feed.fetching.Lock()
+	defer feed.fetching.Unlock()
+	feed.fetchLocked(ctx)
+}
+
+func (feed *routingFeed) fetchLocked(ctx context.Context) {
+	feed.fetchedAt = time.Now()
 	defer func() {
 		feed.mutex.RLock()
 		age := -1.0

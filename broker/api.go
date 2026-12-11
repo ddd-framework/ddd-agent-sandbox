@@ -186,7 +186,10 @@ func (broker *Broker) ownSandbox(ctx context.Context, key *APIKey, id string) (*
 		if broker.ledger.live(key.tenant.ID, id) == nil {
 			return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (released, expired or its pod was lost)")
 		}
-		return nil, newAPIError(503, "UNAVAILABLE", "the sandbox's runner does not answer").header("Retry-After", "2")
+		// the same answer as the edge: the runner is not in the table (gone from discovery and silent past the
+		// grace, or restarted); the ledger binding ends at the latest after lostRunnerSeconds, and a runner that
+		// returns is told to release it, so the sandbox never comes back
+		return nil, newAPIError(410, "SANDBOX_GONE", "the sandbox is gone (its pod was lost)")
 	}
 	return entry, nil
 }
