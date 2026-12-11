@@ -60,7 +60,7 @@ tenants:
       - {id: k7f3a9c2d1e0, sha256: <64 hex>, scopes: [sandboxes:create, sandboxes:read, sandboxes:release, sandboxes:connect], sourceRanges: [], expiresAt: null}
     pools: [default]
     quota: {liveSandboxes: 4, createPerMinute: 60}           # controlPerMinute 600, dataPerMinute 1200 (per sandbox)
-    limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds
+    limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds, transferStreams, transferBytesPerMinute, transferMaxSeconds
     drive: {upstream: "http://<drive service>:8080", credentialFile: /secrets/drive/<application>}   # optional hosts: [further host names]
     network: {mode: none}
     audit: {commandText: hash}                 # or full
@@ -270,6 +270,23 @@ client's `Forwarded`, `X-Forwarded-*`, `X-Real-Ip` removed (`X-Forwarded-For` is
 the nginx transfer proxy it replaces (the drive binds a working-copy token to the host of the credential). Metric and
 audit route: `GET|HEAD|PUT|POST|OTHER /drive-content/workingCopies/*` (a client's method text never becomes a label).
 An upstream that breaks off its answer breaks the runner's answer off too.
+
+### Transfer budgets
+
+Each replica of the `transfer` role admits a stream before any byte goes upstream:
+
+| Limit | Where | Default | Refusal / cut |
+|---|---|---|---|
+| concurrent streams of a tenant | `limits.transferStreams` (1–1024) | 8 | `429 TRANSFER_STREAMS` with `Retry-After` |
+| concurrent streams of all tenants | `BROKER_TRANSFER_STREAMS_PER_REPLICA` | 64 | `429 TRANSFER_STREAMS` |
+| bytes per minute of a tenant (both directions) | `limits.transferBytesPerMinute` (1 MiB–1 TiB) | 2 GiB | `429 TRANSFER_BUDGET` before the stream; a stream that crosses it is cut |
+| duration of a stream | `limits.transferMaxSeconds` (60–86400) | 1800 | cut (not renewed by progress) |
+| minimum rate | fixed | 16 KiB per 60-s window | cut (request body until its end, then the answer body; the wait for answer headers is not counted) |
+
+A cut cancels the upstream request and closes the client connection; a `429` on a request with a body closes the
+connection too. The slot is released once on every path. Reserved streams of all tenants above the replica capacity
+are a warning at load. Metrics `sandbox_transfer_streams`, `sandbox_transfer_bytes_total`,
+`sandbox_transfer_cut_total`, `sandbox_transfer_refused_total` (by tenant and reason).
 
 Revocation: where `transfer` runs beside `api`/`edge` in one process it knows the table and refuses the token of a
 sandbox that is no longer live at once. Alone (the shipped Deployment) it has no table: a transfer token stays valid
