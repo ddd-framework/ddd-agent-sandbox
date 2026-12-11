@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.2
 
 - fix(broker): a reload that lowers a tenant's `limits.transferBytesPerMinute` now holds for the transfer streams
   admitted before it. Such a stream put the limit it was admitted under back on the tenant's shared byte bucket at
