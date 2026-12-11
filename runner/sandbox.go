@@ -1022,3 +1022,32 @@ func (sandbox *sessionSandbox) outerPID(inner int) int {
 	}
 	return 0
 }
+
+// runnerMeasurement is what the runner states about its own build and isolation in the signed status: the SHA-256 of
+// its binary, whether sessions get their own namespaces and the digest of the mount allowlist they are checked
+// against. Reported only in 1.1.0; comparing it with expected values (an integrity trigger) is part of 1.2.0.
+type runnerMeasurement struct {
+	BinarySHA256      string `json:"binarySha256"`
+	SessionNamespaces bool   `json:"sessionNamespaces"`
+	AllowlistDigest   string `json:"allowlistDigest,omitempty"`
+}
+
+// measure computes the measurement once at start (the binary is read in full; an unreadable binary is an error).
+func (runner *Runner) measure() error {
+	file, err := os.Open(runner.executable)
+	if err != nil {
+		return fmt.Errorf("measure the runner binary: %w", err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return fmt.Errorf("measure the runner binary: %w", err)
+	}
+	measurement := runnerMeasurement{BinarySHA256: hex.EncodeToString(hash.Sum(nil))}
+	if runner.sandboxPlan != nil {
+		measurement.SessionNamespaces = true
+		measurement.AllowlistDigest = runner.sandboxPlan.digest
+	}
+	runner.measurement = measurement
+	return nil
+}

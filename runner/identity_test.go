@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -70,6 +71,9 @@ func randomNonce() string {
 // status token reads it, a status token reaches no other internal route.
 func TestRunnerSignedStatus(t *testing.T) {
 	sr, signers := boundRunner(t, false)
+	if err := sr.runner.measure(); err != nil {
+		t.Fatal(err)
+	}
 	statusToken := signers[AudienceStatus].token(AudienceStatus, "broker", func(claims map[string]any) { delete(claims, "scp") })
 	nonce := randomNonce()
 	request, _ := http.NewRequest("GET", sr.internal.URL+"/internal/v1/status?nonce="+nonce, nil)
@@ -90,6 +94,12 @@ func TestRunnerSignedStatus(t *testing.T) {
 	if answer["runnerKeyFingerprint"] != base64.RawURLEncoding.EncodeToString(sum[:]) || answer["bootId"] == "" ||
 		answer["runnerKeyFingerprint"] != sr.runner.auth.identity.fingerprint || answer["requireBoundTokens"] != false {
 		t.Fatalf("identity: %v", answer)
+	}
+	binary, _ := os.ReadFile(sr.runner.executable)
+	binarySum := sha256.Sum256(binary)
+	if measurement, _ := answer["measurement"].(map[string]any); measurement == nil ||
+		measurement["binarySha256"] != hex.EncodeToString(binarySum[:]) || measurement["sessionNamespaces"] != false {
+		t.Fatalf("measurement: %v", answer["measurement"])
 	}
 	signature, _ := base64.RawURLEncoding.DecodeString(response.Header.Get(statusSignatureHeader))
 	if !ed25519.Verify(ed25519.PublicKey(key), append([]byte(statusSignatureContext+"\n"+nonce+"\n"), body...), signature) {

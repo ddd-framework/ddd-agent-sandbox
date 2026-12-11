@@ -92,6 +92,10 @@ func main() {
 			"local development only)", "error", err.Error())
 		os.Exit(2)
 	}
+	if err := runner.measure(); err != nil {
+		logger.Error("the runner cannot measure itself; it does not start", "error", err.Error())
+		os.Exit(2)
+	}
 	// a container restart keeps the emptyDir: wipe what an earlier process left
 	if err := runner.Wipe(); err != nil {
 		runner.state = StateBroken
@@ -161,7 +165,8 @@ func main() {
 		"quotaWatchMode", config.QuotaWatchMode, "quotaMountsOwn", runner.quotaMountsOwn,
 		"transferProxy", runner.transfer != nil, "memoryMeasure", runner.memory.mode,
 		"memoryLimitBytes", config.MemoryLimitBytes, "sessionSeccomp", config.SessionSeccomp,
-		"requireBoundTokens", config.RequireBoundTokens)
+		"requireBoundTokens", config.RequireBoundTokens, "sessionNamespaces", runner.measurement.SessionNamespaces,
+		"allowlistDigest", runner.measurement.AllowlistDigest, "binarySha256", runner.measurement.BinarySHA256)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("server failed", "error", err.Error())
 		os.Exit(1)

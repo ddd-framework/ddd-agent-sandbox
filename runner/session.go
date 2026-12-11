@@ -100,6 +100,8 @@ type Runner struct {
 	ipcUnlistedLogged atomic.Bool
 	// sandboxPlan: the layout and allowlist of the session namespaces (sandbox.go); nil: sessions run without them
 	sandboxPlan *sandboxPlan
+	// measurement: the binary hash and the isolation the runner states in its signed status (sandbox.go)
+	measurement runnerMeasurement
 }
 
 // goneMemory: how many released sandbox ids the runner remembers.

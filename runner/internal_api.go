@@ -318,7 +318,8 @@ func (api *API) status(writer http.ResponseWriter, request *http.Request) {
 	identity := api.runner.auth.identity
 	answer := map[string]any{"state": state, "draining": draining, "pod": podName(), "runner": api.runnerFacts(transfer),
 		"limits": effectiveLimits(api.runner.config), "runnerKey": base64.RawURLEncoding.EncodeToString(identity.publicKey),
-		"runnerKeyFingerprint": identity.fingerprint, "bootId": identity.bootID, "requireBoundTokens": api.runner.auth.requireBound}
+		"runnerKeyFingerprint": identity.fingerprint, "bootId": identity.bootID, "requireBoundTokens": api.runner.auth.requireBound,
+		"measurement": api.runner.measurement}
 	if draining {
 		answer["drainingUntil"] = deadline.UTC()
 	}
