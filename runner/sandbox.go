@@ -936,21 +936,6 @@ func buildSessionRoot(layout sandboxLayout) error {
 	return step("hostname", unix.Sethostname([]byte("sandbox")))
 }
 
-// loopbackUp brings lo up in the new network namespace.
-func loopbackUp() error {
-	socket, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(socket)
-	request, err := unix.NewIfreq("lo")
-	if err != nil {
-		return err
-	}
-	request.SetUint16(unix.IFF_UP | unix.IFF_LOOPBACK | unix.IFF_RUNNING)
-	return unix.IoctlIfreq(socket, unix.SIOCSIFFLAGS, request)
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The probe (helper side, as a uid inside a fresh namespace set; R6)
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- fix(runner): the runner starts on gVisor runsc release-20261102.0. Runner 2.0.0 exited with code 2 at every start
+  there (`start check: probe as uid …: session init: loopback: inappropriate ioctl for device`): that release answers
+  `SIOCSIFFLAGS` in a nested network namespace with `ENOTTY` (its `lo` is up already). The session init now brings
+  `lo` up by netlink (`RTM_NEWLINK`; the ioctl only as the fallback), reads the links back and fails unless `lo` is the
+  namespace's only link and up; the network namespace is never given up. A failure names the capability and the
+  minimum release. **Minimum supported runsc: release-20261102.0**; tested: release-20261102.0, release-20261207.3
+  (`runner/README.md` "Session namespaces" › "gVisor releases", `docs/operations.md` "gVisor releases").
+  `runner/test/gvisor-namespaces.sh` takes `GVISOR_RELEASE`. **No host step:** deploy the 2.0.1 runner image; no
+  runsc upgrade needed.
+- fix(i18n): translator hint for the 2.0 public keys refusal.
+
 ## 2.0.0
 
 Single-tenant hardening of the runner and the sandbox service. **Breaking for operators:** the runner needs a runtime
