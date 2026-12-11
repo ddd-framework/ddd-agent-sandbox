@@ -42,6 +42,15 @@ class SandboxDeployRenderService extends Service
     public const string DRIVE_INGRESS_EXAMPLE_FILE = 'drive-ingress-from-transfer.example.yaml';
 
     /** Runner API modes (RUNNER_API_MODE) */
+    /** @var string[] the audiences of the service's signing keys (`broker keygen -audiences`), one public key file each */
+    public const array KEY_AUDIENCES = ['data', 'internal', 'receipt', 'transfer', 'status'];
+
+    /** @var string[] the audiences whose public keys the runner reads (RUNNER_<AUDIENCE>_PUBLIC_KEYS_FILE) */
+    public const array RUNNER_KEY_AUDIENCES = ['data', 'internal', 'receipt', 'status'];
+
+    /** The namespace of the binding ledger's ConfigMaps (deploy/k8s/broker-state) */
+    public const string DEFAULT_LEDGER_NAMESPACE = 'sandbox-broker-state';
+
     public const string API_MODE_DIRECT = 'direct';
     public const string API_MODE_BOTH = 'both';
     public const string API_MODE_SERVICE = 'service';
@@ -139,14 +148,23 @@ class SandboxDeployRenderService extends Service
                 $kustomization['components'] ?? [],
                 [Path::makeRelative($this->getModuleDeployDirectory() . '/service-mode', Path::canonicalize($overlayDirectory))]
             );
+            $runnerKeyFiles = array_map(static fn (string $audience): string => $audience . '-public-keys.json', static::RUNNER_KEY_AUDIENCES);
+            if (isset($serviceFiles['public-keys.json'])) {
+                $runnerKeyFiles[] = 'public-keys.json';
+            }
             $kustomization['configMapGenerator'] = array_merge(
                 $kustomization['configMapGenerator'] ?? [],
-                [['name' => 'sandbox-auth-public-keys', 'files' => ['public-keys.json']]]
+                [['name' => 'sandbox-auth-public-keys', 'files' => $runnerKeyFiles]]
             );
             $kustomization['patches'][] = ['path' => 'service-mode-from-broker-patch.yaml'];
             $kustomization['patches'][] = ['path' => 'service-mode-to-transfer-patch.yaml'];
             $runnerPatch['spec']['template']['spec']['containers'][0]['env'][] = ['name' => 'RUNNER_API_MODE', 'value' => $apiMode];
             $runnerPatch['spec']['template']['spec']['containers'][0]['env'][] = ['name' => 'RUNNER_AUTH_ISSUER', 'value' => $serviceFiles['issuer']];
+            if (isset($serviceFiles['public-keys.json'])) {
+                // the upgrade window from 1.0: the runner also accepts the single key of the broker that still runs
+                $runnerPatch['spec']['template']['spec']['containers'][0]['env'][] = ['name' => 'RUNNER_REQUIRE_BOUND_TOKENS', 'value' => '0'];
+                $runnerPatch['spec']['template']['spec']['containers'][0]['env'][] = ['name' => 'RUNNER_AUTH_PUBLIC_KEYS_FILE', 'value' => '/etc/sandbox-auth/public-keys.json'];
+            }
             if ($serviceFiles['transferHostAliases'] !== []) {
                 $runnerPatch['spec']['template']['spec']['hostAliases'] = $serviceFiles['transferHostAliases'];
             }
@@ -169,7 +187,8 @@ class SandboxDeployRenderService extends Service
     /**
      * The service-mode files: beside the runner overlay the public keys and two patches of the
      * service-mode component, and in `broker/` the broker's own overlay (namespace, image, replicas, tenant file,
-     * public keys, network policies). Secrets are referenced by name only (`sandbox-signing-key`,
+     * public keys, network policies) and in `broker-state/` the ledger's namespace and RBAC. Secrets are referenced by
+     * name only (`sandbox-signing-keys`,
      * `sandbox-drive-credentials`); Devops creates them from 1Password.
      *
      * Config `AI.Sandbox.runner.deploy.service`:
@@ -178,8 +197,15 @@ class SandboxDeployRenderService extends Service
      *   ({@see BROKER_REPLICAS})
      * - `brokerImage` (default the module image), `brokerTag` (default the package version), `brokerDigest`
      *   (`sha256:<64 hex>`, required: every manifest pins its image by digest; the tag is rendered beside it)
-     * - `tenantsFile`, `publicKeysFile`: project paths (relative to the project root) of the tenant file (key hashes
-     *   only, never a plaintext key) and the public key set
+     * - `tenantsFile`: project path (relative to the project root) of the tenant file (key hashes only, never a
+     *   plaintext key)
+     * - `publicKeysDirectory`: project path of the folder with one public key set per audience,
+     *   `<audience>-public-keys.json` for {@see KEY_AUDIENCES} (`broker keygen -audiences`)
+     * - `legacyPublicKeysFile` (optional, the upgrade from 1.0 only): the single public key set of the broker that still
+     *   runs; the runners then also accept it and do not yet require bound tokens. Remove it once the new broker runs
+     * - `ledgerNamespace` (default {@see DEFAULT_LEDGER_NAMESPACE}): the namespace of the ledger ConfigMaps, rendered
+     *   into `broker-state/`
+     * - `kubernetesApiCidrs` (default `0.0.0.0/0`): the API server's addresses the broker may reach (ports 443, 6443)
      * - `callers`: list of `{namespace, podLabels}` allowed on the broker's 8080 (the ingress pods, or the
      *   application pods while the broker is reached in-cluster); default the runner's callers
      * - `driveUpstreams`: list of `{namespace, podLabels?, port}` the transfer role may reach
@@ -205,14 +231,29 @@ class SandboxDeployRenderService extends Service
         if (!is_array($tenants) || !is_array($tenants['tenants'] ?? null) || $tenants['tenants'] === [] || !is_string($tenants['issuer'] ?? null)) {
             throw new BadRequestException('AI.Sandbox.runner.deploy.service.tenantsFile must name an issuer and at least one tenant');
         }
-        $publicKeysContent = $this->readProjectFile((string)($serviceConfig['publicKeysFile'] ?? ''), 'publicKeysFile');
-        $publicKeys = json_decode($publicKeysContent, true);
-        if (!is_array($publicKeys) || !is_array($publicKeys['keys'] ?? null) || $publicKeys['keys'] === []) {
-            throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysFile must be {"keys": [{"kid", "x" or "publicKey"}]}');
+        if (isset($serviceConfig['publicKeysFile']) && !isset($serviceConfig['publicKeysDirectory'])) {
+            throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysFile is the single key of 1.0: since 1.1 the service signs per audience; set publicKeysDirectory (broker keygen -audiences) and, for the upgrade window only, legacyPublicKeysFile');
         }
-        foreach ($publicKeys['keys'] as $publicKey) {
-            if (!is_array($publicKey) || !isset($publicKey['kid']) || isset($publicKey['d'])) {
-                throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysFile: every key needs a kid and no private part');
+        $publicKeysDirectory = trim((string)($serviceConfig['publicKeysDirectory'] ?? ''), '/');
+        if ($publicKeysDirectory === '') {
+            throw new BadRequestException('AI.Sandbox.runner.deploy.service.publicKeysDirectory is required: the folder with <audience>-public-keys.json for ' . implode(', ', static::KEY_AUDIENCES));
+        }
+        $publicKeysContentByFile = [];
+        foreach (static::KEY_AUDIENCES as $audience) {
+            $fileName = $audience . '-public-keys.json';
+            $publicKeysContentByFile[$fileName] = $this->readPublicKeySet($publicKeysDirectory . '/' . $fileName, 'publicKeysDirectory');
+        }
+        $legacyPublicKeysContent = isset($serviceConfig['legacyPublicKeysFile'])
+            ? $this->readPublicKeySet((string)$serviceConfig['legacyPublicKeysFile'], 'legacyPublicKeysFile')
+            : null;
+        $ledgerNamespace = (string)($serviceConfig['ledgerNamespace'] ?? static::DEFAULT_LEDGER_NAMESPACE);
+        if (preg_match('/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/', $ledgerNamespace) !== 1 || in_array($ledgerNamespace, [$brokerNamespace, $runnerNamespace], true)) {
+            throw new BadRequestException('AI.Sandbox.runner.deploy.service.ledgerNamespace must be a namespace of its own: ' . $ledgerNamespace);
+        }
+        $kubernetesApiCidrs = array_values(array_map('strval', (array)($serviceConfig['kubernetesApiCidrs'] ?? ['0.0.0.0/0'])));
+        foreach ($kubernetesApiCidrs as $kubernetesApiCidr) {
+            if (preg_match('#^[0-9a-fA-F.:]+/\d{1,3}$#', $kubernetesApiCidr) !== 1) {
+                throw new BadRequestException('AI.Sandbox.runner.deploy.service.kubernetesApiCidrs must be CIDRs: ' . $kubernetesApiCidr);
             }
         }
         $brokerDigest = $serviceConfig['brokerDigest'] ?? null;
@@ -249,7 +290,12 @@ class SandboxDeployRenderService extends Service
             'ports' => [['protocol' => 'UDP', 'port' => 53], ['protocol' => 'TCP', 'port' => 53]],
         ];
         $files = [];
-        $files['public-keys.json'] = $publicKeysContent;
+        foreach (static::RUNNER_KEY_AUDIENCES as $audience) {
+            $files[$audience . '-public-keys.json'] = $publicKeysContentByFile[$audience . '-public-keys.json'];
+        }
+        if ($legacyPublicKeysContent !== null) {
+            $files['public-keys.json'] = $legacyPublicKeysContent;
+        }
         $files['service-mode-from-broker-patch.yaml'] = $header . Yaml::dump([
             'apiVersion' => 'networking.k8s.io/v1', 'kind' => 'NetworkPolicy', 'metadata' => ['name' => 'sandbox-runner-from-broker'],
             'spec' => ['ingress' => [['from' => [$brokerPeer('sandbox-broker')], 'ports' => [['protocol' => 'TCP', 'port' => 8080], ['protocol' => 'TCP', 'port' => 8081]]]]],
@@ -274,7 +320,7 @@ class SandboxDeployRenderService extends Service
             'images' => [$image],
             'configMapGenerator' => [
                 ['name' => 'sandbox-broker-tenants', 'behavior' => 'replace', 'files' => ['tenants.yaml']],
-                ['name' => 'sandbox-auth-public-keys', 'behavior' => 'replace', 'files' => ['public-keys.json']],
+                ['name' => 'sandbox-auth-public-keys', 'behavior' => 'replace', 'files' => array_keys($publicKeysContentByFile)],
             ],
             'patches' => [
                 ['path' => 'broker-patch.yaml'],
@@ -291,20 +337,31 @@ class SandboxDeployRenderService extends Service
         ], 12, 2);
         $files['broker/kustomization.yaml'] = $header . "# One broker replica (0.7): the base sets replicas 1 and strategy Recreate\n" . Yaml::dump($brokerKustomization, 8, 2, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
         $files['broker/tenants.yaml'] = $tenantsContent;
-        $files['broker/public-keys.json'] = $publicKeysContent;
+        foreach ($publicKeysContentByFile as $fileName => $publicKeysContent) {
+            $files['broker/' . $fileName] = $publicKeysContent;
+        }
         $files['broker/broker-patch.yaml'] = $header . Yaml::dump([
             'apiVersion' => 'apps/v1', 'kind' => 'Deployment', 'metadata' => ['name' => 'sandbox-broker'],
             'spec' => [
                 'replicas' => static::BROKER_REPLICAS,
                 'template' => ['spec' => ['containers' => [[
                     'name' => 'broker',
-                    'env' => [['name' => 'BROKER_TRANSFER_URL', 'value' => 'http://' . $transferHost . ':8080']],
+                    'env' => [
+                        ['name' => 'BROKER_TRANSFER_URL', 'value' => 'http://' . $transferHost . ':8080'],
+                        ['name' => 'BROKER_LEDGER_NAMESPACE', 'value' => $ledgerNamespace],
+                    ],
                 ]]]],
             ],
         ], 12, 2);
         $files['broker/transfer-patch.yaml'] = $header . Yaml::dump([
             'apiVersion' => 'apps/v1', 'kind' => 'Deployment', 'metadata' => ['name' => 'sandbox-transfer'],
-            'spec' => ['replicas' => (int)($serviceConfig['transferReplicas'] ?? 2)],
+            'spec' => [
+                'replicas' => (int)($serviceConfig['transferReplicas'] ?? 2),
+                'template' => ['spec' => ['containers' => [[
+                    'name' => 'transfer',
+                    'env' => [['name' => 'BROKER_API_URL', 'value' => 'http://sandbox-broker.' . $brokerNamespace . '.svc:8080']],
+                ]]]],
+            ],
         ], 12, 2);
         $callerPeers = [];
         foreach ($callers as $caller) {
@@ -316,9 +373,18 @@ class SandboxDeployRenderService extends Service
         $files['broker/broker-network-policy-patch.yaml'] = $header . Yaml::dump([
             'apiVersion' => 'networking.k8s.io/v1', 'kind' => 'NetworkPolicy', 'metadata' => ['name' => 'sandbox-broker'],
             'spec' => [
-                'ingress' => [['from' => $callerPeers, 'ports' => [['protocol' => 'TCP', 'port' => 8080]]]],
+                'ingress' => [
+                    ['from' => $callerPeers, 'ports' => [['protocol' => 'TCP', 'port' => 8080]]],
+                    // the transfer pods read the bindings feed
+                    ['from' => [['podSelector' => ['matchLabels' => ['app.kubernetes.io/name' => 'sandbox-transfer']]]], 'ports' => [['protocol' => 'TCP', 'port' => 8080]]],
+                ],
                 'egress' => [
                     ['to' => [$runnerPeer('sandbox-runner')], 'ports' => [['protocol' => 'TCP', 'port' => 8080], ['protocol' => 'TCP', 'port' => 8081]]],
+                    // the Kubernetes API: the ledger ConfigMaps
+                    [
+                        'to' => array_map(static fn (string $cidr): array => ['ipBlock' => ['cidr' => $cidr]], $kubernetesApiCidrs),
+                        'ports' => [['protocol' => 'TCP', 'port' => 443], ['protocol' => 'TCP', 'port' => 6443]],
+                    ],
                     $dnsRule,
                 ],
             ],
@@ -335,13 +401,50 @@ class SandboxDeployRenderService extends Service
             'apiVersion' => 'networking.k8s.io/v1', 'kind' => 'NetworkPolicy', 'metadata' => ['name' => 'sandbox-transfer'],
             'spec' => [
                 'ingress' => [['from' => [$runnerPeer('sandbox-runner')], 'ports' => [['protocol' => 'TCP', 'port' => 8080]]]],
-                'egress' => array_merge($driveRules, [$dnsRule]),
+                'egress' => array_merge($driveRules, [
+                    // the bindings feed of the broker
+                    ['to' => [['podSelector' => ['matchLabels' => ['app.kubernetes.io/name' => 'sandbox-broker']]]], 'ports' => [['protocol' => 'TCP', 'port' => 8080]]],
+                    $dnsRule,
+                ]),
             ],
         ], 12, 2);
+        $files['broker-state/kustomization.yaml'] = $header . Yaml::dump([
+            'apiVersion' => 'kustomize.config.k8s.io/v1beta1',
+            'kind' => 'Kustomization',
+            'namespace' => $ledgerNamespace,
+            'resources' => [Path::makeRelative($this->getModuleDeployDirectory() . '/broker-state', Path::canonicalize($overlayDirectory . '/broker-state'))],
+            'patches' => [
+                ['target' => ['kind' => 'Namespace', 'name' => static::DEFAULT_LEDGER_NAMESPACE], 'patch' => Yaml::dump([['op' => 'replace', 'path' => '/metadata/name', 'value' => $ledgerNamespace]])],
+                ['target' => ['kind' => 'RoleBinding', 'name' => 'sandbox-ledger-writer'], 'patch' => Yaml::dump([['op' => 'replace', 'path' => '/subjects/0/namespace', 'value' => $brokerNamespace]])],
+            ],
+        ], 8, 2, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
         $files[static::DRIVE_INGRESS_EXAMPLE_FILE] = $this->renderDriveIngressExample($driveUpstreams, $brokerNamespace, $header);
         $files['issuer'] = (string)$tenants['issuer'];
         $files['transferHostAliases'] = [['ip' => $transferClusterIP, 'hostnames' => [$transferHost, 'sandbox-transfer']]];
         return $files;
+    }
+
+    /**
+     * Reads a public key set of the project (`{"keys": [{"kid", "x" or "publicKey"}]}`, no private part).
+     *
+     * @param string $projectPath
+     * @param string $settingName the setting that names it (for the refusal)
+     * @return string the file's content
+     * @throws BadRequestException
+     */
+    protected function readPublicKeySet(string $projectPath, string $settingName): string
+    {
+        $publicKeysContent = $this->readProjectFile($projectPath, $settingName);
+        $publicKeys = json_decode($publicKeysContent, true);
+        if (!is_array($publicKeys) || !is_array($publicKeys['keys'] ?? null) || $publicKeys['keys'] === []) {
+            throw new BadRequestException('AI.Sandbox.runner.deploy.service.' . $settingName . ': ' . $projectPath . ' must be {"keys": [{"kid", "x" or "publicKey"}]}');
+        }
+        foreach ($publicKeys['keys'] as $publicKey) {
+            if (!is_array($publicKey) || !isset($publicKey['kid']) || isset($publicKey['d'])) {
+                throw new BadRequestException('AI.Sandbox.runner.deploy.service.' . $settingName . ': ' . $projectPath . ': every key needs a kid and no private part');
+            }
+        }
+        return $publicKeysContent;
     }
 
     /**
@@ -402,7 +505,8 @@ class SandboxDeployRenderService extends Service
             return ['kubectl apply -k ' . $overlayFolder];
         }
         return [
-            'kubectl apply -k ' . $overlayFolder . '/broker   (broker and transfer, one broker replica)',
+            'kubectl apply -k ' . $overlayFolder . '/broker-state   (the binding ledger\'s namespace and RBAC; before the broker)',
+            'kubectl apply -k ' . $overlayFolder . '/broker   (broker and transfer, one broker replica; Secret sandbox-signing-keys first)',
             'kubectl apply -k ' . $overlayFolder . '   (runner pool in mode ' . $apiMode . ')',
             'let the transfer pods into the drive service: adapt and apply ' . $overlayFolder . '/' . static::DRIVE_INGRESS_EXAMPLE_FILE
                 . ' (drive pods e.g. app: clouddrive-server, role: web); without it the drive refuses the transfer',

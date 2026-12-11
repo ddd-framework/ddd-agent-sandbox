@@ -31,6 +31,10 @@ class SandboxDeployRenderServiceModeTest extends TestCase
                 pools: [default]
                 drive: {upstream: "http://clouddrive-server.drive-dev.svc:8080", hostId: example-dev, credentialFile: /secrets/drive/example}
             YAML);
+        mkdir($this->projectDirectory . '/deploy/sandbox/dev/keys');
+        foreach (SandboxDeployRenderService::KEY_AUDIENCES as $audience) {
+            file_put_contents($this->projectDirectory . '/deploy/sandbox/dev/keys/' . $audience . '-public-keys.json', '{"keys": [{"kid": "dev-' . $audience . '", "x": "AAAA"}]}');
+        }
         file_put_contents($this->projectDirectory . '/deploy/sandbox/dev/public-keys.json', '{"keys": [{"kid": "dev-1", "x": "AAAA"}]}');
     }
 
@@ -48,7 +52,7 @@ class SandboxDeployRenderServiceModeTest extends TestCase
             'callerPodLabels' => ['app' => 'app'],
             'service' => $service + [
                 'tenantsFile' => 'deploy/sandbox/dev/tenants.yaml',
-                'publicKeysFile' => 'deploy/sandbox/dev/public-keys.json',
+                'publicKeysDirectory' => 'deploy/sandbox/dev/keys',
                 'driveUpstreams' => [['namespace' => 'drive-dev', 'podLabels' => ['app' => 'clouddrive-server', 'role' => 'web'], 'port' => 8080]],
                 'brokerDigest' => 'sha256:' . str_repeat('cd', 32),
                 'transferClusterIP' => '10.53.200.81',
@@ -101,7 +105,25 @@ class SandboxDeployRenderServiceModeTest extends TestCase
         self::assertSame('sandbox-dev', $transferPolicy['spec']['ingress'][0]['from'][0]['namespaceSelector']['matchLabels']['kubernetes.io/metadata.name']);
         $brokerPolicy = Yaml::parse($files['broker/broker-network-policy-patch.yaml']);
         self::assertSame(['app' => 'app'], $brokerPolicy['spec']['ingress'][0]['from'][0]['podSelector']['matchLabels']);
-        self::assertSame($files['public-keys.json'], $files['broker/public-keys.json']);
+        foreach (SandboxDeployRenderService::RUNNER_KEY_AUDIENCES as $audience) {
+            self::assertSame($files[$audience . '-public-keys.json'], $files['broker/' . $audience . '-public-keys.json']);
+        }
+        self::assertArrayHasKey('broker/transfer-public-keys.json', $files);
+        self::assertArrayNotHasKey('transfer-public-keys.json', $files, 'the runner verifies no transfer token');
+        self::assertArrayNotHasKey('public-keys.json', $files, 'the single key of 1.0 only in the upgrade window');
+        self::assertSame(['data-public-keys.json', 'internal-public-keys.json', 'receipt-public-keys.json', 'status-public-keys.json'],
+            $kustomization['configMapGenerator'][0]['files']);
+        self::assertArrayNotHasKey('RUNNER_REQUIRE_BOUND_TOKENS', $environment, 'the component requires bound tokens');
+        $brokerEnvironment = array_column(Yaml::parse($files['broker/broker-patch.yaml'])['spec']['template']['spec']['containers'][0]['env'], 'value', 'name');
+        self::assertSame('sandbox-broker-state', $brokerEnvironment['BROKER_LEDGER_NAMESPACE']);
+        $transferEnvironment = array_column(Yaml::parse($files['broker/transfer-patch.yaml'])['spec']['template']['spec']['containers'][0]['env'], 'value', 'name');
+        self::assertSame('http://sandbox-broker.sandbox-broker.svc:8080', $transferEnvironment['BROKER_API_URL']);
+        self::assertSame(['app.kubernetes.io/name' => 'sandbox-transfer'], $brokerPolicy['spec']['ingress'][1]['from'][0]['podSelector']['matchLabels'], 'the feed');
+        self::assertSame('0.0.0.0/0', $brokerPolicy['spec']['egress'][1]['to'][0]['ipBlock']['cidr'], 'the Kubernetes API');
+        self::assertSame(['app.kubernetes.io/name' => 'sandbox-broker'], $transferPolicy['spec']['egress'][1]['to'][0]['podSelector']['matchLabels']);
+        $stateKustomization = Yaml::parse(preg_replace('/^#.*\n/m', '', $files['broker-state/kustomization.yaml']));
+        self::assertSame('sandbox-broker-state', $stateKustomization['namespace']);
+        self::assertStringEndsWith('deploy/k8s/broker-state', $stateKustomization['resources'][0]);
         foreach ($files as $name => $content) {
             self::assertStringNotContainsString('sbk_', $content, $name . ' carries no API key');
         }
@@ -155,9 +177,10 @@ class SandboxDeployRenderServiceModeTest extends TestCase
         $renderer = $this->buildRenderer(['mode' => 'service']);
         $files = $renderer->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
         $applySteps = $renderer->buildApplySteps('deploy/sandbox/dev');
-        self::assertStringStartsWith('kubectl apply -k deploy/sandbox/dev/broker', $applySteps[0], 'the broker first');
-        self::assertStringStartsWith('kubectl apply -k deploy/sandbox/dev ', $applySteps[1]);
-        self::assertStringContainsString(SandboxDeployRenderService::DRIVE_INGRESS_EXAMPLE_FILE, $applySteps[2]);
+        self::assertStringStartsWith('kubectl apply -k deploy/sandbox/dev/broker-state ', $applySteps[0], 'the ledger state first');
+        self::assertStringStartsWith('kubectl apply -k deploy/sandbox/dev/broker ', $applySteps[1], 'then the broker');
+        self::assertStringStartsWith('kubectl apply -k deploy/sandbox/dev ', $applySteps[2]);
+        self::assertStringContainsString(SandboxDeployRenderService::DRIVE_INGRESS_EXAMPLE_FILE, $applySteps[3]);
         self::assertSame(['kubectl apply -k deploy/sandbox/dev'], $this->buildRenderer(['mode' => 'direct'])->buildApplySteps('deploy/sandbox/dev'));
 
         $drivePolicy = Yaml::parse($files[SandboxDeployRenderService::DRIVE_INGRESS_EXAMPLE_FILE]);
@@ -188,8 +211,9 @@ class SandboxDeployRenderServiceModeTest extends TestCase
 
     public function testAPrivateKeyInThePublicKeyFileIsRefused(): void
     {
-        file_put_contents($this->projectDirectory . '/deploy/sandbox/dev/public-keys.json', '{"keys": [{"kid": "dev-1", "x": "AAAA", "d": "BBBB"}]}');
+        file_put_contents($this->projectDirectory . '/deploy/sandbox/dev/keys/receipt-public-keys.json', '{"keys": [{"kid": "dev-1", "x": "AAAA", "d": "BBBB"}]}');
         $this->expectException(BadRequestException::class);
+        $this->expectExceptionMessage('no private part');
         $this->buildRenderer(['mode' => 'both'])->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
     }
 
@@ -197,5 +221,45 @@ class SandboxDeployRenderServiceModeTest extends TestCase
     {
         $this->expectException(BadRequestException::class);
         $this->buildRenderer(['mode' => 'proxy'])->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
+    }
+
+    public function testTheUpgradeWindowAddsTheSingleKeyOfTheRunningBrokerToTheRunners(): void
+    {
+        $files = $this->buildRenderer(['mode' => 'service', 'legacyPublicKeysFile' => 'deploy/sandbox/dev/public-keys.json'])
+            ->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
+        self::assertArrayHasKey('public-keys.json', $files);
+        self::assertContains('public-keys.json', Yaml::parse($files['kustomization.yaml'])['configMapGenerator'][0]['files']);
+        $environment = array_column(Yaml::parse($files['runner-patch.yaml'])['spec']['template']['spec']['containers'][0]['env'], 'value', 'name');
+        self::assertSame('0', $environment['RUNNER_REQUIRE_BOUND_TOKENS']);
+        self::assertSame('/etc/sandbox-auth/public-keys.json', $environment['RUNNER_AUTH_PUBLIC_KEYS_FILE']);
+        self::assertArrayNotHasKey('broker/public-keys.json', $files, 'the new broker signs per audience only');
+    }
+
+    public function testTheSingleKeyFileOf10AloneIsRefusedWithTheWayOut(): void
+    {
+        $this->expectException(BadRequestException::class);
+        $this->expectExceptionMessage('publicKeysDirectory');
+        $this->buildRenderer(['mode' => 'service', 'publicKeysDirectory' => null, 'publicKeysFile' => 'deploy/sandbox/dev/public-keys.json'])
+            ->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
+    }
+
+    public function testAMissingAudienceKeyFileIsRefused(): void
+    {
+        unlink($this->projectDirectory . '/deploy/sandbox/dev/keys/status-public-keys.json');
+        $this->expectException(BadRequestException::class);
+        $this->expectExceptionMessage('status-public-keys.json');
+        $this->buildRenderer(['mode' => 'service'])->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
+    }
+
+    public function testOwnLedgerNamespaceAndApiAddressesAreRendered(): void
+    {
+        $files = $this->buildRenderer(['mode' => 'service', 'brokerNamespace' => 'sbx-broker', 'ledgerNamespace' => 'sbx-ledger', 'kubernetesApiCidrs' => ['10.0.0.1/32']])
+            ->renderOverlayFiles($this->projectDirectory . '/deploy/sandbox/dev', 'image', 'tag');
+        $stateKustomization = Yaml::parse(preg_replace('/^#.*\n/m', '', $files['broker-state/kustomization.yaml']));
+        self::assertSame('sbx-ledger', $stateKustomization['namespace']);
+        self::assertStringContainsString('sbx-broker', $stateKustomization['patches'][1]['patch'], 'the RoleBinding names the broker namespace');
+        self::assertSame('10.0.0.1/32', Yaml::parse($files['broker/broker-network-policy-patch.yaml'])['spec']['egress'][1]['to'][0]['ipBlock']['cidr']);
+        $transferEnvironment = array_column(Yaml::parse($files['broker/transfer-patch.yaml'])['spec']['template']['spec']['containers'][0]['env'], 'value', 'name');
+        self::assertSame('http://sandbox-broker.sbx-broker.svc:8080', $transferEnvironment['BROKER_API_URL']);
     }
 }
