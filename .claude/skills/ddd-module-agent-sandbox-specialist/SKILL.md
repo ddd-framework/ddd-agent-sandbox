@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, transfer budgets, tenant-file reload, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts, migrate-to-drive), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying or upgrading the service, moving to a multi-tenant drive, the broker refuses a tenant file, the runner exits at start or goes broken, LEDGER_*, ROUTING_STALE or 429 TRANSFER_* answers, check-runner fails, rollout order, restores answer 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a shell command runs as a job, network, file lifetimes, drive changes miss the sandbox, or a shell call shows no outcome."
+description: "Installs and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, transfer budgets, tenant-file reload, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts, migrate-to-drive), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying or upgrading the service, moving to a multi-tenant drive, the broker refuses a tenant file, the runner exits or goes broken, LEDGER_*, ROUTING_STALE or 429 TRANSFER_* answers, check-runner fails, rollout order, restores 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a command runs as a job, network, file lifetimes, drive changes miss the sandbox, a shell call shows no outcome or out/ files get no card."
 metadata:
   author: mgamadeus
   version: "3.0.2"
@@ -150,7 +150,9 @@ metadata:
   `clouddrive`): every file no `DriveFiles` card of the turn showed gets one card, after a normal end and a budget
   close alike. Needs ddd-agents 2.9+; an older ddd-agents has no such service and gets nothing
   (`SandboxSettledTurnFlushListener::showResultFilesCommittedAtTurnEnd()` checks the class and the method named by
-  `SandboxSettledTurnFlushListener::SHOW_FILES_COMMITTED_AT_TURN_END_METHOD`, never fails the turn). A host's own live store answers its summary line only (no card).
+  `SandboxSettledTurnFlushListener::SHOW_FILES_COMMITTED_AT_TURN_END_METHOD`, never fails the turn). A sub-agent conversation gets no card (its parent shows what it delivers); a host's own live
+  store answers its summary line only (no card). A file the agent saved in `work/` or the workspace root gets no card:
+  results go to `out/`.
 - Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file (a path below
   `/workspace`, `drivespaces/<mount>/<path>` or a reference `drive/<id>`; any other argument answers with these forms,
   an unknown reference with `drive pull`: a file a tool saved just now comes with the next pull), `drive pin <folder>`

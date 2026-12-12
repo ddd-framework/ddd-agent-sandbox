@@ -1,58 +1,62 @@
-# Knowledge check 3.0.2
+# Knowledge check 3.1.0
 
-Version: 3.0.2
-Since: v3.0.1
+Version: 3.1.0
+Since: v3.0.2
 
 ## Changelog entries
 
-- **fix(runner): `drive commit -m "…" <path>` takes a new file that `drive status` lists as added** (a relative path
-  that names no change from the shell's folder is taken from `/workspace`; a path takes added, modified, deleted
-  files and renames by new or old path at or below it, a folder all below it; a path without changes is named,
-  `no changes under <path>`, with the count of the other uncommitted changes when nothing is committed) —
-  `runner/README.md` › "Drive mode", "The `drive` CLI" (path rules of `commit`); skill
-  `ddd-module-agent-sandbox-specialist` troubleshooting row "`drive commit -m … <path>` answers "nothing to commit"".
+- feat(agents): **a card for the results committed at the turn's end.** After the turn-end commit of a drive workspace, the committed files of `out/` (not removed) go to ddd-agents' `AgentTurnDeliverablesService::showFilesCommittedAtTurnEnd()` as `drive/<node id>` references of the store `clouddrive`: every file no `DriveFiles` card of the turn showed gets one card written by the platform, after a normal end and a budget close alike (a reply that ended at its step limit could no longer call `showFiles`). New: `SandboxTurnEndCommit`, `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()`, `SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()` and `::findResultFileReferencesOfCommit()`, `SandboxSettledTurnFlushListener::showResultFilesCommittedAtTurnEnd()`; `commitAtTurnEnd()` is unchanged (it answers the summary line). Works with ddd-agents 1.x / 2.x: before ddd-agents 2.9 the service does not exist and nothing is shown (checked by class and method). Host steps: none; the card needs ddd-agents 2.9 or later. — skill `ddd-module-agent-sandbox-specialist` › drive store
+  paragraph "Deliverables at the turn end" (and its description trigger "out/ files get no card"); `composer.json`
+  `suggest` of `mgamadeus/ddd-agents` names the card from 2.9.
 
 ## New symbols
 
-None: no public symbol is new since v3.0.1. The change is Go code of the runner (`selectCommitChanges()`,
-`changeUnder()`, type `commitSelection` in `runner/drive_pause.go`), which the knowledge check does not index.
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()` | src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxDriveWorkspaceStoreService::findResultFileReferencesOfCommit()` | src/Domain/AI/Services/Sandboxes/Agents/Drive/SandboxDriveWorkspaceStoreService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxSettledTurnFlushListener::SHOW_FILES_COMMITTED_AT_TURN_END_METHOD` | src/Domain/AI/Services/Sandboxes/Agents/SandboxSettledTurnFlushListener.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxSettledTurnFlushListener::showResultFilesCommittedAtTurnEnd()` | src/Domain/AI/Services/Sandboxes/Agents/SandboxSettledTurnFlushListener.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxTurnEndCommit` | src/Domain/AI/Entities/Sandboxes/SandboxTurnEndCommit.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.0.1..HEAD`, `## Unreleased`, `runner/README.md`
-and the skill.
+Checked by a session that did not build the change, over `git diff v3.0.2..HEAD`, `## Unreleased` and the skill.
 
-- **Code against docs (checked):** `handleCLI` (verb `commit`) still refuses an argument outside the own drive before
-  staging; `selectCommitChanges()` resolves each argument from the cwd and, only for a relative argument (not
-  absolute, not `drive/<nodeId>`) that names no staged change there, from the workspace; `changeUnder()` matches a
-  change at or below the path, a rename by `Path` or `From`. No change matched and staged changes exist: stdout
-  `nothing to commit: no changes under <paths> (<n> other uncommitted changes; drive status --all)`, exit 0; no staged
-  changes at all: `nothing to commit`. Some paths matched: the commit goes ahead and each unmatched path is prefixed
-  to stderr (`drive commit: no changes under <path>`). Changelog and README agree with this. Runner tests
-  (`runner/drive_cli_commit_paths_test.go` and the other CLI tests) pass under Linux (`go test -run 'Commit|CLI'` in a
-  golang container; the runner does not build on macOS).
-- **Fixed in this pass:** the skill did not describe the commit path rules; a troubleshooting row now names the
-  symptom, the cause before 3.0.2, the workaround (an absolute `/workspace/…` path) and the rules, pointing at
-  `runner/README.md`.
-- **Skill description:** unchanged (about 1,018 characters, no room for a new phrase; no unquoted `#`); it already
-  routes "the drive store on ddd-clouddrive (working copy …)", which covers a `drive` CLI question.
+- **Code against docs (checked):** `SandboxSettledTurnFlushListener` now calls
+  `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()`; a drive store answers
+  `SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()`, any other live store is wrapped with
+  `SandboxTurnEndCommit::ofSummaryLine()` (no files). `findResultFileReferencesOfCommit()` keeps committed files that
+  are not removed, not system files, carry a node id and lie in zone `out` (`SandboxWorkspaceZones::findZoneOfPath()`:
+  `work/`, root, `lib/`, `NOTES.md`, `inbox/` excluded), as `drive/<node id>` (`CloudDriveFileSourceService::SOURCE_NAME`),
+  deduplicated, in commit order; the store name is `CloudDriveAgentDriveStoreService::STORE_NAME` (`clouddrive`).
+  `commitAtTurnEnd()` on both services keeps its signature and returns the summary line. The listener calls the
+  deliverables service only when `SandboxTurnEndCommit::hasResultFiles()`, the class exists and the method
+  `showFilesCommittedAtTurnEnd` exists; a throw is logged to the timing logger, never rethrown. The call matches the
+  signature of ddd-agents 2.9.0 (`showFilesCommittedAtTurnEnd(AIConversation, string $storeName, array $fileReferences,
+  ?string $title = null)`); that method returns null for a sub-agent conversation. Changelog agrees with the code.
+  `vendor/bin/phpunit`: 295 tests OK (the new `SandboxTurnEndDeliverablesCardTest` and drive-store tests included).
+- **Fixed in this pass:** the skill paragraph now says that a sub-agent conversation gets no card (its parent shows
+  what it delivers) and that files saved outside `out/` get none; the description gained the trigger "out/ files get
+  no card" (shortened elsewhere: 1,019 characters, no unquoted `#`).
 - **ddd-standards:** no own token, HMAC format, secret, setting or env variable.
-- **Runner contract:** no protocol change (the CLI request and the payload to the agent host keep their fields;
-  `paths` now carries the workspace-resolved path): `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` stays 0.8.0;
-  `SandboxRunnerContract::CONTRACT_VERSION` follows the package version (3.0.2) at the release.
+- **Runner contract:** no runner or protocol change: `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` stays 0.8.0;
+  `SandboxRunnerContract::CONTRACT_VERSION` follows the package version (3.1.0) at the release.
 - Version fields of the release: `composer.json`, `web/package.json`, `web/i18n-keys.json`, SKILL.md
   `metadata.version`, `SandboxRunnerContract::CONTRACT_VERSION`, `deploy/k8s/base/kustomization.yaml` and
   `deploy/k8s/broker/kustomization.yaml` `newTag`.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` (troubleshooting row).
-  No new skill.
-- References and READMEs updated: `runner/README.md` "The `drive` CLI", CHANGELOG.md.
-- Stale knowledge removed: none found; no doc said a relative path resolves only from the cwd beyond the README
-  sentence the change extended ("Paths are relative to the cwd …" now continues with the workspace fallback for
-  `commit`). `pull`, `get`, `pin`, `unpin` and `diff` keep cwd-relative paths, as the README says.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` (paragraph "Deliverables
+  at the turn end", trigger "out/ files get no card"). No new skill. The card itself (`DriveFiles`, reason
+  `turnEndDeliverables`) is documented by ddd-agents 2.9.
+- References and READMEs updated: CHANGELOG.md, `composer.json` `suggest`. The runner README is unaffected (no runner
+  change).
+- Stale knowledge removed: none found; no doc said the turn-end commit returns only a string or that a reply must call
+  `showFiles` itself for the turn's results.
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
-| "`drive commit -m 'add report' reports/q4.md` says nothing to commit, but `drive status` lists `reports/q4.md` as added. Why?" | `ddd-module-agent-sandbox-specialist` (troubleshooting row "`drive commit -m … <path>` answers "nothing to commit"", then `runner/README.md` › "The `drive` CLI") |
-| "Does `drive commit <folder>` also take deleted files and renames below the folder?" | `ddd-module-agent-sandbox-specialist` (same row: added, modified, deleted, renames by new or old path, a folder all below it) |
+| "The agent saved a PDF in the sandbox, the drive shows it, but no card appeared in the chat. Why?" | `ddd-module-agent-sandbox-specialist` (trigger "out/ files get no card"; paragraph "Deliverables at the turn end": only `out/`, ddd-agents 2.9+, no card for a sub-agent or a file a card already showed) |
+| "A reply ran out of steps before it could call showFiles: does the user still see the files the sandbox produced?" | `ddd-module-agent-sandbox-specialist` (same paragraph: the platform card after a normal end and a budget close alike) |
