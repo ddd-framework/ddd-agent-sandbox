@@ -1,53 +1,58 @@
-# Knowledge check 3.0.1
+# Knowledge check 3.0.2
 
-Version: 3.0.1
-Since: v3.0.0
+Version: 3.0.2
+Since: v3.0.1
 
 ## Changelog entries
 
-- **fix(admin): a drive outage under ddd-clouddrive 2.x lists no stored workspaces instead of failing the screen**
-  (`SandboxAdministrationService` catches `InternalErrorException|ServiceUnavailableException`; warning through the new
-  protected hook `SandboxAdministrationService::logStoredKeysListingFailure()`) — skill
-  `ddd-module-agent-sandbox-specialist` rule "ddd-agents and ddd-clouddrive range" (outage class per clouddrive major,
-  the empty list, the hook); CHANGELOG entry names the hook.
-- **chore(deps): ddd-clouddrive `^1.0 || ^2.0` (`conflict` `<1.0.0 || >=3.0.0`), `mgamadeus/ddd` `^4.3.1`** — README
-  "Drive store" (1.x or 2.x); skill table row "Drive store" and rule "ddd-agents and ddd-clouddrive range";
-  `composer.json` `suggest`.
+- **fix(runner): `drive commit -m "…" <path>` takes a new file that `drive status` lists as added** (a relative path
+  that names no change from the shell's folder is taken from `/workspace`; a path takes added, modified, deleted
+  files and renames by new or old path at or below it, a folder all below it; a path without changes is named,
+  `no changes under <path>`, with the count of the other uncommitted changes when nothing is committed) —
+  `runner/README.md` › "Drive mode", "The `drive` CLI" (path rules of `commit`); skill
+  `ddd-module-agent-sandbox-specialist` troubleshooting row "`drive commit -m … <path>` answers "nothing to commit"".
 
 ## New symbols
 
-None: no public symbol is new since v3.0.0. The one new method, `SandboxAdministrationService::logStoredKeysListingFailure()`,
-is protected (an override point) and named by the skill and the changelog.
+None: no public symbol is new since v3.0.1. The change is Go code of the runner (`selectCommitChanges()`,
+`changeUnder()`, type `commitSelection` in `runner/drive_pause.go`), which the knowledge check does not index.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.0.0..HEAD`, `## Unreleased`, README and the
-skill.
+Checked by a session that did not build the change, over `git diff v3.0.1..HEAD`, `## Unreleased`, `runner/README.md`
+and the skill.
 
-- **Code against docs (checked):** `findStoredWorkspaceKeys()` catches `InternalErrorException|ServiceUnavailableException`
-  (Core 4.3.0 brought `ServiceUnavailableException`; ddd-clouddrive 1.x's `DriveServiceUnavailableException` is an
-  `InternalErrorException`, 2.x's a `ServiceUnavailableException`): both answer `[]` before the cache write, so a
-  failure is not cached. No import of a clouddrive class. Test `SandboxAdministrationStoredKeysTest` covers both
-  classes; unit suite green (290 tests).
-- **Fixed in this pass:** the skill and the changelog did not name the new protected hook; both name it now.
-- **Skill description:** unchanged (1,020 characters, no unquoted `#`); it already routes "the drive store on
-  ddd-clouddrive" and "upgrading"; a compatibility patch needs no new trigger.
-- **ddd-standards:** no own token, HMAC format, secret, setting or env variable. The warning stays on the PSR logger as
-  before (an outage of a dependency shown as an empty list, not an error of this code).
-- **Runner contract:** `SandboxRunnerContract::CONTRACT_VERSION` follows the package version (the release workflow
-  refuses a tag whose constant differs), so it becomes 3.0.1; `MINIMUM_CONTRACT_VERSION` stays 0.8.0 (no runner or
-  broker change).
+- **Code against docs (checked):** `handleCLI` (verb `commit`) still refuses an argument outside the own drive before
+  staging; `selectCommitChanges()` resolves each argument from the cwd and, only for a relative argument (not
+  absolute, not `drive/<nodeId>`) that names no staged change there, from the workspace; `changeUnder()` matches a
+  change at or below the path, a rename by `Path` or `From`. No change matched and staged changes exist: stdout
+  `nothing to commit: no changes under <paths> (<n> other uncommitted changes; drive status --all)`, exit 0; no staged
+  changes at all: `nothing to commit`. Some paths matched: the commit goes ahead and each unmatched path is prefixed
+  to stderr (`drive commit: no changes under <path>`). Changelog and README agree with this. Runner tests
+  (`runner/drive_cli_commit_paths_test.go` and the other CLI tests) pass under Linux (`go test -run 'Commit|CLI'` in a
+  golang container; the runner does not build on macOS).
+- **Fixed in this pass:** the skill did not describe the commit path rules; a troubleshooting row now names the
+  symptom, the cause before 3.0.2, the workaround (an absolute `/workspace/…` path) and the rules, pointing at
+  `runner/README.md`.
+- **Skill description:** unchanged (about 1,018 characters, no room for a new phrase; no unquoted `#`); it already
+  routes "the drive store on ddd-clouddrive (working copy …)", which covers a `drive` CLI question.
+- **ddd-standards:** no own token, HMAC format, secret, setting or env variable.
+- **Runner contract:** no protocol change (the CLI request and the payload to the agent host keep their fields;
+  `paths` now carries the workspace-resolved path): `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` stays 0.8.0;
+  `SandboxRunnerContract::CONTRACT_VERSION` follows the package version (3.0.2) at the release.
 - Version fields of the release: `composer.json`, `web/package.json`, `web/i18n-keys.json`, SKILL.md
   `metadata.version`, `SandboxRunnerContract::CONTRACT_VERSION`, `deploy/k8s/base/kustomization.yaml` and
   `deploy/k8s/broker/kustomization.yaml` `newTag`.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` (table row "Drive store",
-  rule "ddd-agents and ddd-clouddrive range"). No new skill.
-- References and READMEs updated: README.md "Drive store", CHANGELOG.md.
-- Stale knowledge removed: "ddd-clouddrive 1.x" only and `conflict` `<1.0.0 || >=2.0.0` replaced in README and skill.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` (troubleshooting row).
+  No new skill.
+- References and READMEs updated: `runner/README.md` "The `drive` CLI", CHANGELOG.md.
+- Stale knowledge removed: none found; no doc said a relative path resolves only from the cwd beyond the README
+  sentence the change extended ("Paths are relative to the cwd …" now continues with the workspace fallback for
+  `commit`). `pull`, `get`, `pin`, `unpin` and `diff` keep cwd-relative paths, as the README says.
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
-| "Composer refuses ddd-clouddrive 2.0 because of ddd-agent-sandbox's conflict. Which sandbox version takes it?" | `ddd-module-agent-sandbox-specialist` (rule "ddd-agents and ddd-clouddrive range") |
-| "When the drive service is down, the sandbox admin screen used to show only live sessions; since ddd-clouddrive 2.0 it fails with a 503. What catches the outage, and can we log it elsewhere?" | `ddd-module-agent-sandbox-specialist` (same rule: both exception classes, `SandboxAdministrationService::logStoredKeysListingFailure()`) |
+| "`drive commit -m 'add report' reports/q4.md` says nothing to commit, but `drive status` lists `reports/q4.md` as added. Why?" | `ddd-module-agent-sandbox-specialist` (troubleshooting row "`drive commit -m … <path>` answers "nothing to commit"", then `runner/README.md` › "The `drive` CLI") |
+| "Does `drive commit <folder>` also take deleted files and renames below the folder?" | `ddd-module-agent-sandbox-specialist` (same row: added, modified, deleted, renames by new or old path, a folder all below it) |
