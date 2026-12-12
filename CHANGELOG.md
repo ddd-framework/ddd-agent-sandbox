@@ -6,7 +6,12 @@
   name the same `drive.credentialFile`, or whose credential files hold the same credential (transfer role), is
   refused at start and on reload (the file in force stays). New optional `BROKER_TENANT_SECRETS_ROOT`: each
   `drive.credentialFile` must lie in `<root>/<tenant id>/` (symbolic links resolved) beside a `tenant-id` file naming
-  the tenant; a changed `tenant-id` file reloads too. Without it nothing changes for a valid file.
+  the tenant; a changed `tenant-id` file reloads too. Without it nothing changes for a valid file. The `tenant-id`
+  file and the credential are read through one handle of the tenant directory (a link or directory swapped after the
+  path check cannot lead to another tenant's secret), and the credential and `tenant-id` files of a refused tenant
+  file count for the reload: correcting a new tenant's marker or credential retries the file without touching it.
+  Limit: without `BROKER_TENANT_SECRETS_ROOT` uniqueness does not prove ownership (a tenant file that swaps two
+  tenants' credential paths passes); with several tenants on one broker set the secrets root.
 - docs: on a multi-tenant drive service (`mgamadeus/ddd-clouddrive-server` 3.0) `drive.credentialFile` holds a
   credential of kind `TRANSFER` of that tenant (accepted by the drive only on the working-copy routes); `drive.upstream`
   and `drive.hosts` stay per tenant. Broker README › "Drive credential", `docs/operations.md` › "Adding a tenant".

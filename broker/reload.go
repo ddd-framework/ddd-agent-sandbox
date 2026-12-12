@@ -61,26 +61,41 @@ func (broker *Broker) reloadTenants(force bool, reason string) (bool, error) {
 	defer broker.reloadMutex.Unlock()
 	current := broker.tenantFile()
 	content, readErr := os.ReadFile(broker.config.TenantsFile)
+	// the dependencies (credential files, tenant-id files) of the last refused file count while it is still on disk:
+	// correcting one of them retries it, although the tenant file's content and the file in force did not change
+	dependencies := current
+	if broker.rejectedTenantFile != nil {
+		dependencies = broker.rejectedTenantFile
+	}
 	var digest [32]byte
 	if readErr != nil {
 		digest = sha256.Sum256([]byte("read error: " + readErr.Error()))
 	} else {
-		digest = broker.sourceDigest(content, current)
+		digest = broker.sourceDigest(content, dependencies)
 	}
 	if !force && digest == broker.tenantsDigest {
 		return false, nil
+	}
+	var candidate *TenantFile
+	if readErr == nil {
+		if parsed, parseErr := parseTenantFile(content); parseErr == nil {
+			candidate = parsed
+			// over the candidate's own dependencies, taken before the check: a change of them after it reloads again
+			digest = broker.sourceDigest(content, candidate)
+		}
 	}
 	// remembered before the check: an invalid file is reported once per change, not on every tick
 	broker.tenantsDigest = digest
 	file, err := broker.checkTenantFile(content, readErr, current)
 	if err != nil {
+		broker.rejectedTenantFile = candidate
 		broker.metrics.observeReload(false)
 		broker.logger.Error("tenant file not reloaded; the previous configuration stays in force", "reason", reason,
 			"path", broker.config.TenantsFile, "error", err.Error())
 		return false, err
 	}
+	broker.rejectedTenantFile = nil
 	broker.tenants.Store(file)
-	broker.tenantsDigest = broker.sourceDigest(content, file)
 	broker.metrics.observeReload(true)
 	keys := 0
 	for _, tenant := range file.Tenants {

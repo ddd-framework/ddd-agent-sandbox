@@ -115,7 +115,9 @@ metadata:
   its own — on a multi-tenant drive (clouddrive-server 3.0) a credential of kind `TRANSFER` of that tenant (accepted
   only on `/drive-content/workingCopies/*`), on a single-tenant drive the host's credential. A tenant file in which two
   tenants share a credential file or a credential is refused (start and reload; the file in force stays); optional
-  `BROKER_TENANT_SECRETS_ROOT`: the file must lie in `<root>/<tenant id>/` beside a `tenant-id` file naming the tenant.
+  `BROKER_TENANT_SECRETS_ROOT`: the file must lie in `<root>/<tenant id>/` beside a `tenant-id` file naming the tenant
+  (both read through one handle of that directory; a refused file's credential and marker files count for the reload).
+  Without the root, uniqueness does not prove ownership (swapped paths of two tenants pass): set it for several tenants.
 - Cache keys and lock names built from tenant data carry the active database scope
   (`EntityManagerFactory::getActiveScopeCacheKeyPrefix()`, empty without a scope): a worker serving several tenant
   databases separates them by key, never by clearing a cache.
@@ -192,7 +194,7 @@ metadata:
 | `503 LEDGER_UNAVAILABLE` / `429 LEDGER_BUDGET` / `503 CAPACITY_EXHAUSTED` `LEDGER_SHARD_FULL` | the ledger store is unreachable (RBAC `sandbox-ledger-writer`, NetworkPolicy to the API server), the tenant's ledger write budget is spent (Retry-After), or its shard is full of live bindings or of tombstones younger than 10 minutes (fewer live sandboxes, a higher limit, or wait; a create prunes expired tombstones first) |
 | during the upgrade every call of the old broker answers `401 TOKEN_INVALID` from the 2.0 runners | the runners lack `RUNNER_AUTH_PUBLIC_KEYS_FILE` (the 1.0 key) or run with `RUNNER_REQUIRE_BOUND_TOKENS=1`: set both for the window (renderer: `legacyPublicKeysFile`); a runner that exits naming a `kid` that names two keys needs another key id for the new audience keys |
 | `sandbox_runner_accepts_unbound_tokens{pool}` above 0, runner log `RUNNER_REQUIRE_BOUND_TOKENS=0` | the upgrade's step 5 was not done: set `RUNNER_REQUIRE_BOUND_TOKENS=1`, drop `RUNNER_AUTH_PUBLIC_KEYS_FILE` (renderer: remove `legacyPublicKeysFile`) |
-| `tenant file not reloaded` naming `the same drive credential`, `drive.credentialFile is the one of tenant …`, `is not in the secret directory of the tenant` or `tenant-id` | two tenants share a drive credential (file or content), or with `BROKER_TENANT_SECRETS_ROOT` a credential file lies outside `<root>/<tenant id>/` or the directory's `tenant-id` file is missing or names another tenant: give each tenant its own (`TRANSFER`) credential in its own directory; the file in force stays meanwhile |
+| `tenant file not reloaded` naming `the same drive credential`, `drive.credentialFile is the one of tenant …`, `is not in the secret directory of the tenant`, `is not readable inside the secret directory of the tenant` or `tenant-id` | two tenants share a drive credential (file or content), or with `BROKER_TENANT_SECRETS_ROOT` a credential file lies outside `<root>/<tenant id>/` or the directory's `tenant-id` file is missing or names another tenant: give each tenant its own (`TRANSFER`) credential in its own directory; the file in force stays meanwhile |
 | restores or uploads answer `403` of the drive after the move to a multi-tenant drive | the transfer role sends a credential of another kind or tenant: `drive.credentialFile` needs the tenant's `TRANSFER` credential, listed under its host in the drive's tenant file (`503 TENANT_UNAVAILABLE`: the drive has the tenant out for a while) |
 | transfers answer `503 ROUTING_STALE` | the transfer role cannot read the api's bindings feed (`BROKER_API_URL`, NetworkPolicy transfer → broker, the status key) |
 | transfers answer `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET` or are cut | the tenant's transfer budget (`limits.transfer*`) or the replica's `BROKER_TRANSFER_STREAMS_PER_REPLICA`; `sandbox_transfer_*` metrics |
