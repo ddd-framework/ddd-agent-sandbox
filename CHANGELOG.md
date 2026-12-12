@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.1
 
 - fix(admin): a drive outage under ddd-clouddrive 2.x (`DriveServiceUnavailableException`, now a 503 Core
   `ServiceUnavailableException` instead of a 500 `InternalErrorException`) lets the administration's list of stored
