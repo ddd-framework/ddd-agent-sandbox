@@ -44,4 +44,4 @@ configMapGenerator:
       - 'status-public-keys.json={"keys": []}'
 images:
   - name: ghcr.io/ddd-framework/ddd-agent-sandbox-broker
-    newTag: 2.0.3
+    newTag: 3.0.0

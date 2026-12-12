@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.0
 
 ### BREAKING: a drive credential file shared by two tenants stops the broker
 
