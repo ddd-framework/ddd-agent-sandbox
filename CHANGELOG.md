@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- feat(broker): the drive credential of the `transfer` role is the tenant's own. A tenant file in which two tenants
+  name the same `drive.credentialFile`, or whose credential files hold the same credential (transfer role), is
+  refused at start and on reload (the file in force stays). New optional `BROKER_TENANT_SECRETS_ROOT`: each
+  `drive.credentialFile` must lie in `<root>/<tenant id>/` (symbolic links resolved) beside a `tenant-id` file naming
+  the tenant; a changed `tenant-id` file reloads too. Without it nothing changes for a valid file.
+- docs: on a multi-tenant drive service (`mgamadeus/ddd-clouddrive-server` 3.0) `drive.credentialFile` holds a
+  credential of kind `TRANSFER` of that tenant (accepted by the drive only on the working-copy routes); `drive.upstream`
+  and `drive.hosts` stay per tenant. Broker README › "Drive credential", `docs/operations.md` › "Adding a tenant".
+  Host step only for a deployment that moves to a multi-tenant drive: a `TRANSFER` credential per tenant.
+
 ## 2.0.3
 
 ### Compatibility

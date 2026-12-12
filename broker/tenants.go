@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -144,9 +145,12 @@ type TenantLimits struct {
 }
 
 // TenantDrive: the tenant's drive service. The transfer role forwards the working-copy routes to `upstream` with the
-// credential read from `credentialFile` (Authorization: Bearer). `hosts`: further host names the runner may name in
-// its requests (the upstream's own host name always counts). `hostId` is informational: the drive service binds a
-// working-copy token to the host of the credential, so the credential carries it.
+// credential read from `credentialFile` (Authorization: Bearer). On a multi-tenant drive service that is a credential
+// of kind TRANSFER of this tenant (the drive accepts it only on /drive-content/workingCopies/, and it selects the
+// tenant there); a single-tenant drive takes the host's credential as before. Each tenant names a credential file of
+// its own and no two tenants hold the same credential (loadCredentialsInto). `hosts`: further host names the runner
+// may name in its requests (the upstream's own host name always counts). `hostId` is informational: the drive service
+// binds a working-copy token to the host of the credential, so the credential carries it.
 type TenantDrive struct {
 	Upstream       string   `json:"upstream"`
 	CredentialFile string   `json:"credentialFile"`
@@ -234,6 +238,7 @@ func (file *TenantFile) validate() error {
 	}
 	file.tenantsByID = map[string]*Tenant{}
 	file.keysByID = map[string]*APIKey{}
+	tenantsByCredentialFile := map[string]string{}
 	for _, tenant := range file.Tenants {
 		if tenant == nil || !tenantIDPattern.MatchString(tenant.ID) {
 			return fmt.Errorf("tenant id must match %s", tenantIDPattern)
@@ -244,6 +249,14 @@ func (file *TenantFile) validate() error {
 		file.tenantsByID[tenant.ID] = tenant
 		if err := tenant.validate(file); err != nil {
 			return fmt.Errorf("tenant %s: %w", tenant.ID, err)
+		}
+		if tenant.Drive != nil {
+			// one credential per tenant: a second tenant naming the same file would reach the drive as the first
+			credentialFile := filepath.Clean(tenant.Drive.CredentialFile)
+			if otherTenantID, taken := tenantsByCredentialFile[credentialFile]; taken {
+				return fmt.Errorf("tenant %s: drive.credentialFile is the one of tenant %s; each tenant needs a drive credential of its own", tenant.ID, otherTenantID)
+			}
+			tenantsByCredentialFile[credentialFile] = tenant.ID
 		}
 	}
 	return nil
