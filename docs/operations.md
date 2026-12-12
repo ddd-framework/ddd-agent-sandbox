@@ -160,6 +160,15 @@ No restart and no gap for the tenants already served. **Before anything else:** 
    `tenant file reloaded` with the counts. An invalid file leaves the previous one in force
    (`sandbox_broker_tenant_reloads_total{result="error"}`, `sandbox_broker_tenant_file_invalid 1`): check both after
    the change.
+
+   **The roles check different things.** The credential checks (a credential held by two tenants, the secrets root
+   and its `tenant-id` file) read the credential files, which only the `transfer` role has; `api` and `edge` check the
+   file itself (a credential file named by two tenants is refused in every role). So `api`/`edge` can take a file that
+   `transfer` refuses: the new tenant's keys work there, but its transfers answer `403 this tenant has no drive` until
+   `transfer` takes the file too. That fails closed; compare `sandbox_broker_tenant_file_invalid` of every role after a
+   change. **While `transfer` refuses a file, rotations freeze there:** the file in force stays whole, so a rotated
+   credential of a healthy tenant is not taken either until the refused file is corrected (its credential and
+   `tenant-id` files count for the reload: correcting them retries it) or replaced.
 4. **Ledger budget**: the sum of `limits.ledgerWriteBytesPerMinute` over all tenants × 2 per etcd member must still fit
    what the cluster grants; transfer streams per replica (`BROKER_TRANSFER_STREAMS_PER_REPLICA`) must still cover the
    sum of the tenants' `transferStreams`.
