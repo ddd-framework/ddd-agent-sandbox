@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.2
 
 - fix(runner): `drive commit -m "…" <path>` takes a new file that `drive status` lists as added. A relative path was
   resolved only from the shell's folder (`work/<conversation>/`), while `drive status` lists paths from `/workspace`:
