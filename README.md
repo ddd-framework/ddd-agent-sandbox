@@ -89,7 +89,7 @@ libraries, file tools — without network and without access to anything but its
 
 ## Drive store
 
-Beside ddd-agents 1.x or 2.x and ddd-clouddrive 1.x (the client of the drive service
+Beside ddd-agents 1.x or 2.x and ddd-clouddrive 1.x or 2.x (the client of the drive service
 ddd-clouddrive-server; Composer `conflict` outside that range), `AI.Sandbox.workspaces.store` = `drive` selects
 `SandboxDriveWorkspaceStoreService`, a `SandboxLiveWorkspaceStore`: the workspace service hands every step of a key it
 serves to it, every other key stays in the manifest store.

@@ -28,6 +28,7 @@ use DDD\Infrastructure\Base\DateTime\DateTime;
 use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Exceptions\NotFoundException;
+use DDD\Infrastructure\Exceptions\ServiceUnavailableException;
 use DDD\Infrastructure\Services\DDDService;
 use DDD\Infrastructure\Services\Service;
 use DateTimeImmutable;
@@ -694,7 +695,8 @@ class SandboxAdministrationService extends Service
 
     /**
      * The keys of the workspace store (reserved keys left out), cached for {@see STORED_KEYS_CACHE_SECONDS}: the
-     * listing walks every object of the store.
+     * listing walks every object of the store. A store that fails or does not answer lists nothing (logged, not
+     * cached).
      *
      * @return string[]
      */
@@ -709,8 +711,9 @@ class SandboxAdministrationService extends Service
         }
         try {
             $storedKeys = $sandboxWorkspacesService->getWorkspaceStore()->listWorkspaceKeys();
-        } catch (InternalErrorException $internalErrorException) {
-            DDDService::instance()->getLogger()->warning('sandboxAdministration: the workspace store does not list: ' . $internalErrorException->getMessage());
+        } catch (InternalErrorException|ServiceUnavailableException $storeListingFailure) {
+            // a store that fails (500) or a drive that does not answer (503, the drive store) lists nothing
+            $this->logStoredKeysListingFailure($storeListingFailure);
             return [];
         }
         $workspaceKeys = [];
@@ -721,6 +724,17 @@ class SandboxAdministrationService extends Service
         }
         $cache->set($cacheKey, $workspaceKeys, static::STORED_KEYS_CACHE_SECONDS);
         return $workspaceKeys;
+    }
+
+    /**
+     * Logs that the workspace store did not list its keys (the administration shows the live sessions only).
+     *
+     * @param InternalErrorException|ServiceUnavailableException $storeListingFailure
+     * @return void
+     */
+    protected function logStoredKeysListingFailure(InternalErrorException|ServiceUnavailableException $storeListingFailure): void
+    {
+        DDDService::instance()->getLogger()->warning('sandboxAdministration: the workspace store does not list: ' . $storeListingFailure->getMessage());
     }
 
     /**
