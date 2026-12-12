@@ -412,7 +412,11 @@ above applies unchanged (the default until the PHP side switches).
   `/tmp/.drive.sock`, `DRIVE_SOCKET` in the session): `status [--all] [--json]` and `diff <path>` (`git diff
   --no-index` against the cached base) answer at once. `commit -m <msg> [path…]`, `pull`, `get <path>…`, `pin
   <folder>`, `unpin <folder>` pause the foreground exec (below); in a background job they fail at once with a hint
-  to use the tool. Paths are relative to the cwd, absolute below `/workspace`, or `drive/<nodeId>`.
+  to use the tool. Paths are relative to the cwd, absolute below `/workspace`, or `drive/<nodeId>`. `commit` with
+  paths takes every staged change at or below them (added, modified, deleted, a rename by its new or old path; a
+  folder takes all below it); a relative path that names no change from the cwd is taken from `/workspace`, as
+  `status` lists it. A path without changes is named (`no changes under <path>`); when no path has one, nothing is
+  committed.
 - **Transfers.** `proxy` (the default once `RUNNER_TRANSFER_PROXY_URL` is set; dev:
   `http://transfer-proxy.agent-sandbox-proxy-dev.svc:8080`, resolved through a hostAlias): the runner GETs and PUTs
   the drive service's working-copy byte routes itself (`/drive-content/workingCopies/blobs/{id}` to restore,

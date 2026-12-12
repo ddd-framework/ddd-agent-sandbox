@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- fix(runner): `drive commit -m "…" <path>` takes a new file that `drive status` lists as added. A relative path was
+  resolved only from the shell's folder (`work/<conversation>/`), while `drive status` lists paths from `/workspace`:
+  a path copied from the status named nothing and the commit answered "nothing to commit". A relative path that names
+  no change from the shell's folder is now taken from `/workspace`. A path takes every change at or below it (added,
+  modified, deleted, a rename by its new or old path; a folder all below it); a path without changes is named
+  (`no changes under <path>`, with the count of the other uncommitted changes when nothing is committed).
+
 ## 3.0.1
 
 - fix(admin): a drive outage under ddd-clouddrive 2.x (`DriveServiceUnavailableException`, now a 503 Core

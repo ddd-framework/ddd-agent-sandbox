@@ -607,6 +607,64 @@ func (state *DriveState) namesDrivePath(workspacePath string) bool {
 	return false
 }
 
+// commitSelection is what `drive commit -m … [path…]` takes: the staged changes under the paths, the paths as they
+// matched (workspace-relative), and the arguments that named no change.
+type commitSelection struct {
+	Changes   []StatusChange
+	Paths     []string
+	Unmatched []string
+}
+
+// selectCommitChanges picks the staged changes under the commit's path arguments: added, modified, deleted files and
+// links, and renames whose new or old path lies under one; a folder takes every change below it. Without arguments it
+// takes all changes. A relative argument is resolved from the shell's folder first; when that names no change, from
+// the workspace: the agent's shell starts in work/<conversation>/, while `drive status` lists paths from /workspace.
+func (session *Session) selectCommitChanges(arguments []string, cwd string, staged []StatusChange) commitSelection {
+	selection := commitSelection{Changes: []StatusChange{}, Paths: []string{}, Unmatched: []string{}}
+	if len(arguments) == 0 {
+		selection.Changes = append(selection.Changes, staged...)
+		return selection
+	}
+	namesAChange := func(workspacePath string) bool {
+		for _, change := range staged {
+			if changeUnder(change, workspacePath) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, argument := range arguments {
+		relative, ok := session.cliPath(argument, cwd)
+		if !ok {
+			continue
+		}
+		if !namesAChange(relative) && !filepath.IsAbs(argument) && !strings.HasPrefix(argument, "drive/") {
+			if fromWorkspace, found := session.cliPath(argument, session.config.Workspace); found && namesAChange(fromWorkspace) {
+				relative = fromWorkspace
+			}
+		}
+		if !namesAChange(relative) {
+			selection.Unmatched = append(selection.Unmatched, argument)
+		}
+		selection.Paths = append(selection.Paths, relative)
+	}
+	for _, change := range staged {
+		for _, workspacePath := range selection.Paths {
+			if changeUnder(change, workspacePath) {
+				selection.Changes = append(selection.Changes, change)
+				break
+			}
+		}
+	}
+	return selection
+}
+
+// changeUnder tells whether a change lies at or below a workspace path ("" is the whole workspace); a rename counts by
+// its new and its old path.
+func changeUnder(change StatusChange, workspacePath string) bool {
+	return underPinned([]string{workspacePath}, change.Path) || change.From != "" && underPinned([]string{workspacePath}, change.From)
+}
+
 const driveJobHint = "drive %s needs the agent host and cannot run in a background job; run it in the foreground, or use the tool (driveStatus, commitDriveChanges, getDriveFile)\n"
 
 func (session *Session) handleCLI(request cliRequest, pid int) cliReply {
@@ -649,31 +707,33 @@ func (session *Session) handleCLI(request cliRequest, pid int) cliReply {
 		return cliReply{ExitCode: 1, Stderr: "drive " + request.Verb + " runs only inside a shell call of the agent\n"}
 	}
 	payload := map[string]any{}
+	// unmatchedNote: the commit paths that named no change, said beside the answer of the agent host
+	unmatchedNote := ""
 	switch request.Verb {
 	case "commit":
 		if strings.TrimSpace(request.Message) == "" {
 			return cliReply{ExitCode: 2, Stderr: "usage: drive commit -m <message> [path…]\n"}
 		}
-		paths := []string{}
 		for _, argument := range request.Args {
-			relative, ok := session.cliPath(argument, request.Cwd)
-			if !ok {
+			if _, ok := session.cliPath(argument, request.Cwd); !ok {
 				return cliReply{ExitCode: 2, Stderr: "drive commit: not a path of the own drive: " + argument + "\n"}
 			}
-			paths = append(paths, relative)
 		}
 		staged, err := session.Stage()
 		if err != nil {
 			return cliReply{ExitCode: 1, Stderr: "drive commit: " + err.Error() + "\n"}
 		}
-		changes := []StatusChange{}
-		for _, change := range staged.Changes {
-			if len(paths) == 0 || underPinned(paths, change.Path) || change.From != "" && underPinned(paths, change.From) {
-				changes = append(changes, change)
-			}
-		}
+		selection := session.selectCommitChanges(request.Args, request.Cwd, staged.Changes)
+		changes, paths := selection.Changes, selection.Paths
 		if len(changes) == 0 && len(staged.RefusedSymlinks) == 0 {
+			if len(selection.Unmatched) > 0 && len(staged.Changes) > 0 {
+				return cliReply{Stdout: fmt.Sprintf("nothing to commit: no changes under %s (%d other uncommitted changes; drive status --all)\n",
+					strings.Join(selection.Unmatched, ", "), len(staged.Changes))}
+			}
 			return cliReply{Stdout: "nothing to commit\n"}
+		}
+		for _, argument := range selection.Unmatched {
+			unmatchedNote += "drive commit: no changes under " + argument + "\n"
 		}
 		payload["message"], payload["paths"], payload["changes"] = request.Message, paths, changes
 		payload["refusedSymlinks"], payload["conflicts"] = staged.RefusedSymlinks, staged.Conflicts
@@ -755,6 +815,7 @@ func (session *Session) handleCLI(request cliRequest, pid int) cliReply {
 	}
 	select {
 	case reply := <-driveRequest.reply:
+		reply.Stderr = unmatchedNote + reply.Stderr
 		return reply
 	case <-time.After(session.config.DrivePauseLimit):
 		if run.takeRequest(driveRequest.ID) != nil {
