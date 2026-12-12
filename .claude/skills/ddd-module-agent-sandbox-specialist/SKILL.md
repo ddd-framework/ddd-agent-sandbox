@@ -23,7 +23,7 @@ metadata:
 | Workspaces | `SandboxWorkspacesService`: `runShellCommand()`, `readBackgroundJob()`, `readWorkspaceFileBytes()`, `writeWorkspaceFileBytes()`, `buildStateNoteOnce()`, `releaseSession()`, `offloadAllSessions()`, `sweepWorkspaces()`, `expireWorkspaces()`, `createWorkspaceFromFiles()`, `deleteWorkspace()`, `seedPreloadContent()` |
 | Store | port `SandboxWorkspaceStore` (tag `ai.sandbox_workspace_store`, chosen by `AI.Sandbox.workspaces.store`); built in: `SandboxManifestWorkspaceStoreService` (`manifest`) |
 | Live store | port `SandboxLiveWorkspaceStore` (extends the store port): claim, record, save, CLI pause, release commit, turn-end commit, pull, state note, reset of the keys it serves live (`isLiveWorkspace()`); breaking in 0.8: `answerPausedCommand()` takes an optional `?callable $continueExec` (the window's continue), an own implementation adds it; call context `SandboxWorkspacesService::setCallContext()` (`SandboxCallContext`) |
-| Drive store | beside ddd-agents 1.x and ddd-clouddrive 1.x (client of the drive service): `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService` (overridable `buildLibraryScopeKeys()`), `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
+| Drive store | beside ddd-agents 1.x or 2.x and ddd-clouddrive 1.x (client of the drive service): `SandboxDriveWorkspaceStoreService` (`drive`, `Services\Sandboxes\Agents\Drive\`), `SandboxDriveWorkingCopyListener`, `SandboxDriveLibrarySeedService` (overridable `buildLibraryScopeKeys()`), `SandboxDriveMigrationService`; config `AI.Sandbox.drive.*` |
 | Drive calls | `runAsOperator()`: the operator's USER call context (host's `DriveCallContextProvider`), also from workers and consoles; own lookups (`agentSpace:<id>`, `evalScratch:<key>`, space by id) SYSTEM `sandbox`, seed SYSTEM `sandbox-library-seed`, migration SYSTEM `sandbox-migration` |
 | Drive save | `stageChanges()` in chunks of `DriveWorkingCopiesService::MAX_STAGED_CHANGES` → `SandboxDriveStagingResult` (staged uploads, failure line per refused path) → runner PUTs to the service's staged-blob routes with `X-Drive-Token` (whole or parts) → PHP `DriveWorkingCopiesService::completeStagedBlob()` (parts from `buildPartEtagList()`); a refusal fails only its path (`describeDriveRefusal()`, `describeUploadFailure()` with the runner's `reasonCode`); the save throws `SandboxDriveSaveIncompleteException` (`failedPaths`, `failedLines`) after saving the rest, and `commitDriveChanges()` commits the other paths and reports each failed one in `refusedLines` as `<path>: not saved (<reason>); …` (`buildNotSavedLine()`; summary, CLI answer, turn-end note, error log); every path failed → the error stands |
 | Drive restore | restore URLs carry the working-copy token in the fragment `#driveToken=<token>`; the runner (≥ 0.6.0) moves it into `X-Drive-Token`; stream mode reads through `readRestoreBlob()` |
@@ -67,9 +67,9 @@ metadata:
   `-Proto` count: add the port to the container and the Service, point the Ingress at it and admit only the ingress
   controller by a NetworkPolicy (`broker/README.md` "Ingress listener"). Both images are rebuilt: runner first, then
   broker.
-- ddd-agents and ddd-clouddrive range: works beside ddd-agents 1.x and ddd-clouddrive 1.x (Composer `conflict`
-  `<1.0.0 || >=2.0.0` for both, since 1.0.0; 0.8.38 took ddd-agents 0.46.x to 0.49.x): update them in one step; a new
-  major of either needs a sandbox release that widens the range.
+- ddd-agents and ddd-clouddrive range: works beside ddd-agents 1.x or 2.x and ddd-clouddrive 1.x (Composer `conflict`
+  `<1.0.0 || >=3.0.0` for ddd-agents since 2.0.3, `<1.0.0 || >=2.0.0` for ddd-clouddrive; 0.8.38 took ddd-agents
+  0.46.x to 0.49.x): update them in one step; a new major of either needs a sandbox release that widens the range.
 - Long commands 0.8: background jobs of ddd-agents. Host duties: the transports, workers and
   reaper cron of ddd-agents' background jobs (`ai_background_jobs` ends a sandbox job with a save: allow about 90 s per
   message); for hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds`

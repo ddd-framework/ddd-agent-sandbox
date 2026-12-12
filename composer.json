@@ -38,7 +38,7 @@
         "mgamadeus/ddd-common-money": "^1.3"
     },
     "suggest": {
-        "mgamadeus/ddd-agents": "^1.0.0 — adds the agent's shell tools (agent.sandbox.shell), the skills Agent.Sandbox.Shell and Agent.Sandbox.Documents, the flush at a settled turn, the workspace activity of the admin screen, the eval participant and long shell commands as background jobs (sandbox.exec)",
+        "mgamadeus/ddd-agents": "^1.0.0 || ^2.0.0 — adds the agent's shell tools (agent.sandbox.shell), the skills Agent.Sandbox.Shell and Agent.Sandbox.Documents, the flush at a settled turn, the workspace activity of the admin screen, the eval participant and long shell commands as background jobs (sandbox.exec)",
         "async-aws/s3": "The object store of the built-in workspace store on S3-compatible storage",
         "mgamadeus/ddd-clouddrive": "^1.0.0 — beside ddd-agents: the drive store (AI.Sandbox.workspaces.store = drive): the workspace of an agent space is the working copy of its own drive, the library space mounted below drivespaces/"
     },

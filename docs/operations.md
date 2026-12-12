@@ -24,7 +24,7 @@ and every pool it serves has `RUNNER_REQUIRE_BOUND_TOKENS=1` (step 6 done everyw
   each before step 3, or stops the tenants it does not upgrade first.
 
 1. **PHP package** of the release first (`composer update mgamadeus/ddd-agent-sandbox -W`; needs `mgamadeus/ddd`
-   ^4.1.0; beside `mgamadeus/ddd-agents` 1.x and `mgamadeus/ddd-clouddrive` 1.x as before). It works with the 1.0
+   ^4.1.0; beside `mgamadeus/ddd-agents` 1.x and `mgamadeus/ddd-clouddrive` 1.x as before; from 2.0.3 also beside ddd-agents 2.x). It works with the 1.0
    runners and broker (nothing on the wire changed), and its `check-runner` accepts runners from 0.8.0 up to 2.x — a
    1.0.x package's `check-runner` would report a 2.0 runner as `contract … does not serve this package` (it checks the
    major only). The PHP cache keys keep their bytes in a process without an active database scope: no cache flush.

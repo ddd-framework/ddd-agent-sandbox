@@ -10,6 +10,8 @@
 ### Documentation
 
 - `runner/README.md`: under gVisor `ipcs` lists no SysV objects even while they exist; how to check by hand. No host step.
+- README, skill `ddd-module-agent-sandbox-specialist`, `docs/operations.md` and the Composer `suggest` text name the
+  ddd-agents range 1.x or 2.x. No host step.
 
 ## 2.0.2
 
