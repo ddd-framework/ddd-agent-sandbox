@@ -11,7 +11,7 @@ files with the same content (`… name the same drive credential`). **Operator s
 tenant its own credential file with its own credential: on a multi-tenant drive service (`mgamadeus/ddd-clouddrive-server`
 3.0) a credential of kind `TRANSFER` of that tenant; with several tenants on one broker also set
 `BROKER_TENANT_SECRETS_ROOT` (below). A tenant file with one drive tenant, or with tenants on distinct credentials,
-needs no change.
+needs no change. Steps: `docs/operations.md` › "Upgrade to 3.0".
 
 - feat(broker): the drive credential of the `transfer` role is the tenant's own. A tenant file in which two tenants
   name the same `drive.credentialFile`, or whose credential files hold the same credential (transfer role), is

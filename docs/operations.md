@@ -4,6 +4,17 @@ Deploy and upgrade steps of the sandbox service and the runner pool, and what th
 references are `runner/README.md` (runner, session namespaces, service mode) and `broker/README.md` (broker, keys,
 ledger, transfer).
 
+## Upgrade to 3.0 (a drive credential per tenant)
+
+3.0 changes only the broker's tenant file checks; runner, PHP and the runner contract are unchanged. **Before the
+new broker image rolls out:** if two tenants of the tenant file name the same `drive.credentialFile`, give each its
+own file with its own credential, else every role refuses the file at start (`drive.credentialFile is the one of
+tenant …`) and `transfer` also refuses two files holding one credential (`… name the same drive credential`). On a
+multi-tenant drive service the credential is a `TRANSFER` credential of that tenant (step 2 of "Adding a tenant");
+with several tenants on one broker also set `BROKER_TENANT_SECRETS_ROOT` and put each credential beside a
+`tenant-id` file in `<root>/<tenant id>/`. A file with one drive tenant, or with tenants on distinct credentials,
+needs no change. Rollback: the 2.0.3 image takes the same file.
+
 ## Upgrade to 2.0 (single-tenant hardening)
 
 2.0 changes the deployment: it is a breaking release for operators (the runner's HTTP contract and the PHP API are
