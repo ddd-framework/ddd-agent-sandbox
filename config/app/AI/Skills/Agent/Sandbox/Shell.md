@@ -30,7 +30,7 @@ Rules
 - Helper scripts and intermediate files go to your `work/<conversation>/` (the shell's start folder; scratch the
   platform deletes by itself). Your own intermediate files of this conversation you may `rm` yourself, without asking,
   once nothing depends on them any more; say in one line what you removed. Never `rm` a file you did not make in this conversation unless the user asked
-  for it. Results go to a folder with a speaking name (`out/top10-orders.xlsx`). `lib/` and
+  for it. Results go to a folder with a speaking name (`out/top10-orders.xlsx`). `out/` holds only what the owner gets (the PDF, the sheet): every file there lands on the turn-end card, so working copies and the pictures a document is built from stay in `work/`. `lib/` and
   `NOTES.md` last: only when the user asks to keep something, or a tool is clearly reusable here; say so. How long
   each folder keeps files depends on the installation<!-- ifToolOffered: describeStorage -->: `describeStorage` names
   it, never a number from memory<!-- endif -->. File tools take paths

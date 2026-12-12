@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- docs(skills): `Agent.Sandbox.Shell` says `out/` holds only what the owner gets; working copies and the pictures a
+  document is built from stay in `work/`, because every file of `out/` lands on the turn-end card.
+
 ## 3.1.0
 
 - feat(agents): **a card for the results committed at the turn's end.** After the turn-end commit of a drive workspace,
