@@ -30,6 +30,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifest;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceManifestFile;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceZones;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxTurnEndCommit;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxDriveSaveIncompleteException;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Conversations\FileChanges\AIConversationFileChangesService;
@@ -41,6 +42,7 @@ use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspaceStore;
 use DDD\Domain\CloudDrive\Services\AI\External\ExternalDriveAgentStoreService;
+use DDD\Domain\CloudDrive\Services\Files\CloudDriveFileSourceService;
 use DDD\Domain\CloudDrive\Entities\AI\Mounts\DriveSpaceMount;
 use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
 use DDD\Domain\CloudDrive\Entities\Content\DriveRestoreGrant;
@@ -2214,15 +2216,24 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     public function commitAtTurnEnd(?SandboxSession $sandboxSession, string $workspaceKey, string $conversationKey, int $operatorAccountId): ?string
     {
+        return $this->commitAtTurnEndReportingResultFiles($sandboxSession, $workspaceKey, $conversationKey, $operatorAccountId)->summaryLine;
+    }
+
+    /**
+     * {@see commitAtTurnEnd()} with the results it committed: the files of `out/` (not removed) as references of the
+     * agent drive store (`drive/<node id>`), for the card of the turn's deliverables. Never throws.
+     */
+    public function commitAtTurnEndReportingResultFiles(?SandboxSession $sandboxSession, string $workspaceKey, string $conversationKey, int $operatorAccountId): SandboxTurnEndCommit
+    {
         try {
             $sandboxDriveSessionState = $sandboxSession !== null ? $this->findSessionState($sandboxSession) : null;
             $effectiveOperatorAccountId = $sandboxDriveSessionState?->operatorAccountId ?: ($this->findBinding($workspaceKey)?->operatorAccountId ?: $operatorAccountId);
-            return $this->runAsOperator($effectiveOperatorAccountId, function () use ($sandboxSession, $sandboxDriveSessionState, $workspaceKey, $conversationKey): ?string {
+            return $this->runAsOperator($effectiveOperatorAccountId, function () use ($sandboxSession, $sandboxDriveSessionState, $workspaceKey, $conversationKey): SandboxTurnEndCommit {
                 $driveWorkingCopy = $sandboxDriveSessionState !== null
                     ? $this->requireWorkingCopy($sandboxDriveSessionState->driveWorkingCopyId)
                     : $this->findWorkingCopyOfKey($workspaceKey);
                 if ($driveWorkingCopy === null) {
-                    return null;
+                    return SandboxTurnEndCommit::ofSummaryLine(null);
                 }
                 $driveCommitResult = $this->commitDriveChanges(
                     $sandboxDriveSessionState !== null ? $sandboxSession : null,
@@ -2235,7 +2246,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                 );
                 $conflictCount = $driveCommitResult->conflictedFiles?->count() ?? 0;
                 if (($driveCommitResult->committedFiles?->count() ?? 0) === 0 && $conflictCount === 0 && $driveCommitResult->refusedLines === []) {
-                    return null;
+                    return SandboxTurnEndCommit::ofSummaryLine(null);
                 }
                 $summaryLine = $driveCommitResult->buildSummaryLine();
                 $this->getTimingLogger()->info(sprintf('sandboxWorkspace.drive.turnEndCommit workspace=%s conversation=%s %s', $workspaceKey, $conversationKey, str_replace("\n", ' | ', $summaryLine)));
@@ -2253,14 +2264,40 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                         $conflictPaths !== [] ? static::CONFLICT_HINT : 'everything else is committed'
                     ));
                 }
-                return $summaryLine;
+                $sandboxTurnEndCommit = SandboxTurnEndCommit::ofSummaryLine($summaryLine);
+                $sandboxTurnEndCommit->resultFileReferences = static::findResultFileReferencesOfCommit($driveCommitResult);
+                $sandboxTurnEndCommit->fileStoreName = $sandboxTurnEndCommit->resultFileReferences !== [] ? CloudDriveAgentDriveStoreService::STORE_NAME : '';
+                return $sandboxTurnEndCommit;
             });
         } catch (Throwable $throwable) {
             // never drop the changes: they stay saved as entries (and in the runner); the next turn end commits them
             $this->logError(sprintf('sandboxWorkspace.drive.turnEndCommit workspace=%s conversation=%s failed: %s', $workspaceKey, $conversationKey, $throwable->getMessage()), $throwable);
             $this->addPendingNote($workspaceKey, $conversationKey, 'drive: the save at the end of the last turn failed (' . mb_substr($throwable->getMessage(), 0, 200) . '); your changes are kept in the workspace and saved at the end of this turn, or now with `drive commit -m "…"`.');
-            return null;
+            return SandboxTurnEndCommit::ofSummaryLine(null);
         }
+    }
+
+    /**
+     * The results of a commit: its committed files of `out/` that are not removed, as drive file references
+     * (`drive/<node id>`), in commit order. Scratch (`work/`), `lib/`, `NOTES.md` and uploads are no deliverables.
+     *
+     * @return string[]
+     */
+    public static function findResultFileReferencesOfCommit(DriveCommitResult $driveCommitResult): array
+    {
+        $resultFileReferences = [];
+        foreach (($driveCommitResult->committedFiles?->getElements() ?? []) as $committedFile) {
+            if ($committedFile->isRemoved || $committedFile->isSystem || ($committedFile->driveNodeId ?? 0) <= 0
+                || SandboxWorkspaceZones::findZoneOfPath($committedFile->path) !== SandboxWorkspaceZones::ZONE_OUT
+            ) {
+                continue;
+            }
+            $fileReference = CloudDriveFileSourceService::SOURCE_NAME . '/' . $committedFile->driveNodeId;
+            if (!in_array($fileReference, $resultFileReferences, true)) {
+                $resultFileReferences[] = $fileReference;
+            }
+        }
+        return $resultFileReferences;
     }
 
     // ---------------------------------------------------------------------------------------------------------------

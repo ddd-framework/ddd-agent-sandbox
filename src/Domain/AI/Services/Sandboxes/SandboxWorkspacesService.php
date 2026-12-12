@@ -26,6 +26,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSweepResult;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxTurnEndCommit;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceActivityRecord;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceExpiryReport;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceExpiryReports;
@@ -386,9 +387,21 @@ class SandboxWorkspacesService extends Service
      */
     public function commitAtTurnEnd(string $workspaceKey, string $conversationKey, int $operatorAccountId): ?string
     {
+        return $this->commitAtTurnEndReportingResultFiles($workspaceKey, $conversationKey, $operatorAccountId)->summaryLine;
+    }
+
+    /**
+     * {@see commitAtTurnEnd()} with the results it committed: the drive store names the files of `out/` it made
+     * visible ({@see SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()}); another live store
+     * answers its summary line only. Never throws for a busy lock or a failed commit.
+     *
+     * @throws InternalErrorException
+     */
+    public function commitAtTurnEndReportingResultFiles(string $workspaceKey, string $conversationKey, int $operatorAccountId): SandboxTurnEndCommit
+    {
         $sandboxLiveWorkspaceStore = $this->findLiveStoreOfWorkspace($workspaceKey);
         if ($sandboxLiveWorkspaceStore === null) {
-            return null;
+            return SandboxTurnEndCommit::ofSummaryLine(null);
         }
         // what the write-behind holds of this or another conversation is saved first
         if ($this->findDirtyMark($workspaceKey) !== null) {
@@ -401,15 +414,12 @@ class SandboxWorkspacesService extends Service
             }
         }
         try {
-            return $this->runUnderSaveLock($workspaceKey, fn(): ?string => $sandboxLiveWorkspaceStore->commitAtTurnEnd(
-                $this->findSession($workspaceKey),
-                $workspaceKey,
-                $conversationKey,
-                $operatorAccountId
-            ));
+            return $this->runUnderSaveLock($workspaceKey, fn(): SandboxTurnEndCommit => $sandboxLiveWorkspaceStore instanceof SandboxDriveWorkspaceStoreService
+                ? $sandboxLiveWorkspaceStore->commitAtTurnEndReportingResultFiles($this->findSession($workspaceKey), $workspaceKey, $conversationKey, $operatorAccountId)
+                : SandboxTurnEndCommit::ofSummaryLine($sandboxLiveWorkspaceStore->commitAtTurnEnd($this->findSession($workspaceKey), $workspaceKey, $conversationKey, $operatorAccountId)));
         } catch (ConflictException $conflictException) {
             $this->getTimingLogger()->error(sprintf('sandboxWorkspace.turnEnd workspace=%s conversation=%s: %s', $workspaceKey, $conversationKey, $conflictException->getMessage()));
-            return null;
+            return SandboxTurnEndCommit::ofSummaryLine(null);
         }
     }
 

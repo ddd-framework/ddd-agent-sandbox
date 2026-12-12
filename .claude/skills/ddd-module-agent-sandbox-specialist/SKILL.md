@@ -141,6 +141,16 @@ metadata:
   with an eval scratch drive, are drive workspaces; everything else stays in the manifest store. Pull at the first
   call of a turn and on ddd-clouddrive's pull mark (`requestPull()`), commit at the turn end / release / `drive
   commit`; a conflict stays uncommitted and becomes a note of the next call. The runner needs the transfer proxy.
+- Deliverables at the turn end: `SandboxSettledTurnFlushListener` commits through
+  `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()` (on the drive store
+  `SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()`; `SandboxTurnEndCommit`: summary line,
+  `resultFileReferences` = the committed, not removed files of `out/` as `drive/<node id>`,
+  `SandboxDriveWorkspaceStoreService::findResultFileReferencesOfCommit()`; `work/`, `lib/`, `NOTES.md`, `inbox/` are no
+  deliverables) and hands them to ddd-agents' `AgentTurnDeliverablesService::showFilesCommittedAtTurnEnd()` (store
+  `clouddrive`): every file no `DriveFiles` card of the turn showed gets one card, after a normal end and a budget
+  close alike. Needs ddd-agents 2.9+; an older ddd-agents has no such service and gets nothing
+  (`SandboxSettledTurnFlushListener::showResultFilesCommittedAtTurnEnd()` checks the class and the method named by
+  `SandboxSettledTurnFlushListener::SHOW_FILES_COMMITTED_AT_TURN_END_METHOD`, never fails the turn). A host's own live store answers its summary line only (no card).
 - Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file (a path below
   `/workspace`, `drivespaces/<mount>/<path>` or a reference `drive/<id>`; any other argument answers with these forms,
   an unknown reference with `drive pull`: a file a tool saved just now comes with the next pull), `drive pin <folder>`

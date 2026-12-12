@@ -15,6 +15,7 @@ use DDD\Domain\CloudDrive\Entities\Blobs\DriveBlob;
 use DDD\Domain\CloudDrive\Entities\AI\Mounts\DriveSpaceMount;
 use DDD\Domain\CloudDrive\Entities\Spaces\DriveSpace;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResult;
+use DDD\Domain\CloudDrive\Services\AI\CloudDriveAgentDriveStoreService;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyChanges;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyEntry;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFile;
@@ -353,6 +354,49 @@ class SandboxDriveWorkspaceStoreTest extends TestCase
         self::assertCount(1, $pendingNotes);
         self::assertStringContainsString('conflict: NOTES.md', $pendingNotes[0]);
         self::assertSame([], $sandboxWorkspacesService->takePendingNotes('space-3', 'conversation-5'), 'a note is given once');
+    }
+
+    public function testTheTurnEndCommitReportsItsCommittedResultsOfOutAsDriveReferences(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+        $removedResult = $this->buildFile('out/old.csv', 26, 703, null, hash('sha256', 'old'), 3);
+        $removedResult->isRemoved = true;
+        $driveCommitResult = new DriveCommitResult();
+        $driveCommitResult->committedFiles = $this->buildFiles(
+            $this->buildFile('out/cards/animals.pdf', 24, 700, null, hash('sha256', 'a'), 1),
+            $this->buildFile('work/5/make.py', 25, 701, null, hash('sha256', 'b'), 1),
+            $this->buildFile('NOTES.md', 27, 704, null, hash('sha256', 'n'), 1),
+            $removedResult,
+            $this->buildFile('out/cards/animals.png', 28, 705, null, hash('sha256', 'c'), 1)
+        );
+        $driveStore->fakeDriveWorkingCopiesService->nextCommitResult = $driveCommitResult;
+
+        $sandboxTurnEndCommit = $sandboxWorkspacesService->commitAtTurnEndReportingResultFiles('space-3', 'conversation-5', 0);
+
+        self::assertNotNull($sandboxTurnEndCommit->summaryLine);
+        self::assertSame(['drive/24', 'drive/28'], $sandboxTurnEndCommit->resultFileReferences, 'only files of out/ that still exist, in commit order');
+        self::assertSame(CloudDriveAgentDriveStoreService::STORE_NAME, $sandboxTurnEndCommit->fileStoreName);
+        self::assertTrue($sandboxTurnEndCommit->hasResultFiles());
+    }
+
+    public function testATurnEndCommitWithoutResultsOfOutReportsNoFiles(): void
+    {
+        $driveStore = new TestableSandboxDriveWorkspaceStoreService();
+        $sandboxWorkspacesService = $driveStore->testableSandboxWorkspacesService;
+        $sandboxWorkspacesService->setCallContext($this->buildCallContext('space-3', 'conversation-5', 'turn-1', 3));
+        $sandboxWorkspacesService->readWorkspaceFileBytes('space-3', 'a.txt');
+        $driveCommitResult = new DriveCommitResult();
+        $driveCommitResult->committedFiles = $this->buildFiles($this->buildFile('lib/tool.py', 30, 710, null, hash('sha256', 't'), 1));
+        $driveStore->fakeDriveWorkingCopiesService->nextCommitResult = $driveCommitResult;
+
+        $sandboxTurnEndCommit = $sandboxWorkspacesService->commitAtTurnEndReportingResultFiles('space-3', 'conversation-5', 0);
+
+        self::assertNotNull($sandboxTurnEndCommit->summaryLine);
+        self::assertSame([], $sandboxTurnEndCommit->resultFileReferences);
+        self::assertFalse($sandboxTurnEndCommit->hasResultFiles());
     }
 
     public function testAFailedTurnEndCommitNeverFailsTheTurnAndLeavesANote(): void

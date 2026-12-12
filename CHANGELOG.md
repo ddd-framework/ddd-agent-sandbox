@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- feat(agents): **a card for the results committed at the turn's end.** After the turn-end commit of a drive workspace,
+  the committed files of `out/` (not removed) go to ddd-agents' `AgentTurnDeliverablesService::showFilesCommittedAtTurnEnd()`
+  as `drive/<node id>` references of the store `clouddrive`: every file no `DriveFiles` card of the turn showed gets
+  one card written by the platform, after a normal end and a budget close alike (a reply that ended at its step limit
+  could no longer call `showFiles`). New: `SandboxTurnEndCommit`, `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()`,
+  `SandboxDriveWorkspaceStoreService::commitAtTurnEndReportingResultFiles()` and `::findResultFileReferencesOfCommit()`,
+  `SandboxSettledTurnFlushListener::showResultFilesCommittedAtTurnEnd()`; `commitAtTurnEnd()` is unchanged (it answers
+  the summary line). Works with ddd-agents 1.x / 2.x: before ddd-agents 2.9 the service does not exist and nothing is
+  shown (checked by class and method). Host steps: none; the card needs ddd-agents 2.9 or later.
+
 ## 3.0.2
 
 - fix(runner): `drive commit -m "…" <path>` takes a new file that `drive status` lists as added. A relative path was
