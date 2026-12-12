@@ -80,9 +80,6 @@ type Config struct {
 	LogFormat       string
 	// TransferStreamsPerReplica: the transfer streams one replica carries at once (all tenants; 0 = the default)
 	TransferStreamsPerReplica int
-	// TenantSecretsRoot: when set, every tenant's drive.credentialFile must lie in <root>/<tenant id>/ and that
-	// directory's tenant-id file must name the tenant (transfer role; "" = no check)
-	TenantSecretsRoot string
 }
 
 // Broker holds the state of every role of one process.
@@ -197,8 +194,6 @@ func readConfig(arguments []string) (Config, error) {
 	gatewayIDHeader := flags.String("gateway-id-header", envOr("BROKER_GATEWAY_ID_HEADER", ""), "header with a gateway's token id, written to the audit line")
 	pollInterval := flags.Duration("poll-interval", 2*time.Second, "interval of the runner polls")
 	logFormat := flags.String("log-format", envOr("BROKER_LOG_FORMAT", "json"), "json or text (operational log on stderr)")
-	tenantSecretsRoot := flags.String("tenant-secrets-root", envOr("BROKER_TENANT_SECRETS_ROOT", ""),
-		"directory of the tenants' secret directories: each drive.credentialFile must lie in <root>/<tenant id>/ (default: no check)")
 	transferStreams := flags.String("transfer-streams-per-replica", envOr("BROKER_TRANSFER_STREAMS_PER_REPLICA", strconv.Itoa(defaultTransferStreamsPerReplica)),
 		"transfer streams one replica carries at once, all tenants together")
 	if value := os.Getenv("BROKER_POLL_INTERVAL"); value != "" {
@@ -212,7 +207,7 @@ func readConfig(arguments []string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{Roles: map[string]bool{}, Listen: *listen, TransferListen: *transferListen, MetricsListen: *metricsListen,
-		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants, TenantSecretsRoot: strings.TrimSpace(*tenantSecretsRoot),
+		IngressListen: strings.TrimSpace(*ingressListen), TenantsFile: *tenants,
 		LegacySigningKeyFile: os.Getenv("BROKER_SIGNING_KEY_FILE"), LegacyPublicKeysFile: os.Getenv("BROKER_PUBLIC_KEYS_FILE"),
 		AudienceKeys: map[string]AudienceKeyConfig{}, Ledger: strings.TrimSpace(*ledger), LedgerDir: *ledgerDir,
 		LedgerNamespace: *ledgerNamespace, LedgerServiceAccountDir: *ledgerServiceAccount, LedgerKubernetesURL: *ledgerKubernetesURL,
@@ -465,68 +460,23 @@ func (broker *Broker) tenantFile() *TenantFile {
 
 // loadCredentials reads the drive credentials of the tenant file in force (at start, before any call).
 func (broker *Broker) loadCredentials() error {
-	return loadCredentialsInto(broker.tenantFile(), broker.config.TenantSecretsRoot)
+	return loadCredentialsInto(broker.tenantFile())
 }
 
-// loadCredentialsInto reads the drive credential of every tenant with a drive into the file (transfer role). Each
-// tenant's credential is its own: on a multi-tenant drive service a credential of kind TRANSFER of that tenant, which
-// the drive accepts only on the working-copy routes. Two tenants with the same credential are refused (the drive
-// would serve both as one tenant); with secretsRoot set, the file must lie in <secretsRoot>/<tenant id>/ and that
-// directory's tenant-id file must name the tenant, so an entry copied from another tenant cannot name its secret.
-func loadCredentialsInto(file *TenantFile, secretsRoot string) error {
+// loadCredentialsInto reads the drive credential of every tenant with a drive into the file (transfer role).
+func loadCredentialsInto(file *TenantFile) error {
 	credentials := map[string]string{}
-	tenantsByCredentialHash := map[[32]byte]string{}
 	for _, tenant := range file.Tenants {
 		if tenant.Drive == nil {
 			continue
-		}
-		if secretsRoot != "" {
-			if err := requireTenantSecretFile(secretsRoot, tenant.ID, tenant.Drive.CredentialFile); err != nil {
-				return fmt.Errorf("tenant %s: drive.credentialFile: %w", tenant.ID, err)
-			}
 		}
 		credential, err := readCredential(tenant.Drive.CredentialFile)
 		if err != nil {
 			return fmt.Errorf("tenant %s: drive credential: %w", tenant.ID, err)
 		}
-		credentialHash := sha256.Sum256([]byte(credential))
-		if otherTenantID, taken := tenantsByCredentialHash[credentialHash]; taken {
-			return fmt.Errorf("tenants %s and %s name the same drive credential: each tenant needs a TRANSFER credential of its own on the drive",
-				otherTenantID, tenant.ID)
-		}
-		tenantsByCredentialHash[credentialHash] = tenant.ID
 		credentials[tenant.ID] = credential
 	}
 	file.credentials = credentials
-	return nil
-}
-
-// tenantIDMarkerFile: the file in a tenant's secret directory that names the tenant (written with its secrets).
-const tenantIDMarkerFile = "tenant-id"
-
-// requireTenantSecretFile refuses a secret file outside <secretsRoot>/<tenantID>/ (symbolic links resolved, as a
-// Kubernetes secret volume's ..data link stays inside it) and a secret directory whose tenant-id file does not name
-// the tenant.
-func requireTenantSecretFile(secretsRoot, tenantID, path string) error {
-	tenantDirectory, err := filepath.EvalSymlinks(filepath.Join(secretsRoot, tenantID))
-	if err != nil {
-		return fmt.Errorf("the secret directory of the tenant (%s) is not readable: %w", filepath.Join(secretsRoot, tenantID), err)
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return fmt.Errorf("%s is not readable: %w", path, err)
-	}
-	relative, err := filepath.Rel(tenantDirectory, resolved)
-	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-		return fmt.Errorf("%s is not in the secret directory of the tenant (%s)", path, filepath.Join(secretsRoot, tenantID))
-	}
-	marker, err := os.ReadFile(filepath.Join(tenantDirectory, tenantIDMarkerFile))
-	if err != nil {
-		return fmt.Errorf("the secret directory of the tenant has no readable %s file: %w", tenantIDMarkerFile, err)
-	}
-	if strings.TrimSpace(string(marker)) != tenantID {
-		return fmt.Errorf("the %s file of the secret directory names another tenant", tenantIDMarkerFile)
-	}
 	return nil
 }
 

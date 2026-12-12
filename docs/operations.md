@@ -105,8 +105,7 @@ never a second tenant before that point; a tenant still upgrading gets its own b
 a runner's status, and binds a tenant's sandbox only on a runner of that tenant's pools. Until the multi-tenant
 release, each tenant gets **its own runner pool**: no runner ever runs sandboxes of two tenants, the broker and the
 nodes are the only things the tenants share. A pool shared by tenants needs what "Limits of 2.0" lists as not done (privilege separation in the
-runner core, the reaper, the `measurement` comparison, the feed audience; the `TRANSFER` credential needs a
-multi-tenant drive, see "Adding a tenant").
+runner core, the reaper, the `measurement` comparison, the feed audience, the `TRANSFER` credential).
 
 What the tenants share and what that costs:
 
@@ -133,30 +132,11 @@ No restart and no gap for the tenants already served. **Before anything else:** 
    the runners; the runners reach only the transfer role).
 2. **Drive path** (if the tenant uses the drive): the drive credential as a file in the transfer pod's Secret, and a
    network path from the transfer role to the tenant's drive service (egress from the broker namespace, ingress at the
-   drive service for that path only). On a **multi-tenant drive service** (clouddrive-server 3.0) the credential is a
-   new credential of kind `TRANSFER` of this tenant, made for the transfer role and listed under the tenant's host in
-   the drive's tenant file (the drive's operators add it beside the host's own key; only its `sha256` goes there):
-   never the application's own key, never another tenant's. With `BROKER_TENANT_SECRETS_ROOT` it lies in the tenant's
-   secret directory `<root>/<tenant id>/` beside a `tenant-id` file holding the id (written with the secret). A
-   single-tenant drive (2.x) takes the application's host credential.
+   drive service for that path only).
 3. **Tenant file**: a `pools` entry (`<pool>: {service: <runner service>.<namespace>.svc, runtimeClass: gvisor}`) and a
    `tenants` entry with its own `id`, an API key (only the key's `sha256` is in the file; `sourceRanges` narrowed to
    the application's egress), `pools: [<its pool>]`, `quota`, `limits`, `drive: {upstream, credentialFile}`, `network`,
-   `audit`. For a multi-tenant drive `upstream` is the shared drive's address and `hosts` the host names the
-   application's restore URLs carry (its `CLOUDDRIVE_RUNNER_URL`, else `CLOUDDRIVE_SERVER_URL`), for example:
-
-   ```yaml
-   drive:
-     upstream: "http://clouddrive-server.drive-platform.svc:8080"
-     credentialFile: /var/run/tenant-secrets/<tenant id>/drive/transfer-credential   # kind TRANSFER of this tenant
-     hosts: [clouddrive-server.drive-platform.svc]
-   ```
-
-   The reload refuses the file (and keeps the one in force) when two tenants name one credential file or hold the
-   same credential, or, with `BROKER_TENANT_SECRETS_ROOT`, when the file lies outside the tenant's directory or its
-   `tenant-id` file names another tenant. After the reload: a `drive pull` of a sandbox of the tenant (the restore of
-   a workspace) passes; a `403` of the drive in the runner's transfer outcome means a credential of the wrong kind or
-   tenant, a `503 TENANT_UNAVAILABLE` that the drive has the tenant out for a while. Every role reloads the file within `BROKER_TENANTS_RELOAD_INTERVAL` (or on `SIGHUP`); the reload logs
+   `audit`. Every role reloads the file within `BROKER_TENANTS_RELOAD_INTERVAL` (or on `SIGHUP`); the reload logs
    `tenant file reloaded` with the counts. An invalid file leaves the previous one in force
    (`sandbox_broker_tenant_reloads_total{result="error"}`, `sandbox_broker_tenant_file_invalid 1`): check both after
    the change.
@@ -211,10 +191,8 @@ What the plan's sandbox items S0–S3 asked and 2.0 does not do yet (later relea
 - **The bindings feed has no audience of its own:** it accepts the status token the broker also sends to every runner
   it polls; a runner that could reach the api could relay it to read the feed (the shipped NetworkPolicies block that
   path).
-- **The `TRANSFER` credential kind** is the drive's (clouddrive-server 3.0): the broker forwards whatever credential
-  the tenant's `drive.credentialFile` holds, restricted to `/drive-content/workingCopies/`, and checks only that it is
-  the tenant's own (no shared file or credential, `BROKER_TENANT_SECRETS_ROOT`); against a single-tenant drive it is
-  still the tenant's host credential (broker README › "Drive credential").
+- **No `TRANSFER` credential kind** towards the drive: the transfer role still forwards with the tenant's host
+  credential (restricted to `/drive-content/workingCopies/`).
 - **Cluster runs are open:** the namespace tests ran under gVisor `runsc` in a helper container
   (`runner/test/gvisor-namespaces.sh`), the broker suites with fake runners and a fake Kubernetes store; the plan's
   W-S*, X-S*, T-S* suites have not yet run with gVisor in a real cluster.

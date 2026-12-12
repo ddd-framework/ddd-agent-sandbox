@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -106,7 +105,7 @@ func (broker *Broker) checkTenantFile(content []byte, readErr error, current *Te
 			file.Issuer, current.Issuer)
 	}
 	if broker.config.Roles["transfer"] {
-		if err := loadCredentialsInto(file, broker.config.TenantSecretsRoot); err != nil {
+		if err := loadCredentialsInto(file); err != nil {
 			return nil, fmt.Errorf("tenant file: %w", err)
 		}
 	}
@@ -131,12 +130,6 @@ func (broker *Broker) sourceDigest(content []byte, file *TenantFile) [32]byte {
 			}
 			credentialHash := sha256.Sum256(credential)
 			hash.Write(credentialHash[:])
-			if broker.config.TenantSecretsRoot != "" {
-				// a changed tenant-id marker reloads too (the check of loadCredentialsInto runs again)
-				marker, _ := os.ReadFile(filepath.Join(broker.config.TenantSecretsRoot, tenant.ID, tenantIDMarkerFile))
-				markerHash := sha256.Sum256(marker)
-				hash.Write(markerHash[:])
-			}
 		}
 	}
 	var digest [32]byte

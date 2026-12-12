@@ -51,7 +51,6 @@ broker version
 | `BROKER_GATEWAY_ID_HEADER` | — | header with a gateway's token id, written to the audit line |
 | `BROKER_POLL_INTERVAL` | `2s` | runner polls |
 | `BROKER_LOG_FORMAT` | `json` | operational log on stderr (`json`, `text`); audit lines always JSON on stdout |
-| `BROKER_TENANT_SECRETS_ROOT` | — (no check) | `transfer`: the directory of the tenants' secret directories. When set, each tenant's `drive.credentialFile` must lie in `<root>/<tenant id>/` (symbolic links resolved) and that directory's `tenant-id` file must hold the tenant id, else the file is refused ("Drive credential") |
 
 Image: `docker build -t ddd-agent-sandbox-broker --build-arg VERSION=X.Y.Z broker` — scratch, user 65534, needs no
 writable path (run with a read-only root), `go vet` and `go test` run in the build.
@@ -70,32 +69,13 @@ tenants:
     pools: [default]
     quota: {liveSandboxes: 4, createPerMinute: 60}           # controlPerMinute 600, dataPerMinute 1200 (per sandbox)
     limits: {maxLifetimeSeconds: 86400, maxIdleSeconds: 7200, maxExecSeconds: 1800}   # optional memoryBytes, workspaceBytes, maxTokenTtlSeconds, transferStreams, transferBytesPerMinute, transferMaxSeconds, ledgerWriteBytesPerMinute
-    drive: {upstream: "http://<drive service>:8080", credentialFile: /secrets/drive/<application>}   # optional hosts: [further host names]; a TRANSFER credential of this tenant on a multi-tenant drive ("Drive credential")
+    drive: {upstream: "http://<drive service>:8080", credentialFile: /secrets/drive/<application>}   # optional hosts: [further host names]
     network: {mode: none}
     audit: {commandText: hash}                 # or full
 ```
 
 `limits.ledgerWriteBytesPerMinute` (default 4 MiB, at least 65536): the bytes the api may write to the tenant's
 ledger shards in a sliding minute ("Binding ledger").
-
-### Drive credential
-
-`drive.credentialFile` holds the credential the `transfer` role sends to the tenant's drive (`Authorization: Bearer`,
-one line). It belongs to that tenant alone:
-
-- **A multi-tenant drive service** (`mgamadeus/ddd-clouddrive-server` 3.0) serves several applications; the credential
-  selects the tenant. Give the transfer role a credential of kind **`TRANSFER`** of that tenant (listed under the
-  tenant's host in the drive's tenant file): the drive accepts it only on `/drive-content/workingCopies/*` and refuses
-  it everywhere else with `403`, so a leaked transfer credential reads no space and mints no token. Never the
-  application's own credential (`CLOUDDRIVE_SERVER_API_KEY`), never another tenant's. `drive.upstream` and
-  `drive.hosts` stay per tenant (the shared drive's address; the host names the application's restore URLs name).
-- **A single-tenant drive service** (2.x) knows no `TRANSFER` kind: the application's host credential, as before.
-- **Checks** (at start and on every reload; a refused file keeps the one in force): two tenants never name the same
-  credential file, and the `transfer` role refuses two tenants whose files hold the same credential (the drive would
-  serve both as one tenant). With `BROKER_TENANT_SECRETS_ROOT` each credential file must lie in
-  `<root>/<tenant id>/`, whose `tenant-id` file names the tenant: an entry copied from another tenant cannot name that
-  tenant's secret. The broker cannot see a credential's kind (it is opaque): the drive enforces it, and a credential of
-  another kind or tenant shows as `403` or `401` of the drive in the runner's transfer outcome.
 
 Read by a small YAML subset reader (`yaml.go`: block and flow mappings and sequences, quoted and plain scalars,
 comments; no anchors, tags or block scalars); unknown keys are refused. Scopes: `sandboxes:create`, `:read`,
@@ -379,8 +359,7 @@ The runner sends its drive transfers to `BROKER_TRANSFER_URL` as to an HTTP prox
 `X-Transfer-Token`). Forwarded only when: the token verifies (`sandbox-transfer`), its tenant has a drive, the method is
 GET/HEAD/PUT/POST, the path lies below `/drive-content/workingCopies/` (no dot segments, no encoded slash), the `Host`
 is the tenant's upstream host or one of `drive.hosts`. Otherwise `403 TRANSFER_REFUSED`. Forwarded to the tenant's
-upstream with the `Host` header unchanged, `Authorization: Bearer <tenant credential>` (a `TRANSFER` credential of the
-tenant on a multi-tenant drive, "Drive credential"), `X-Drive-Token` passed,
+upstream with the `Host` header unchanged, `Authorization: Bearer <tenant credential>`, `X-Drive-Token` passed,
 `X-Transfer-Token`/the runner's `Authorization`/`X-Sandbox-*`/hop-by-hop (and what `Connection` names, `Proxy-*`)/the
 client's `Forwarded`, `X-Forwarded-*`, `X-Real-Ip` removed (`X-Forwarded-For` is set to the peer) — the same shape as
 the nginx transfer proxy it replaces (the drive binds a working-copy token to the host of the credential). Metric and
