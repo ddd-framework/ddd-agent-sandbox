@@ -463,6 +463,11 @@ func readCredential(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return credentialFromContent(path, content)
+}
+
+// credentialFromContent checks the content of a drive credential file: one non-empty line, surrounding blanks trimmed.
+func credentialFromContent(path string, content []byte) (string, error) {
 	credential := strings.TrimSpace(string(content))
 	if credential == "" || strings.ContainsAny(credential, "\r\n") {
 		return "", fmt.Errorf("credential file %s must hold one non-empty line", path)

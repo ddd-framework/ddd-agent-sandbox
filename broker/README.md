@@ -51,7 +51,7 @@ broker version
 | `BROKER_GATEWAY_ID_HEADER` | — | header with a gateway's token id, written to the audit line |
 | `BROKER_POLL_INTERVAL` | `2s` | runner polls |
 | `BROKER_LOG_FORMAT` | `json` | operational log on stderr (`json`, `text`); audit lines always JSON on stdout |
-| `BROKER_TENANT_SECRETS_ROOT` | — (no check) | `transfer`: the directory of the tenants' secret directories. When set, each tenant's `drive.credentialFile` must lie in `<root>/<tenant id>/` (symbolic links resolved) and that directory's `tenant-id` file must hold the tenant id, else the file is refused ("Drive credential") |
+| `BROKER_TENANT_SECRETS_ROOT` | — (no check) | `transfer`: the directory of the tenants' secret directories. When set, each tenant's `drive.credentialFile` must lie in `<root>/<tenant id>/` (symbolic links resolved) and that directory's `tenant-id` file must hold the tenant id, else the file is refused ("Drive credential"). A relative path is made absolute against the working directory at start |
 
 Image: `docker build -t ddd-agent-sandbox-broker --build-arg VERSION=X.Y.Z broker` — scratch, user 65534, needs no
 writable path (run with a read-only root), `go vet` and `go test` run in the build.
@@ -94,8 +94,16 @@ one line). It belongs to that tenant alone:
   credential file, and the `transfer` role refuses two tenants whose files hold the same credential (the drive would
   serve both as one tenant). With `BROKER_TENANT_SECRETS_ROOT` each credential file must lie in
   `<root>/<tenant id>/`, whose `tenant-id` file names the tenant: an entry copied from another tenant cannot name that
-  tenant's secret. The broker cannot see a credential's kind (it is opaque): the drive enforces it, and a credential of
-  another kind or tenant shows as `403` or `401` of the drive in the runner's transfer outcome.
+  tenant's secret. The `tenant-id` file and the credential are read through one handle of the tenant's directory
+  (the path is checked first; a link or directory swapped after the check cannot lead out of it, and the marker read
+  is the one of the directory the credential comes from). A changed credential or `tenant-id` file reloads, also for a
+  refused file still on disk: correcting a new tenant's marker or credential retries it. The broker cannot see a
+  credential's kind (it is opaque): the drive enforces it, and a credential of another kind or tenant shows as `403`
+  or `401` of the drive in the runner's transfer outcome.
+- **Limit without `BROKER_TENANT_SECRETS_ROOT`:** uniqueness does not prove ownership. A tenant file that swaps two
+  tenants' `credentialFile` paths passes every check (each credential is still unique), and each tenant's transfers
+  then reach the drive as the other tenant. With several tenants on one broker, set `BROKER_TENANT_SECRETS_ROOT` and
+  keep each tenant's secrets in its own directory with its `tenant-id` file.
 
 Read by a small YAML subset reader (`yaml.go`: block and flow mappings and sequences, quoted and plain scalars,
 comments; no anchors, tags or block scalars); unknown keys are refused. Scopes: `sandboxes:create`, `:read`,

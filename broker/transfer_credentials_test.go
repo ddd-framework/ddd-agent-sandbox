@@ -155,3 +155,220 @@ func TestAReloadWithACrossTenantCredentialKeepsTheFileInForce(t *testing.T) {
 		t.Fatalf("credential in force: %q", got)
 	}
 }
+
+// readSwappingAfterTheCheck checks a credential path, runs swap and reads it: what the read finds after a change on
+// disk between the two steps.
+func readSwappingAfterTheCheck(t *testing.T, root, tenantID, path string, swap func()) (string, error) {
+	t.Helper()
+	checked, err := checkTenantSecretPath(root, tenantID, path)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	swap()
+	return checked.readCredential()
+}
+
+func TestALinkSwappedAfterTheCheckNeverReadsAnotherTenantsCredential(t *testing.T) {
+	root := secretDirectories(t)
+	link := filepath.Join(root, "tenant-b", "drive", "current")
+	if err := os.Symlink(filepath.Join(root, "tenant-b", "drive", "credential"), link); err != nil {
+		t.Fatal(err)
+	}
+	if credential, err := readTenantSecretCredential(root, "tenant-b", link); err != nil || credential != "tenant-b-transfer-credential" {
+		t.Fatalf("a link inside the directory: %q %v", credential, err)
+	}
+
+	// the link is pointed at tenant-a's credential after it was found inside tenant-b's directory: the read follows
+	// the path that was checked, not the link
+	if credential, err := readSwappingAfterTheCheck(t, root, "tenant-b", link, func() {
+		os.Remove(link)
+		if err := os.Symlink(filepath.Join(root, "tenant-a", "drive", "credential"), link); err != nil {
+			t.Fatal(err)
+		}
+	}); err != nil || credential != "tenant-b-transfer-credential" {
+		t.Fatalf("a link swapped after the check must not be followed: %q %v", credential, err)
+	}
+
+	// the checked file itself becomes a link to tenant-a's credential: the read through the directory handle refuses it
+	checked := filepath.Join(root, "tenant-b", "drive", "credential")
+	credential, err := readSwappingAfterTheCheck(t, root, "tenant-b", checked, func() {
+		os.Remove(checked)
+		if err := os.Symlink(filepath.Join(root, "tenant-a", "drive", "credential"), checked); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || credential != "" || !strings.Contains(err.Error(), "is not readable inside the secret directory of the tenant") {
+		t.Fatalf("a file swapped for a link out of the directory must be refused: %q %v", credential, err)
+	}
+}
+
+func TestADirectorySwappedAfterTheCheckIsCaughtByItsMarker(t *testing.T) {
+	root := secretDirectories(t)
+	credential := filepath.Join(root, "tenant-b", "drive", "credential")
+
+	// tenant-a's directory takes the place of tenant-b's after the path check
+	read, err := readSwappingAfterTheCheck(t, root, "tenant-b", credential, func() {
+		if err := os.Rename(filepath.Join(root, "tenant-b"), filepath.Join(root, "tenant-b-old")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(root, "tenant-a"), filepath.Join(root, "tenant-b")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || read != "" || !strings.Contains(err.Error(), "names another tenant") {
+		t.Fatalf("the marker read through the same handle must refuse the swapped directory: %q %v", read, err)
+	}
+}
+
+func TestASecretVolumeLayoutWithDataLinksIsRead(t *testing.T) {
+	// the layout of a Kubernetes secret volume: files link to ..data, which links to a timestamped directory
+	root := t.TempDir()
+	tenantDirectory := filepath.Join(root, "tenant-a")
+	if err := os.MkdirAll(filepath.Join(tenantDirectory, "..2026_12_12_00_00_00.1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(tenantDirectory, "..2026_12_12_00_00_00.1", tenantIDMarkerFile), "tenant-a\n")
+	writeFile(t, filepath.Join(tenantDirectory, "..2026_12_12_00_00_00.1", "credential"), "tenant-a-transfer-credential\n")
+	for _, link := range [][2]string{{"..2026_12_12_00_00_00.1", "..data"}, {"..data/" + tenantIDMarkerFile, tenantIDMarkerFile},
+		{"..data/credential", "credential"}} {
+		if err := os.Symlink(link[0], filepath.Join(tenantDirectory, link[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	credential, err := readTenantSecretCredential(root, "tenant-a", filepath.Join(tenantDirectory, "credential"))
+	if err != nil || credential != "tenant-a-transfer-credential" {
+		t.Fatalf("secret volume layout: %q %v", credential, err)
+	}
+}
+
+func TestCorrectingTheMarkerOfARefusedTenantReloads(t *testing.T) {
+	root := secretDirectories(t)
+	credentialOf := func(id string) string { return filepath.Join(root, id, "drive", "credential") }
+	bothTenants := twoDriveTenants(credentialOf("tenant-a"), credentialOf("tenant-b"))
+	onlyTenantA := bothTenants[:strings.Index(bothTenants, "  - id: tenant-b")]
+	path := filepath.Join(t.TempDir(), "tenants.yaml")
+	writeFile(t, path, onlyTenantA)
+	content, _ := os.ReadFile(path)
+	tenants, err := parseTenantFile(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, TenantsFile: path, APIURL: "http://api.invalid", TenantSecretsRoot: root},
+		tenants, newTestKeys(t, "sandbox.test").ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := broker.loadCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	broker.tenantsDigest = broker.sourceDigest(content, tenants)
+
+	// tenant-b is added while its marker still names another tenant: refused, once
+	writeFile(t, filepath.Join(root, "tenant-b", tenantIDMarkerFile), "tenant-a\n")
+	writeFile(t, path, bothTenants)
+	if reloaded, err := broker.reloadTenants(false, "test"); reloaded || err == nil || !strings.Contains(err.Error(), "names another tenant") {
+		t.Fatalf("a wrong marker must not reload: %v %v", reloaded, err)
+	}
+	if reloaded, err := broker.reloadTenants(false, "test"); reloaded || err != nil {
+		t.Fatalf("an unchanged refused file is reported once: %v %v", reloaded, err)
+	}
+
+	// only the marker is corrected (tenant file and file in force unchanged): the refused file is tried again
+	writeFile(t, filepath.Join(root, "tenant-b", tenantIDMarkerFile), "tenant-b\n")
+	if reloaded, err := broker.reloadTenants(false, "test"); !reloaded || err != nil {
+		t.Fatalf("a corrected marker must reload: %v %v", reloaded, err)
+	}
+	if got := broker.tenantFile().credentials["tenant-b"]; got != "tenant-b-transfer-credential" {
+		t.Fatalf("credential of the added tenant: %q", got)
+	}
+	if reloaded, err := broker.reloadTenants(false, "test"); reloaded || err != nil {
+		t.Fatalf("no reload without a change: %v %v", reloaded, err)
+	}
+}
+
+func TestCorrectingTheCredentialOfARefusedTenantReloads(t *testing.T) {
+	root := secretDirectories(t)
+	credentialOf := func(id string) string { return filepath.Join(root, id, "drive", "credential") }
+	bothTenants := twoDriveTenants(credentialOf("tenant-a"), credentialOf("tenant-b"))
+	onlyTenantA := bothTenants[:strings.Index(bothTenants, "  - id: tenant-b")]
+	path := filepath.Join(t.TempDir(), "tenants.yaml")
+	writeFile(t, path, onlyTenantA)
+	content, _ := os.ReadFile(path)
+	tenants, _ := parseTenantFile(content)
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, TenantsFile: path, APIURL: "http://api.invalid"},
+		tenants, newTestKeys(t, "sandbox.test").ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := broker.loadCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	broker.tenantsDigest = broker.sourceDigest(content, tenants)
+
+	// tenant-b is added with a missing credential file, then the file appears
+	os.Remove(credentialOf("tenant-b"))
+	writeFile(t, path, bothTenants)
+	if reloaded, err := broker.reloadTenants(false, "test"); reloaded || err == nil {
+		t.Fatalf("a missing credential must not reload: %v %v", reloaded, err)
+	}
+	writeFile(t, credentialOf("tenant-b"), "tenant-b-transfer-credential\n")
+	if reloaded, err := broker.reloadTenants(false, "test"); !reloaded || err != nil {
+		t.Fatalf("the credential that appeared must reload: %v %v", reloaded, err)
+	}
+}
+
+func TestARelativeSecretsRootIsMadeAbsoluteWhenRead(t *testing.T) {
+	root := secretDirectories(t)
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeRoot, err := filepath.Rel(working, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := readConfig([]string{"-roles", "transfer", "-api-url", "http://api.invalid", "-tenant-secrets-root", relativeRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(config.TenantSecretsRoot) {
+		t.Fatalf("secrets root not absolute: %q", config.TenantSecretsRoot)
+	}
+	// an absolute credential path is found inside the root that was given relative
+	credential, err := readTenantSecretCredential(config.TenantSecretsRoot, "tenant-a", filepath.Join(root, "tenant-a", "drive", "credential"))
+	if err != nil || credential != "tenant-a-transfer-credential" {
+		t.Fatalf("credential below a relative root: %q %v", credential, err)
+	}
+}
+
+func TestACredentialRotatedWhileTheStartReadsItReloads(t *testing.T) {
+	directory := t.TempDir()
+	credentialOf := func(id string) string { return filepath.Join(directory, id) }
+	writeFile(t, credentialOf("a"), "credential-of-a\n")
+	writeFile(t, credentialOf("b"), "credential-of-b\n")
+	path := filepath.Join(t.TempDir(), "tenants.yaml")
+	writeFile(t, path, twoDriveTenants(credentialOf("a"), credentialOf("b")))
+	content, _ := os.ReadFile(path)
+	tenants, err := parseTenantFile(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := newBroker(Config{Roles: map[string]bool{"transfer": true}, TenantsFile: path, APIURL: "http://api.invalid"},
+		tenants, newTestKeys(t, "sandbox.test").ring, nil, nil, &syncBuffer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// tenant-a's credential is rotated after the start's digest, while the credentials are read: the start keeps the
+	// value it read, the digest of the old one makes the next tick reload the new one
+	err = broker.startTenantFile(content, func() error {
+		if err := broker.loadCredentials(); err != nil {
+			return err
+		}
+		writeFile(t, credentialOf("a"), "rotated-credential-of-a\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := broker.tenantFile().credentials["tenant-a"]; got != "credential-of-a" {
+		t.Fatalf("credential read at start: %q", got)
+	}
+	if reloaded, err := broker.reloadTenants(false, "test"); !reloaded || err != nil {
+		t.Fatalf("a credential rotated during the start must reload: %v %v", reloaded, err)
+	}
+	if got := broker.tenantFile().credentials["tenant-a"]; got != "rotated-credential-of-a" {
+		t.Fatalf("credential after the reload: %q", got)
+	}
+}
