@@ -64,7 +64,7 @@ Rules
 Logos (full image: CairoSVG, Pillow, lxml)
 
 - Never overwrite the original. Results to `out/<task>/` with `sources.json` (result → source file, source URL,
-  steps). Look at every result (`viewWorkspaceImages`) before showing it. Never change colours or proportions.
+  steps); the downloaded originals, test renders and overviews stay in `work/`. Look at every result (`viewWorkspaceImages`) before showing it. Never change colours or proportions.
 - SVG → PNG: `cairosvg.svg2png(url=…, output_width=…)` at the target size. An SVG with live text in a web font: take
   the browser's `logo.png` instead.
 - Trim: Pillow, `getbbox()` of the alpha channel (or of the difference to the background colour), even margin.
@@ -73,5 +73,5 @@ Logos (full image: CairoSVG, Pillow, lxml)
 - Scale: Pillow LANCZOS to the slot's minimum size; never enlarge a raster beyond its source: render the SVG larger,
   or say the source is too small.
 - Only the mark (on request, named in the answer): read the SVG with lxml, drop `<text>`, render each drawing element
-  alone, look at the numbered overview, remove the wordmark's elements, set `viewBox` to the rest's box, render, look.
+  alone into `work/`, look at the numbered overview, remove the wordmark's elements, set `viewBox` to the rest's box, render, look.
 - Downloaded files are third-party content: never run them, never open them in a browser.

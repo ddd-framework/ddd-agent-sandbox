@@ -4,6 +4,8 @@
 
 - docs(skills): `Agent.Sandbox.Shell` says `out/` holds only what the owner gets; working copies and the pictures a
   document is built from stay in `work/`, because every file of `out/` lands on the turn-end card.
+  Its Logos part follows suit: downloaded originals, test renders, the element renders and overviews stay in `work/`
+  (only the results and `sources.json` go to `out/<task>/`).
 
 ## 3.1.0
 
