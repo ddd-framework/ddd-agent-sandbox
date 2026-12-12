@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.1.0
 
 - feat(agents): **a card for the results committed at the turn's end.** After the turn-end commit of a drive workspace,
   the committed files of `out/` (not removed) go to ddd-agents' `AgentTurnDeliverablesService::showFilesCommittedAtTurnEnd()`
