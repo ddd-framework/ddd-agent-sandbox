@@ -247,6 +247,15 @@ func readConfig(arguments []string) (Config, error) {
 		config.TrustedProxies = append(config.TrustedProxies, network)
 	}
 	config.GatewayHeaders = splitList(*gatewayHeaders)
+	if config.TenantSecretsRoot != "" {
+		// absolute once, when it is read: the containment check compares it with the resolved credential paths, which
+		// are absolute (a relative root would refuse every tenant)
+		absoluteRoot, err := filepath.Abs(config.TenantSecretsRoot)
+		if err != nil {
+			return Config{}, fmt.Errorf("BROKER_TENANT_SECRETS_ROOT: %w", err)
+		}
+		config.TenantSecretsRoot = absoluteRoot
+	}
 	if value := strings.TrimSpace(*tenantsReload); value != "off" && value != "0" && value != "" {
 		parsed, err := time.ParseDuration(value)
 		if err != nil || parsed < 0 {
@@ -387,13 +396,9 @@ func serve(config Config) error {
 		}
 	}
 	broker := newBroker(config, tenants, keys, store, &dnsDiscoverer{resolver: net.DefaultResolver}, os.Stdout, logger)
-	if config.Roles["transfer"] {
-		if err := broker.loadCredentials(); err != nil {
-			return err
-		}
-		broker.checkTransferCapacity(broker.tenantFile())
+	if err := broker.startTenantFile(content, broker.loadCredentials); err != nil {
+		return err
 	}
-	broker.tenantsDigest = broker.sourceDigest(content, tenants)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	// every role reads the tenant file: reload it on a change of its content and at once on SIGHUP
@@ -465,6 +470,20 @@ func (broker *Broker) tenantFile() *TenantFile {
 	return broker.tenants.Load()
 }
 
+// startTenantFile takes the reload digest of the tenant file in force, then (transfer role) reads its drive credentials
+// with loadCredentials and checks the transfer capacity. The digest comes first, as in the reload path: a credential or
+// tenant-id file rotated while the credentials are read differs from the digest, so the next tick reloads it.
+func (broker *Broker) startTenantFile(content []byte, loadCredentials func() error) error {
+	broker.tenantsDigest = broker.sourceDigest(content, broker.tenantFile())
+	if broker.config.Roles["transfer"] {
+		if err := loadCredentials(); err != nil {
+			return err
+		}
+		broker.checkTransferCapacity(broker.tenantFile())
+	}
+	return nil
+}
+
 // loadCredentials reads the drive credentials of the tenant file in force (at start, before any call).
 func (broker *Broker) loadCredentials() error {
 	return loadCredentialsInto(broker.tenantFile(), broker.config.TenantSecretsRoot)
@@ -514,10 +533,6 @@ const tenantIDMarkerFile = "tenant-id"
 // maximumCredentialFileBytes bounds the read of a credential file and of a tenant-id file.
 const maximumCredentialFileBytes = 64 << 10
 
-// tenantSecretCheckedHook runs between the containment check of a tenant's credential path and its read (tests swap
-// links there); nil in operation.
-var tenantSecretCheckedHook func()
-
 // readTenantSecretCredential reads a tenant's drive credential from <secretsRoot>/<tenantID>/. It refuses a path outside
 // that directory (symbolic links resolved, as a Kubernetes secret volume's ..data link stays inside it) and a directory
 // whose tenant-id file does not name the tenant. The tenant-id file and the credential are read through ONE handle of
@@ -525,39 +540,62 @@ var tenantSecretCheckedHook func()
 // refused), so a link or directory swapped after the path check can neither lead to another tenant's secret nor
 // separate the marker that was checked from the credential that is read.
 func readTenantSecretCredential(secretsRoot, tenantID, path string) (string, error) {
+	checked, err := checkTenantSecretPath(secretsRoot, tenantID, path)
+	if err != nil {
+		return "", err
+	}
+	return checked.readCredential()
+}
+
+// checkedTenantSecretPath is a credential path found inside a tenant's secret directory, not read yet.
+type checkedTenantSecretPath struct {
+	tenantID string
+	// path as the tenant file names it; directoryPath <root>/<tenant id> as configured (both for messages)
+	path, directoryPath string
+	// directory: the tenant directory with its links resolved; relative: the credential's path below it
+	directory, relative string
+}
+
+// checkTenantSecretPath resolves the tenant directory and the credential path (symbolic links followed) and answers the
+// credential's place below the directory; a path outside it is refused.
+func checkTenantSecretPath(secretsRoot, tenantID, path string) (checkedTenantSecretPath, error) {
 	tenantDirectoryPath := filepath.Join(secretsRoot, tenantID)
 	tenantDirectory, err := filepath.EvalSymlinks(tenantDirectoryPath)
 	if err != nil {
-		return "", fmt.Errorf("the secret directory of the tenant (%s) is not readable: %w", tenantDirectoryPath, err)
+		return checkedTenantSecretPath{}, fmt.Errorf("the secret directory of the tenant (%s) is not readable: %w", tenantDirectoryPath, err)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", fmt.Errorf("%s is not readable: %w", path, err)
+		return checkedTenantSecretPath{}, fmt.Errorf("%s is not readable: %w", path, err)
 	}
 	relative, err := filepath.Rel(tenantDirectory, resolved)
 	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-		return "", fmt.Errorf("%s is not in the secret directory of the tenant (%s)", path, tenantDirectoryPath)
+		return checkedTenantSecretPath{}, fmt.Errorf("%s is not in the secret directory of the tenant (%s)", path, tenantDirectoryPath)
 	}
-	if tenantSecretCheckedHook != nil {
-		tenantSecretCheckedHook()
-	}
-	root, err := os.OpenRoot(tenantDirectory)
+	return checkedTenantSecretPath{tenantID: tenantID, path: path, directoryPath: tenantDirectoryPath, directory: tenantDirectory,
+		relative: relative}, nil
+}
+
+// readCredential reads the tenant-id file and the credential of a checked path through one handle of the tenant
+// directory; what changed on disk since the check cannot lead out of it.
+func (checked checkedTenantSecretPath) readCredential() (string, error) {
+	root, err := os.OpenRoot(checked.directory)
 	if err != nil {
-		return "", fmt.Errorf("the secret directory of the tenant (%s) is not readable: %w", tenantDirectoryPath, err)
+		return "", fmt.Errorf("the secret directory of the tenant (%s) is not readable: %w", checked.directoryPath, err)
 	}
 	defer root.Close()
 	marker, err := readRootRegularFile(root, tenantIDMarkerFile)
 	if err != nil {
 		return "", fmt.Errorf("the secret directory of the tenant has no readable %s file: %w", tenantIDMarkerFile, err)
 	}
-	if strings.TrimSpace(string(marker)) != tenantID {
+	if strings.TrimSpace(string(marker)) != checked.tenantID {
 		return "", fmt.Errorf("the %s file of the secret directory names another tenant", tenantIDMarkerFile)
 	}
-	content, err := readRootRegularFile(root, relative)
+	content, err := readRootRegularFile(root, checked.relative)
 	if err != nil {
-		return "", fmt.Errorf("%s is not readable inside the secret directory of the tenant (%s): %w", path, tenantDirectoryPath, err)
+		return "", fmt.Errorf("%s is not readable inside the secret directory of the tenant (%s): %w", checked.path, checked.directoryPath, err)
 	}
-	return credentialFromContent(path, content)
+	return credentialFromContent(checked.path, content)
 }
 
 // readRootRegularFile reads a regular file below the root handle (at most maximumCredentialFileBytes); the type is
