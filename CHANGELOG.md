@@ -5,7 +5,8 @@
 - fix(admin): a drive outage under ddd-clouddrive 2.x (`DriveServiceUnavailableException`, now a 503 Core
   `ServiceUnavailableException` instead of a 500 `InternalErrorException`) lets the administration's list of stored
   workspaces answer empty again (logged, not cached) instead of failing the screen. Works with ddd-clouddrive 1.x and
-  2.x without a dependency on the clouddrive class.
+  2.x without a dependency on the clouddrive class. The warning goes through the new protected hook
+  `SandboxAdministrationService::logStoredKeysListingFailure()` (a host may override it, e.g. to log to the issues log).
 - chore(deps): compatible with ddd-clouddrive 2.0: `conflict` `<1.0.0 || >=3.0.0`, require-dev and suggest
   `^1.0 || ^2.0`. Needs `mgamadeus/ddd` ^4.3.1 (`ServiceUnavailableException`).
 

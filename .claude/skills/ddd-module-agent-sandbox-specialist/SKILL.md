@@ -71,7 +71,8 @@ metadata:
   `conflict` `<1.0.0 || >=3.0.0` for both; 0.8.38 took ddd-agents 0.46.x to 0.49.x): update them in one step; a new
   major of either needs a sandbox release that widens the range. A drive outage is `DriveServiceUnavailableException`,
   a 500 (`InternalErrorException`) in ddd-clouddrive 1.x and a 503 (Core `ServiceUnavailableException`) from 2.0: a
-  catch of the outage names both (the admin's list of stored workspaces answers empty, logged, not cached).
+  catch of the outage names both (the admin's list of stored workspaces answers empty, not cached, logged through
+  the overridable `SandboxAdministrationService::logStoredKeysListingFailure()`).
 - Long commands 0.8: background jobs of ddd-agents. Host duties: the transports, workers and
   reaper cron of ddd-agents' background jobs (`ai_background_jobs` ends a sandbox job with a save: allow about 90 s per
   message); for hours-long commands raise `AI.backgroundJobs.maxRunSeconds`, `AI.Sandbox.runner.maxJobTimeoutSeconds`
