@@ -34,6 +34,17 @@ Brand kit
   the user's language and number format.
 - Logos: never recoloured or distorted; preparing one (SVG to PNG, trim, transparent background, scale): the Logos part of Agent.Sandbox.Shell.
 
+Pictures made for the document (a picture set)
+
+- ONE first step: the plan and every picture's description (label + what only it shows). Then, in ONE step, start the
+  set (ONE `generateImageSet` call) AND the document: write the build script while the set is painted. Never wait
+  idle for the pictures, never poll for them.
+- The file names are known before the pictures exist: `<date> <label>.png` (today's date, the item's label) in the
+  images folder the set's result names, below `/workspace`; the script refers to those paths and skips a missing
+  picture with a placeholder.
+- Build in `work/`; only the finished PDF (or deck) goes to `out/`.
+- After the set's end: only compile, look once (the check below), answer.
+
 Files
 
 - Results under a speaking folder (`out/decks/orders-2026.pptx`). Never overwrite a result of another conversation:

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- docs(skills): `Agent.Sandbox.Documents` has a part for pictures made for the document (a picture set): plan and
+  picture descriptions in one first step, then the set and the build script in ONE step (no idle waiting), the file
+  names known from the labels (`<date> <label>.png` in the images folder the set's result names), build in `work/`,
+  only the finished PDF to `out/`, after the set only compile, look once, answer. Host steps: none.
 - fix(drive): **a busy drive is a warning and a clear answer, not an error on the agent host.** A drive step that meets
   a busy or restarting drive service (a Core `ServiceUnavailableException` with a retry hint, as ddd-clouddrive 2.2+
   sends for "no free slot" after its own wait: `SandboxDriveWorkspaceStoreService::findTransientDriveRefusal()`) is
