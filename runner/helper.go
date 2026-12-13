@@ -368,7 +368,7 @@ func helperManifest(workspace string, drive bool) error {
 			return err
 		}
 		if entry.IsDir() {
-			if name == RunnerDir || name == lostAndFound || drive && name == DriveSpacesDir {
+			if name == RunnerDir || name == lostAndFound || drive && (name == DriveSpacesDir || name == DrivePinnedDir) {
 				return fs.SkipDir
 			}
 			return nil

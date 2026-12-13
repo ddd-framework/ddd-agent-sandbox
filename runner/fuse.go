@@ -161,6 +161,8 @@ type fuseFileView struct {
 	size  int64
 	sha   string
 	local bool
+	// linkTarget: set for a pinned file with a real copy (DrivePinnedDir): the file shows as a symlink to it
+	linkTarget string
 }
 
 type fuseChild struct {
@@ -423,7 +425,11 @@ func (service *fuseService) publish(state *DriveState) {
 			if entry.LinkTarget != "" {
 				continue
 			}
-			view.files[entryPath] = fuseFileView{size: entry.Size, sha: contentOf(entry), local: entry.Local}
+			fileView := fuseFileView{size: entry.Size, sha: contentOf(entry), local: entry.Local}
+			if state.PinnedCopies[pinnedCopyPath(name, entryPath)] == fileView.sha && fileView.local {
+				fileView.linkTarget = pinnedCopyLinkTarget(name, entryPath)
+			}
+			view.files[entryPath] = fileView
 			child, isDir := entryPath, false
 			for {
 				parent := path.Dir(child)
@@ -578,6 +584,11 @@ func (directory *fuseDir) Lookup(ctx context.Context, name string, out *fuse.Ent
 		return directory.NewInode(ctx, node, fs.StableAttr{Mode: syscall.S_IFREG, Ino: fuseInode(directory.mount, "virtual", name)}), fs.OK
 	}
 	full := path.Join(directory.relative, name)
+	if file, ok := view.files[full]; ok && file.linkTarget != "" {
+		node := &fuseLink{service: directory.service, target: file.linkTarget}
+		node.attributes(&out.Attr)
+		return directory.NewInode(ctx, node, fs.StableAttr{Mode: syscall.S_IFLNK, Ino: fuseInode(directory.mount, full, file.sha, "link")}), fs.OK
+	}
 	if file, ok := view.files[full]; ok {
 		node := &fuseFile{service: directory.service, mount: directory.mount, relative: full, view: file}
 		node.attributes(&out.Attr)
@@ -606,6 +617,8 @@ func (directory *fuseDir) Readdir(_ context.Context) (fs.DirStream, syscall.Errn
 		full := path.Join(directory.relative, child.name)
 		if child.isDir {
 			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFDIR, Ino: fuseInode(directory.mount, full, "/")})
+		} else if file, ok := view.files[full]; ok && file.linkTarget != "" {
+			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFLNK, Ino: fuseInode(directory.mount, full, file.sha, "link")})
 		} else if file, ok := view.files[full]; ok {
 			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFREG, Ino: fuseInode(directory.mount, full, file.sha)})
 		}
@@ -665,6 +678,35 @@ func (file *fuseFile) Open(ctx context.Context, flags uint32) (fs.FileHandle, ui
 	}
 	file.service.recordMiss(path.Join(DriveSpacesDir, file.mount, file.relative), pid)
 	return nil, 0, syscall.ENODATA
+}
+
+// fuseLink is a pinned file with a real copy below DrivePinnedDir: a symlink to it, so the content is a plain file of
+// the workspace (memory-mappable; a FUSE file is not under gVisor).
+type fuseLink struct {
+	fs.Inode
+	service *fuseService
+	target  string
+}
+
+var (
+	_ fs.NodeReadlinker = (*fuseLink)(nil)
+	_ fs.NodeGetattrer  = (*fuseLink)(nil)
+)
+
+func (link *fuseLink) attributes(out *fuse.Attr) {
+	out.Mode = syscall.S_IFLNK | 0o777
+	out.Nlink = 1
+	out.Size = uint64(len(link.target))
+	out.SetTimes(nil, &link.service.started, &link.service.started)
+}
+
+func (link *fuseLink) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	link.attributes(&out.Attr)
+	return fs.OK
+}
+
+func (link *fuseLink) Readlink(_ context.Context) ([]byte, syscall.Errno) {
+	return []byte(link.target), fs.OK
 }
 
 // fuseVirtual is SPACE.md or .drive-index at the mount root: generated, read from the current snapshot.

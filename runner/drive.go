@@ -29,6 +29,11 @@ const (
 	DriveMountsDir  = "mounts"
 	// DriveConflictsDir holds the merge side files (conflict markers), below the runner folder: never synced
 	DriveConflictsDir = RunnerDir + "/conflicts"
+	// DrivePinnedDir holds real copies of the pinned files of streamed mounts (root-owned, read-only, never synced):
+	// the placeholder FUSE shows such a file as a symlink to its copy, because a FUSE file cannot be memory-mapped under
+	// gVisor (mmap answers ENOSYS) and tools that map their input (typst's fonts, many font and image loaders) would
+	// see nothing; read(2) alone worked
+	DrivePinnedDir = ".drive-pinned"
 )
 
 // DefaultDriveIgnore is the exclusion list when the claim names none (gitignore style: a leading slash anchors).
@@ -142,7 +147,9 @@ type DriveState struct {
 	// tree. MountFilesystem says which, with the reason when the FUSE could not be mounted.
 	Streamed        bool   `json:"streamed,omitempty"`
 	MountFilesystem string `json:"mountFilesystem,omitempty"`
-	rules           []ignoreRule
+	// PinnedCopies: workspace path of a real copy of a pinned streamed mount file (below DrivePinnedDir) → its sha256
+	PinnedCopies map[string]string `json:"pinnedCopies,omitempty"`
+	rules        []ignoreRule
 	// scanCache: the stat and hash of every file at the last scan (no re-hash of unchanged files)
 	scanCache    map[string]knownStat
 	mountTextMax int64
@@ -275,7 +282,7 @@ func parseIgnoreRules(lines []string) []ignoreRule {
 
 // alwaysExcluded are root entries that are never part of the own drive.
 var alwaysExcluded = map[string]bool{RunnerDir: true, DriveSpacesDir: true, DriveMountsDir: true, DriveIndexFile: true,
-	lostAndFound: true}
+	DrivePinnedDir: true, lostAndFound: true}
 
 // driveExcluded answers whether a workspace-relative path is outside the sync (checked per walked level).
 func driveExcluded(rules []ignoreRule, relative string) bool {

@@ -433,6 +433,7 @@ func (session *Session) finishSync(state *DriveState, result *PullResult) {
 	result.Evicted = append(result.Evicted, session.enforceBudget(state)...)
 	state.collectGarbage()
 	session.writeIndexes(state)
+	session.syncPinnedCopies(state)
 	if session.fuse != nil && session.fuse.session.Load() == session {
 		session.fuse.publish(state)
 	}
@@ -1537,6 +1538,68 @@ func (session *Session) writeMountFile(state *DriveState, workspacePath, sha str
 	}
 	defer source.Close()
 	return session.writeRootFileFrom(workspacePath, source)
+}
+
+// pinnedCopyPath: the workspace path of the real copy of a pinned file of a streamed mount.
+func pinnedCopyPath(mount, relative string) string {
+	return path.Join(DrivePinnedDir, mount, relative)
+}
+
+// pinnedCopyLinkTarget: the relative symlink target from a mount file's place to its copy
+// (drivespaces/<mount>/a/b.ttf → ../../../.drive-pinned/<mount>/a/b.ttf); relative, so it resolves wherever the
+// workspace is mounted.
+func pinnedCopyLinkTarget(mount, relative string) string {
+	depth := 2 + strings.Count(relative, "/")
+	return strings.Repeat("../", depth) + pinnedCopyPath(mount, relative)
+}
+
+// syncPinnedCopies keeps a root-owned, read-only copy (DrivePinnedDir) of every local file below a pinned folder of a
+// streamed mount, and removes the copies of files no longer pinned, local or present. Plan B writes real files into
+// the tree already and keeps none. A copy that cannot be written leaves the file a plain FUSE file (readable, not
+// mappable). The caller holds the state mutex.
+func (session *Session) syncPinnedCopies(state *DriveState) {
+	if !state.Streamed && len(state.PinnedCopies) == 0 {
+		return
+	}
+	wanted := map[string]string{}
+	if state.Streamed {
+		for _, name := range state.mountNames() {
+			mount := state.Mounts[name]
+			for entryPath, entry := range mount.Entries {
+				if entry.LinkTarget != "" || !entry.Local || !underPinned(mount.Pinned, entryPath) {
+					continue
+				}
+				if sha := contentOf(entry); state.hasBlob(sha) {
+					wanted[pinnedCopyPath(name, entryPath)] = sha
+				}
+			}
+		}
+	}
+	if state.PinnedCopies == nil {
+		state.PinnedCopies = map[string]string{}
+	}
+	for copyPath, sha := range state.PinnedCopies {
+		if wanted[copyPath] != sha {
+			session.removeRootFile(copyPath)
+			delete(state.PinnedCopies, copyPath)
+		}
+	}
+	for copyPath, sha := range wanted {
+		if state.PinnedCopies[copyPath] == sha {
+			continue
+		}
+		source, err := os.Open(state.cachePath(sha))
+		if err == nil {
+			err = session.writeRootFileFrom(copyPath, source)
+			source.Close()
+		}
+		if err != nil {
+			session.runner.logger.Warn("pinned mount file not copied; it stays a FUSE file", "session", session.ID,
+				"path", copyPath, "reason", err.Error())
+			continue
+		}
+		state.PinnedCopies[copyPath] = sha
+	}
 }
 
 func (session *Session) removeRootFile(relative string) {

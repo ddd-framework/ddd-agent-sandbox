@@ -11,7 +11,14 @@
   the check it always had: looking at every rendered page before saying done.
 - The `locked:` line of `drive commit` needs a ddd-clouddrive whose commit result carries locked lines; with an older
   one the save line is unchanged.
+- **Runner image: rebuild** for the pinned mount files below (runner change only; no setting). Until then a pinned
+  font of a mount stays a FUSE file that typst cannot map.
 
+- fix(runner): **a pinned file of a streamed mount is a real, memory-mappable file.** Under gVisor a FUSE file cannot
+  be `mmap`ed (`ENOSYS`), so typst (`--font-path drivespaces/library/…/fonts`) skipped pinned fonts as "unknown font
+  family" while `cat` and `cp` read them. The runner now keeps a runner-owned 0444 copy of each local file below a
+  pinned mount folder in `.drive-pinned/<mount>/<path>` (never synced, not in the manifest, removed at the unpin)
+  and the placeholder FUSE shows that file as a symlink to its copy. Unpinned mount files are unchanged.
 - feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is
   above the scan limit of 25 MB: …`), from ddd-clouddrive's `DriveCommitResult::$lockedLines` when installed (older
   versions: unchanged). The turn-end save line carries it through `buildSummaryLine()`.
