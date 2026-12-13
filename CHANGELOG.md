@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.4.4
 
 - **fix: a sub-agent's shell calls no longer pull the drive at every switch.** The parent and its sub-agents share the
   root's conversation key, each with its own turn key, and the session state remembered only the last pulled turn per
