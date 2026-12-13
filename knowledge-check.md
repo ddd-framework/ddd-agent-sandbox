@@ -1,50 +1,65 @@
-# Knowledge check 3.2.1
+# Knowledge check 3.3.0
 
-Version: 3.2.1
+Version: 3.3.0
 Since: v3.2.0
 
 ## Changelog entries
 
-- **No step needed, no breaking change.** No new setting, right, console option, schema step or floor. — CHANGELOG › Unreleased › "Host / operator"
-- **`consultAdvisor` needs mgamadeus/ddd-agents 2.12+** (skill Agent.Advisor, offered when an advisor model is configured: `AI.advisor.modelName` or the STRONG tier of `AI.delegation.modelTiers`). `Agent.Sandbox.Pdf` names it for the final look "when it is offered"; without it (older ddd-agents, no advisor model) the skill falls back to the check it always had: looking at every rendered page before saying done. — CHANGELOG › Unreleased › "Host / operator"; the agent skill text `config/app/AI/Skills/Agent/Sandbox/Pdf.md`; ddd-agents skill `ddd-module-agents-autonomy-specialist` › delegation-and-sub-agents.md › The advisor
-- The `locked:` line of `drive commit` needs a ddd-clouddrive whose commit result carries locked lines; with an older one the save line is unchanged. — skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`, row added in this pass)
-- feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is above the scan limit of 25 MB: …`), from ddd-clouddrive's `DriveCommitResult::$lockedLines` when installed (older versions: unchanged). The turn-end save line carries it through `buildSummaryLine()`. — skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`, row added in this pass)
-- docs(documents): `Agent.Sandbox.Documents`: a picture goes into the document downscaled to its printed size; a PDF of a few pages above about 10 MB shows full-size pictures went in. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`)
-- docs(documents): **a missing input ends a build with an error, never a placeholder.** `Agent.Sandbox.Documents` no longer tells the build script to skip a missing picture of a set with a placeholder (a cheap run drew grey placeholders on all 24 cards and called the PDF done after viewing the pages): the script stops and names every missing picture, a failed picture is made again or named to the user; the check before handing over counts a placeholder or grey box, and fewer items than asked for, as not done. `Agent.Sandbox.Pdf` says the same for every input (picture, font, data file) and points to `consultAdvisor` (ddd-agents, skill Agent.Advisor) for the final look. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`) and `config/app/AI/Skills/Agent/Sandbox/Pdf.md`
-- docs(shell): `Agent.Sandbox.Shell` says that a file of a mount or a lazy file is fetched with `drive get <path>` before a program reads it (fonts, typst, LaTeX may fall back silently), and where a picture set's `folder` lands. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Shell.md`); `drive get` in `ddd-module-agent-sandbox-specialist` › SKILL.md (files of the drive)
+- Host / operator: no breaking change, no new setting, right, console option, env variable, schema step or floor; `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` unchanged; rollout order PHP side, then the runner image. — CHANGELOG › Unreleased › "Host / operator" (rewritten in this pass); skill `ddd-module-agent-sandbox-specialist` › the bullet "Pinned files of a streamed mount are real files (3.3.0 runner)"
+- Host / operator: `locked:` lines need the ddd-clouddrive release after 2.3.0 and ddd-clouddrive-server 3.5+. — CHANGELOG › Unreleased › "Host / operator"; skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`)
+- Host / operator: `consultAdvisor` needs mgamadeus/ddd-agents 2.12+ and an advisor model; without it the old check stays. — CHANGELOG › Unreleased › "Host / operator"; the agent skill text `config/app/AI/Skills/Agent/Sandbox/Pdf.md`; ddd-agents skill `ddd-module-agents-autonomy-specialist` › delegation-and-sub-agents.md › The advisor
+- fix(runner): **a pinned file of a streamed mount is a real, memory-mappable file** (`.drive-pinned/<mount>/<path>`, symlink from the placeholder FUSE). — `runner/README.md` › "Placeholder FUSE (mounts)"; skill `ddd-module-agent-sandbox-specialist` › the bullet "Pinned files of a streamed mount are real files (3.3.0 runner)" and the Troubleshooting row "typst … ignores a pinned font of a mount" (both added in this pass); the agent skill text `config/app/AI/Skills/Agent/Sandbox/Shell.md` (pin the fonts folder, added in this pass)
+- feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`DriveCommitResult::$lockedLines` of ddd-clouddrive, read with `property_exists()`). — skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`)
+- docs(documents): pictures downscaled to their printed size; a PDF of a few pages above about 10 MB shows full-size pictures. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`)
+- docs(documents): **a missing input ends a build with an error, never a placeholder**; `Agent.Sandbox.Pdf` the same for every input and `consultAdvisor` for the final look. — the agent skill texts `config/app/AI/Skills/Agent/Sandbox/Documents.md` and `config/app/AI/Skills/Agent/Sandbox/Pdf.md`
+- docs(shell): fonts of a mount for `--font-path` are pinned, not only fetched (added in this pass). — `config/app/AI/Skills/Agent/Sandbox/Shell.md`
+- docs(shell): a file of a mount or a lazy file is fetched with `drive get <path>` before a program reads it; where a picture set's `folder` lands. — `config/app/AI/Skills/Agent/Sandbox/Shell.md`; `drive get` in `ddd-module-agent-sandbox-specialist` › SKILL.md (files of the drive)
 
 ## New symbols
 
-None: no public symbol is new since v3.2.0.
+None: no public PHP symbol is new since v3.2.0 (`ddd-knowledge-check` coverage: 0). The runner's new Go names
+(`DrivePinnedDir`, `DriveState.PinnedCopies`, `syncPinnedCopies`) are runner internals, documented by behaviour in
+`runner/README.md`.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.2.0..HEAD` (59eeb30), `## Unreleased`, the
-developer skill and README.md. The release is the agent's skill texts (Documents, Pdf, Shell) and one save line.
+Checked by a session that did not build the change, over `git diff v3.2.0..HEAD` (59eeb30, f15c773 and the docs
+commits), `## Unreleased`, the developer skill, `runner/README.md` and README.md. This pass replaces the 3.2.1 draft
+(v3.2.1 was never tagged; its entries are part of this release).
 
 - **Code against docs (checked):** `SandboxDriveWorkspaceStoreService` appends `locked: <line>` for each locked line
-  of ddd-clouddrive's commit result, read with `property_exists()`, so an older ddd-clouddrive (no such property)
-  changes nothing; the turn-end save line carries it. The Pdf text names `consultAdvisor` only "when it is offered";
-  without it the existing check (every rendered page, the check of Agent.Sandbox.Documents) stays the step before
-  "done".
+  of ddd-clouddrive's commit result, read with `property_exists()`, so ddd-clouddrive 2.3.0 (no such property)
+  changes nothing; the turn-end save line carries it through ddd-clouddrive's `buildSummaryLine()`. Runner:
+  `syncPinnedCopies()` runs after every sync (`finishSync()`), writes through `writeRootFileFrom()` (an `os.Root`,
+  `O_NOFOLLOW`, temporary file then rename: an agent-planted symlink below `.drive-pinned/` cannot redirect the
+  write), keeps only local, pinned, present blobs and removes the rest; the FUSE link target is relative
+  (`../` × (2 + depth)) and resolves from `drivespaces/<mount>/…`; `.drive-pinned` is excluded from the own drive
+  (`alwaysExcluded`) and from the manifest walk (`helperManifest()`).
+- **Stale knowledge found and fixed:** `Agent.Sandbox.Shell` told the agent to `drive get` a mount font before typst
+  reads it; after the runner fix a fetched (unpinned) mount file is still a FUSE file that gVisor cannot map, so the
+  text now says to pin the fonts folder. The developer skill had no word on `.drive-pinned`.
 - **ddd-standards:** no token, secret, setting or env variable added.
-- **Code rules:** no `private` / `final`, `declare(strict_types=1)` kept.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` — a troubleshooting row
-  for the `locked:` save line (added in this pass); the description already routes "a save names failed paths" and
-  "files not local (drive get)" (1,021 characters, unchanged). The agent skills Agent.Sandbox.Documents, .Pdf, .Shell
-  are themselves the changed knowledge. No new skill.
-- References and READMEs updated: CHANGELOG.md (Host / operator part added in this pass); README.md needs no change
-  (it documents the drive bridge, not the skill texts).
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): the Documents text's
-  "skips a missing picture with a placeholder" replaced; nothing else names the placeholder rule.
-- New symbols: none.
-- Version fields of the release: `composer.json` `version`, SKILL.md `metadata.version`.
-- Note for the release: 59eeb30 is a `feat(drive)`; a patch (3.2.1) is the maintainer's choice, a minor would follow
-  the commit type.
+- **Code rules:** no `private` / `final`, `declare(strict_types=1)` kept; no signature of an existing public or
+  protected method changed.
+- **Untrusted input:** no new parser or sink; the locked lines are the drive service's own text, printed like the
+  existing `refused:` lines.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` — description adds
+  "typst misses a pinned font" (1,023 characters, YAML-validated); a body bullet and a Troubleshooting row for the
+  pinned copies. The agent skills Agent.Sandbox.Documents, .Pdf, .Shell are themselves the changed knowledge. No new
+  skill.
+- References and READMEs updated: CHANGELOG.md (Host / operator part rewritten), `runner/README.md` (with f15c773);
+  README.md needs no change (it documents the drive bridge, not the skill texts).
+- Version fields of the release: `composer.json` `version`, `SandboxRunnerContract::CONTRACT_VERSION`,
+  `deploy/k8s/base` `newTag`, SKILL.md `metadata.version`.
+- Notes, not blocking: no unit test covers the `locked:` line (`buildCommitMessageForCli()`); the `.drive-pinned`
+  copies are not counted in the mirror budget (a pinned folder of a mount takes its size twice on disk); a copy an
+  agent deletes stays a dangling symlink until the next change of that file or an unpin and pin.
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
 | "The agent saved a 60 MB PDF and the owner never sees it; `drive commit` printed `locked:`." | `ddd-module-agent-sandbox-specialist` ("a save names failed paths" → Troubleshooting: the version above the scan limit, downscale and commit again) |
+| "typst says unknown font family for the library fonts in drivespaces, but cat reads the file." | `ddd-module-agent-sandbox-specialist` ("typst misses a pinned font" → Troubleshooting: runner image of 3.3.0, pin the fonts folder) |
 | "A cheap run drew grey placeholders for the missing pictures and called the PDF done — which text tells the agent not to?" | `ddd-module-agent-sandbox-specialist` (the agent skills Agent.Sandbox.Documents / Agent.Sandbox.Pdf it ships; the final look via ddd-agents' `consultAdvisor` when offered) |
+| "In which order do we roll out the sandbox release — PHP or runner first?" | `ddd-module-agent-sandbox-specialist` ("rollout order" → CHANGELOG Host / operator: PHP side, then the runner image) |
