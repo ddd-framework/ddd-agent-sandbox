@@ -7,8 +7,10 @@
   file tools' shell; a `shell` or picture call of the same step holding that shell made the runner answer
   `SHELL_BUSY` (409), which ended as an internal error. The size now comes from the folder's listing
   (`SandboxWorkspacesService::findListedWorkspaceFileSize()`, the runner's `GET …/files?path=`, no shell), the bytes from
-  the direct read; the 10 MB cap still refuses a listed picture before its bytes are read, a file the listing does not
-  name is measured after the read.
+  the direct read; the 10 MB cap still refuses a picture before its bytes are read. A file the listing cannot tell
+  about (a folder of more than 2,000 entries, a runner without the listing route) is measured by a `stat` in the files
+  shell first, with the busy retry below (`SandboxWorkspacesService::findWorkspaceFileSizeBeforeRead()`): no file is
+  read without its size known.
 - **fix: a file tool waits for its busy shell.** `readWorkspaceFile` and `searchWorkspaceFiles` still need the files
   shell: on `SHELL_BUSY` the command is tried again (`SandboxWorkspacesService::FILES_SHELL_BUSY_ATTEMPTS`, 0.5 s
   apart); still busy, the call is refused temporarily (`SandboxWorkspacesService::FILES_SHELL_BUSY_REFUSAL`: "call

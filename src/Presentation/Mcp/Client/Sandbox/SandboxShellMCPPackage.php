@@ -1114,8 +1114,9 @@ class SandboxShellMCPPackage extends MCPPackage
     /**
      * The bytes of a workspace picture, read through the runner's confined read (the session's user, os.Root), after its
      * size is known to be below {@see MAX_VIEWED_IMAGE_FILE_BYTES}. No shell: the size comes from the folder's listing
-     * ({@see SandboxWorkspacesService::findListedWorkspaceFileSize()}), so a busy files shell of the same step never
-     * fails the call; a file the listing does not name is read and its bytes measured.
+     * ({@see SandboxWorkspacesService::findWorkspaceFileSizeBeforeRead()}), so a busy files shell of the same step does
+     * not fail the call; only a file the listing cannot tell about is measured by a `stat` in that shell (tried again
+     * while busy, then a temporary refusal) — never read without its size known.
      *
      * @param SandboxWorkspacesService $sandboxWorkspacesService
      * @param string $workspaceKey
@@ -1125,10 +1126,11 @@ class SandboxShellMCPPackage extends MCPPackage
      */
     protected function readViewableImageBytes(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $relativePath): string
     {
-        $listedSize = $sandboxWorkspacesService->findListedWorkspaceFileSize($workspaceKey, $relativePath);
-        if ($listedSize !== null) {
-            static::requireViewableImageSize($listedSize);
+        $fileSize = $sandboxWorkspacesService->findWorkspaceFileSizeBeforeRead($workspaceKey, $relativePath);
+        if ($fileSize === null) {
+            throw new BadRequestException('no such file in the workspace (list pictures with searchWorkspaceFiles {"glob": "work/*.png"})');
         }
+        static::requireViewableImageSize($fileSize);
         $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
         if ($bytes === null) {
             throw new BadRequestException('no such file in the workspace (list pictures with searchWorkspaceFiles {"glob": "work/*.png"})');

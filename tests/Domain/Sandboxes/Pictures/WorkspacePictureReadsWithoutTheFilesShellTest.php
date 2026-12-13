@@ -59,6 +59,49 @@ class WorkspacePictureReadsWithoutTheFilesShellTest extends TestCase
         $this->readViewableImageBytes($sandboxWorkspacesService, 'space-42', 'work/none.png');
     }
 
+    public function testAnUnlistedLargeFileIsMeasuredInTheFilesShellAndNeverRead(): void
+    {
+        $sandboxWorkspacesService = $this->buildWorkspaceWithPicture('space-44', 'work/many/big.png', str_repeat('x', SandboxShellMCPPackage::MAX_VIEWED_IMAGE_FILE_BYTES + 1));
+        $fakeRunner = $sandboxWorkspacesService->fakeSandboxRunnerClientService;
+        $fakeRunner->truncatedListingFolderPaths = ['work/many'];
+
+        try {
+            $this->readViewableImageBytes($sandboxWorkspacesService, 'space-44', 'work/many/big.png');
+            self::fail('an unlisted picture above the cap is refused');
+        } catch (BadRequestException $badRequestException) {
+            self::assertStringContainsString('render it smaller', $badRequestException->getMessage());
+        }
+        self::assertNotContains('work/many/big.png', $fakeRunner->filePathsRead, 'its bytes never reached PHP');
+        self::assertContains(SandboxSession::FILES_SHELL_NAME, $fakeRunner->executedShellNames, 'the listing could not tell: a stat measured it');
+    }
+
+    public function testWithoutAListingAndWithTheShellBusyTheReadIsRefusedTemporarily(): void
+    {
+        $sandboxWorkspacesService = $this->buildWorkspaceWithPicture('space-45', 'work/big.png', str_repeat('x', SandboxShellMCPPackage::MAX_VIEWED_IMAGE_FILE_BYTES + 1));
+        $fakeRunner = $sandboxWorkspacesService->fakeSandboxRunnerClientService;
+        $fakeRunner->refusesListings = true;
+        $fakeRunner->busyAnswersLeftByShellName[SandboxSession::FILES_SHELL_NAME] = 100;
+
+        try {
+            $this->readViewableImageBytes($sandboxWorkspacesService, 'space-45', 'work/big.png');
+            self::fail('a size nobody can tell is no reason to read the file');
+        } catch (AgentToolCallRefusedTemporarilyException $agentToolCallRefusedTemporarilyException) {
+            self::assertSame(SandboxWorkspacesService::FILES_SHELL_BUSY_REFUSAL, $agentToolCallRefusedTemporarilyException->getMessage());
+        }
+        self::assertSame([], $fakeRunner->filePathsRead, 'nothing was read');
+    }
+
+    public function testAFolderListedWholeAnswersAMissingFileWithoutTheShell(): void
+    {
+        $sandboxWorkspacesService = $this->buildWorkspaceWithPicture('space-46', 'work/a.png', (string)base64_decode(self::PNG_BASE64));
+        $fakeRunner = $sandboxWorkspacesService->fakeSandboxRunnerClientService;
+        $executedBefore = count($fakeRunner->executedShellNames);
+
+        self::assertNull($sandboxWorkspacesService->findWorkspaceFileSizeBeforeRead('space-46', 'work/b.png'));
+        self::assertSame(strlen((string)base64_decode(self::PNG_BASE64)), $sandboxWorkspacesService->findWorkspaceFileSizeBeforeRead('space-46', 'work/a.png'));
+        self::assertCount($executedBefore, $fakeRunner->executedShellNames);
+    }
+
     public function testAFileToolCommandWaitsForTheBusyShellAndIsRefusedTemporarilyWhenItStaysBusy(): void
     {
         $sandboxWorkspacesService = $this->buildWorkspaceWithPicture('space-43', 'notes.txt', 'n');

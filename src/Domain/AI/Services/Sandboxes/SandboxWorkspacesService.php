@@ -23,6 +23,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxKnownFileTexts;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxLiveClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxManifestFolderKnownCheck;
 use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryEntry;
+use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryListing;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
@@ -1011,8 +1012,8 @@ class SandboxWorkspacesService extends Service
     /**
      * The size of a workspace file as the runner lists its folder (`GET …/files?path=`: no shell, so a busy shell of
      * the same step never blocks it): the size of a listed file, null when the folder does not list it (no such file
-     * or folder, a folder listed only in part, a listing the runner refuses). A caller with a size cap reads the file
-     * directly when null and checks the size of the bytes ({@see readWorkspaceFileBytes()} answers null without the file).
+     * or folder, a folder listed only in part, a listing the runner refuses). A caller with a size cap uses
+     * {@see findWorkspaceFileSizeBeforeRead()}: a file the listing does not name is never read unbounded.
      *
      * @param string $workspaceKey
      * @param string $relativePath
@@ -1020,17 +1021,58 @@ class SandboxWorkspacesService extends Service
      */
     public function findListedWorkspaceFileSize(string $workspaceKey, string $relativePath): ?int
     {
+        $directoryEntry = $this->findListedDirectoryEntry($this->findDirectoryListingOfFile($workspaceKey, $relativePath), $relativePath);
+        return $directoryEntry !== null && $directoryEntry->type === SandboxRunnerDirectoryEntry::TYPE_FILE ? $directoryEntry->size : null;
+    }
+
+    /**
+     * The size of a workspace file before a read with a size cap; null = no such file (or no regular file). The
+     * folder's listing answers first (no shell); only when it cannot tell (a folder listed only in part without the
+     * name, a listing the runner refuses) a `stat` in the files shell does ({@see runFilesToolCommand()}: tried again
+     * while busy, then refused temporarily). So a file is never read without its size known, and a large file is
+     * refused before its bytes reach PHP.
+     *
+     * @param string $workspaceKey
+     * @param string $relativePath
+     * @return int|null
+     * @throws AgentToolCallRefusedTemporarilyException the listing could not tell and the files shell stayed busy
+     * @throws ConflictException
+     * @throws InternalErrorException
+     */
+    public function findWorkspaceFileSizeBeforeRead(string $workspaceKey, string $relativePath): ?int
+    {
+        $directoryListing = $this->findDirectoryListingOfFile($workspaceKey, $relativePath);
+        $directoryEntry = $this->findListedDirectoryEntry($directoryListing, $relativePath);
+        if ($directoryEntry !== null) {
+            return $directoryEntry->type === SandboxRunnerDirectoryEntry::TYPE_FILE ? $directoryEntry->size : null;
+        }
+        if ($directoryListing !== null && !$directoryListing->isTruncated) {
+            return null; // the whole folder is listed: there is no such file
+        }
+        $execResult = $this->runFilesToolCommand($workspaceKey, 'stat -L -c %s -- ' . escapeshellarg($relativePath) . ' && test -f ' . escapeshellarg($relativePath), 15);
+        $sizeText = trim((string)($execResult['stdout']['head'] ?? ''));
+        return (int)($execResult['exitCode'] ?? 1) === 0 && ctype_digit($sizeText) ? (int)$sizeText : null;
+    }
+
+    /** The listing of the folder a file lies in; null when the runner refuses it (no such folder, an older runner). */
+    protected function findDirectoryListingOfFile(string $workspaceKey, string $relativePath): ?SandboxRunnerDirectoryListing
+    {
         $folderPath = dirname($relativePath);
-        $fileName = basename($relativePath);
         try {
             $sandboxSession = $this->ensureSession($workspaceKey);
-            $directoryListing = $this->getSandboxRunnerClientService()->listDirectory($sandboxSession->getRunnerHandle(), $folderPath === '.' ? '' : $folderPath);
+            return $this->getSandboxRunnerClientService()->listDirectory($sandboxSession->getRunnerHandle(), $folderPath === '.' ? '' : $folderPath);
         } catch (SandboxRunnerException) {
             return null;
         }
-        foreach ($directoryListing->entries as $directoryEntry) {
+    }
+
+    /** The entry of a file in its folder's listing; null without a listing or when it does not name the file. */
+    protected function findListedDirectoryEntry(?SandboxRunnerDirectoryListing $directoryListing, string $relativePath): ?SandboxRunnerDirectoryEntry
+    {
+        $fileName = basename($relativePath);
+        foreach ($directoryListing?->entries ?? [] as $directoryEntry) {
             if ($directoryEntry->name === $fileName) {
-                return $directoryEntry->type === SandboxRunnerDirectoryEntry::TYPE_FILE ? $directoryEntry->size : null;
+                return $directoryEntry;
             }
         }
         return null;

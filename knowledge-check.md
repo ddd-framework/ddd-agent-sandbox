@@ -34,14 +34,15 @@ the developer skill and the agent skill texts, against `SandboxWorkspacesService
   of type file, and null for a missing folder, a truncated listing that lacks the name (`ListingMaxEntries` 2000 in the
   runner), a non-file or any runner refusal. The listing runs through the runner's helper, not a shell, so a busy shell
   never blocks it. The picture reader no longer calls `runFilesToolCommand()` at all, so it cannot meet `SHELL_BUSY`.
-- **Finding (bug, open, code outside this pass): the read of an unlisted file is not bounded.** When the listing does
-  not name the file (a folder of more than 2000 entries, a listing the runner refuses), `readWorkspaceFileBytes()`
-  reads the whole file: the runner streams it whole (`readFile`, no range), both transports buffer the body
-  (`(string)$response->getBody()`, no `RequestOptions::STREAM`), and only then `requireViewableImageSize()` refuses
-  above `SandboxShellMCPPackage::MAX_VIEWED_IMAGE_FILE_BYTES` (10 MB). A workspace file may be up to
-  `RUNNER_MAX_FILE_BYTES` (1 GiB by default), so one call can hold up to 1 GiB in PHP memory (a fatal at
-  `memory_limit`, not a refusal). Before 3.4.1 the `stat` refused such a file before the read. Fix: a bounded read
-  (stream the body and stop at cap + 1 bytes, or a ranged read in the runner) for the two picture paths.
+- **Finding (bug, fixed before release): the read of an unlisted file was not bounded.** When the listing did not
+  name the file (a folder of more than 2000 entries, a listing the runner refuses), `readWorkspaceFileBytes()` read the
+  whole file (both transports buffer the body) before `requireViewableImageSize()` checked the 10 MB cap — up to
+  `RUNNER_MAX_FILE_BYTES` (1 GiB) in PHP memory. Fixed before the tag: both picture paths take the size from
+  `SandboxWorkspacesService::findWorkspaceFileSizeBeforeRead()` — the listing first; a complete listing without the
+  name means no such file; only a cut listing or a refused one falls back to a `stat` in the files shell (busy retry,
+  then the temporary refusal). No file is read without its size known; covered by
+  `WorkspacePictureReadsWithoutTheFilesShellTest` (an unlisted file above the cap is refused and never read; no
+  listing and a busy shell: refused temporarily, nothing read).
 - **Runner and images:** no file below `runner/`, `broker/`, `deploy/` changed; the release workflow still builds the
   runner and broker images for the tag and checks `SandboxRunnerContract::CONTRACT_VERSION` against the version.
 - **Standards:** no token, secret, setting or env variable added. **Code rules:** no `private` / `final`,

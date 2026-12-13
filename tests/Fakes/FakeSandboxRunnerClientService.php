@@ -83,6 +83,12 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     /** @var string[] the folders listed, in order */
     public array $listedFolderPaths = [];
 
+    /** @var string[] folders whose listing is cut (more entries than the runner lists): it names none of their files */
+    public array $truncatedListingFolderPaths = [];
+
+    /** Whether the runner refuses listings (a runner without the route) */
+    public bool $refusesListings = false;
+
     /** @var string[] the files read whole, in order */
     public array $filePathsRead = [];
 
@@ -101,6 +107,10 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
             // directory is answered as cwd
             return ['status' => 'OK', 'exitCode' => (int)$matches[1], 'durationMs' => 5, 'cwd' => '/workspace', 'shellExited' => true, 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
         }
+        if (preg_match("/^stat -L -c %s -- '([^']+)' && test -f /", $command, $matches) === 1) {
+            $statedBytes = $this->filesBySessionId[$sessionId][$matches[1]] ?? null;
+            return ['status' => 'OK', 'exitCode' => $statedBytes === null ? 1 : 0, 'durationMs' => 5, 'cwd' => $cwd ?? '/workspace', 'stdout' => ['head' => $statedBytes === null ? '' : strlen($statedBytes) . "\n", 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
+        }
         if (str_starts_with($command, 'rm -f -- ')) {
             foreach (str_getcsv(substr($command, strlen('rm -f -- ')), ' ', "'") as $removedPath) {
                 unset($this->filesBySessionId[$sessionId][$removedPath]);
@@ -117,8 +127,15 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
     {
         [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
         $this->listedFolderPaths[] = $relativePath;
+        if ($this->refusesListings) {
+            throw SandboxRunnerException::fromRunner(404, 'NOT_FOUND', 'no such route');
+        }
         $directoryListing = new SandboxRunnerDirectoryListing();
         $directoryListing->path = $relativePath;
+        if (in_array($relativePath, $this->truncatedListingFolderPaths, true)) {
+            $directoryListing->isTruncated = true;
+            return $directoryListing;
+        }
         $folderPrefix = $relativePath === '' ? '' : rtrim($relativePath, '/') . '/';
         foreach ($this->filesBySessionId[$sessionId] ?? [] as $filePath => $fileBytes) {
             $filePath = (string)$filePath;
