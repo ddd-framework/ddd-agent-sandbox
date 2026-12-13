@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.0
 
 - **fix: a workspace call that times out keeps its claim facts.** `sandbox.claimedSession`, `sandbox.restartedSession`
   and `sandbox.claimMs` are now reported right after a claim and right after a restart on a new session, not only at
