@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **fix: a workspace call that times out keeps its claim facts.** `sandbox.claimedSession`, `sandbox.restartedSession`
+  and `sandbox.claimMs` are now reported right after a claim and right after a restart on a new session, not only at
+  the call's end: the workspace service tells the call's listener (`SandboxCallSessionFactsListener`, set per call
+  with `SandboxWorkspacesService::setCallSessionFactsListener()`; `SandboxShellMCPPackage` is it for its calls). Every
+  report carries the facts of the whole call and replaces the one before, so a claim reported at once and again at
+  the end counts once. Needs ddd-agents with call metrics (2.22.0 or later) to store them after a throw.
+
 ## 3.5.0
 
 - **feat: every workspace call stores whether it claimed or restarted a sandbox session and how long the claim took.**

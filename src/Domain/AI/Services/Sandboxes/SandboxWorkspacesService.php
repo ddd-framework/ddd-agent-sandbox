@@ -196,6 +196,9 @@ class SandboxWorkspacesService extends Service
     /** @var int Milliseconds the claims of the current call took, restore included (since {@see startCallTimings()}) */
     public int $callClaimMilliseconds = 0;
 
+    /** @var SandboxCallSessionFactsListener|null Hears the session facts of the running call as they change */
+    protected ?SandboxCallSessionFactsListener $callSessionFactsListener = null;
+
     /** @var int[] Milliseconds (and counts) per phase of the current call, by phase name (measurement) */
     public array $callTimings = [];
 
@@ -576,6 +579,32 @@ class SandboxWorkspacesService extends Service
     {
         $this->callClaimedSession = true;
         $this->callClaimMilliseconds += (int)((hrtime(true) - $startedAt) / 1_000_000);
+        $this->announceSessionFactsOfCall();
+    }
+
+    /**
+     * Sets who hears the session facts of the running call as they change (the agent's workspace tools store them on
+     * the call's row at once, so a call that times out keeps them); null removes it. The caller sets it per call.
+     *
+     * @param SandboxCallSessionFactsListener|null $sandboxCallSessionFactsListener
+     * @return void
+     */
+    public function setCallSessionFactsListener(?SandboxCallSessionFactsListener $sandboxCallSessionFactsListener): void
+    {
+        $this->callSessionFactsListener = $sandboxCallSessionFactsListener;
+    }
+
+    /** Tells the listener the session facts of the whole call so far; a failing listener never fails the call */
+    protected function announceSessionFactsOfCall(): void
+    {
+        if ($this->callSessionFactsListener === null) {
+            return;
+        }
+        try {
+            $this->callSessionFactsListener->noteSessionFactsOfCall($this->callClaimedSession, $this->lastCallRestartedSession, $this->callClaimMilliseconds);
+        } catch (Throwable $throwable) {
+            $this->getTimingLogger()->warning('sandboxWorkspace.sessionFacts not announced: ' . $throwable->getMessage());
+        }
     }
 
     /**
@@ -2870,6 +2899,7 @@ class SandboxWorkspacesService extends Service
         $sandboxSession = $this->claimAgainAfterSessionEnded($workspaceKey);
         $this->lastSessionOfCall = $sandboxSession;
         $this->lastCallRestartedSession = true;
+        $this->announceSessionFactsOfCall();
         return $operation($sandboxSession);
     }
 

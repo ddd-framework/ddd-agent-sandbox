@@ -28,6 +28,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChange;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxDriveChanges;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxWorkspaceSyncResult;
 use DDD\Domain\AI\Services\Sandboxes\SandboxFileViewScripts;
+use DDD\Domain\AI\Services\Sandboxes\SandboxCallSessionFactsListener;
 use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
 use DDD\Domain\AI\Services\Sandboxes\SandboxImageRenditionsService;
 use DDD\Domain\AI\Services\Sandboxes\Agents\SandboxAgentWorkspaceKeysService;
@@ -92,7 +93,7 @@ use DDD\Presentation\Mcp\Dtos\MCPToolResponse;
  */
 #[MCPRequiresAdminWithAccessToAllResources]
 #[MCPRequiresAccountRights(SandboxAccountRights::USE_SANDBOX)]
-class SandboxShellMCPPackage extends MCPPackage
+class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFactsListener
 {
     public static ?string $name = 'agent.sandbox.shell';
 
@@ -249,7 +250,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('command output can print the content of any workspace file')]
     public function shell(ShellRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
@@ -1009,7 +1010,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('the content of a workspace file, which may come from a third party')]
     public function readWorkspaceFile(ReadWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
@@ -1062,7 +1063,7 @@ class SandboxShellMCPPackage extends MCPPackage
         AgentToolCallProvenance $agentToolCallProvenance
     ): MCPToolResponse {
         $relativePaths = $this->normalizeViewedImagePaths($requestDto->paths ?? []);
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $lines = [];
         $imageRenditions = [];
@@ -1200,7 +1201,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolReturnsTrustedContent('a confirmation of the write (path, size, sync state), never file content')]
     public function writeWorkspaceFile(WriteWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
@@ -1246,7 +1247,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('the edited lines and their neighbours, which may come from a third party')]
     public function editWorkspaceFile(EditWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
@@ -1309,7 +1310,7 @@ class SandboxShellMCPPackage extends MCPPackage
     #[MCPToolReturnsUntrustedContent('lines of workspace files, which may come from a third party')]
     public function searchWorkspaceFiles(SearchWorkspaceFilesRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
-        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
         $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
         $startedAt = hrtime(true);
@@ -1649,10 +1650,33 @@ class SandboxShellMCPPackage extends MCPPackage
         $responseDto->setField('totalMs', $totalMilliseconds);
         $this->logCallTimings($sandboxWorkspacesService, $toolName, $workspaceKey, $conversationKey, $stateNoteMilliseconds, $totalMilliseconds);
         $this->reportOutcomeOfCall($sandboxWorkspacesService, $responseDto, $toolName);
-        $metricsProvenance = $this->metricsProvenanceOfCall;
+        // the facts of the whole call once more (a claim and a restart reported them at once): the same keys are
+        // replaced, never added, so nothing counts twice
+        $this->noteSessionFactsOfCall($sandboxWorkspacesService->callClaimedSession, $sandboxWorkspacesService->lastCallRestartedSession, $sandboxWorkspacesService->callClaimMilliseconds);
         $this->metricsProvenanceOfCall = null;
-        if ($metricsProvenance !== null) {
-            static::reportSessionMetricsOfCall($metricsProvenance, $sandboxWorkspacesService->callClaimedSession, $sandboxWorkspacesService->lastCallRestartedSession, $sandboxWorkspacesService->callClaimMilliseconds);
+        $sandboxWorkspacesService->setCallSessionFactsListener(null);
+    }
+
+    /**
+     * Starts the session metrics of a workspace call: the call's provenance receives them, and the workspace service
+     * tells this package right after a claim or a restart ({@see SandboxCallSessionFactsListener}), so a call that times
+     * out afterwards keeps them; {@see finishResponse()} reports the facts of the whole call once more and ends it.
+     */
+    protected function beginSessionMetricsOfCall(SandboxWorkspacesService $sandboxWorkspacesService, ?AgentToolCallProvenance $agentToolCallProvenance): void
+    {
+        $this->metricsProvenanceOfCall = $agentToolCallProvenance;
+        $sandboxWorkspacesService->setCallSessionFactsListener($agentToolCallProvenance !== null ? $this : null);
+    }
+
+    /**
+     * The session facts of the running call (the whole call so far) to its provenance as metrics; nothing outside a
+     * call. A metric key reported again is replaced ({@see AgentToolCallProvenance::reportMetric()}), so a claim
+     * reported at once and again at the call's end counts once.
+     */
+    public function noteSessionFactsOfCall(bool $claimedSession, bool $restartedSession, int $claimMilliseconds): void
+    {
+        if ($this->metricsProvenanceOfCall !== null) {
+            static::reportSessionMetricsOfCall($this->metricsProvenanceOfCall, $claimedSession, $restartedSession, $claimMilliseconds);
         }
     }
 
