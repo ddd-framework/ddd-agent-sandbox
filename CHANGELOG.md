@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **feat: every workspace call stores whether it claimed or restarted a sandbox session and how long the claim took.**
+  Beside a ddd-agents with call metrics (`AgentToolCallProvenance::reportMetric()`), shell and the file tools store
+  `sandbox.claimedSession` and `sandbox.restartedSession` (0 / 1) and `sandbox.claimMs` on the tool row
+  (`SandboxShellMCPPackage::reportSessionMetricsOfCall()`); the `turnEnd` event sums them per turn and
+  `app:agent:inspect <id> --tool-metrics` prints them, so a finished run answers how often its turns claimed or
+  restarted a session and what it cost, without the INFO timing lines. With an older ddd-agents nothing changes.
+- **fix: a shell that claimed its session answers `claimedSession: true`.** A shell reserves its place (which claims
+  the session), then runs on it; the second lookup cleared the claim flag, so the answer said `false` and `claimMs` 0.
+  The answer now reads the facts of the whole call (`SandboxWorkspacesService::$callClaimedSession`,
+  `SandboxWorkspacesService::$callClaimMilliseconds`, reset by `startCallTimings()`).
+
 ## 3.4.4
 
 - **fix: a sub-agent's shell calls no longer pull the drive at every switch.** The parent and its sub-agents share the

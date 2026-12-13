@@ -185,6 +185,17 @@ class SandboxWorkspacesService extends Service
     /** @var bool Whether the current call lost its session and runs on a new one (files from the store, shells and cwd fresh) */
     public bool $lastCallRestartedSession = false;
 
+    /**
+     * @var bool Whether the current call (since {@see startCallTimings()}) claimed a session (an attach to a sandbox
+     *      the service still held counts as a found session, not a claim): unlike {@see $lastCallClaimedSession}, a
+     *      later lookup of the same call does not clear it (a shell reserves its place, which claims, then runs on the
+     *      claimed session)
+     */
+    public bool $callClaimedSession = false;
+
+    /** @var int Milliseconds the claims of the current call took, restore included (since {@see startCallTimings()}) */
+    public int $callClaimMilliseconds = 0;
+
     /** @var int[] Milliseconds (and counts) per phase of the current call, by phase name (measurement) */
     public array $callTimings = [];
 
@@ -550,6 +561,21 @@ class SandboxWorkspacesService extends Service
     {
         $this->callTimings = [];
         $this->lastCallRestartedSession = false;
+        $this->callClaimedSession = false;
+        $this->callClaimMilliseconds = 0;
+    }
+
+    /**
+     * Notes a claim of the current call: {@see $callClaimedSession} and the milliseconds since
+     * `$startedAt` added to {@see $callClaimMilliseconds}.
+     *
+     * @param int|float $startedAt hrtime(true) at the start of the claim
+     * @return void
+     */
+    protected function noteClaimOfCall(int|float $startedAt): void
+    {
+        $this->callClaimedSession = true;
+        $this->callClaimMilliseconds += (int)((hrtime(true) - $startedAt) / 1_000_000);
     }
 
     /**
@@ -3014,6 +3040,7 @@ class SandboxWorkspacesService extends Service
         $this->lastCallClaimedSession = true;
         $this->lastClaimMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
         $this->addCallTiming('claimMs', $startedAt);
+        $this->noteClaimOfCall($startedAt);
         return $sandboxSession;
     }
 
@@ -3075,6 +3102,7 @@ class SandboxWorkspacesService extends Service
         $this->lastCallClaimedSession = true;
         $this->lastClaimMilliseconds = (int)((hrtime(true) - $startedAt) / 1_000_000);
         $this->addCallTiming('claimMs', $startedAt);
+        $this->noteClaimOfCall($startedAt);
         return $sandboxSession;
     }
 
