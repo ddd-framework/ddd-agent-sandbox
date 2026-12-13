@@ -8,6 +8,12 @@
   with `SandboxWorkspacesService::setCallSessionFactsListener()`; `SandboxShellMCPPackage` is it for its calls). Every
   report carries the facts of the whole call and replaces the one before, so a claim reported at once and again at
   the end counts once.
+- **fix: the early session report never reaches a finished call, and a picture view counts only its own claim.**
+  Every workspace tool now starts its session metrics with empty facts and ends them in a `finally`
+  (`SandboxShellMCPPackage::endSessionMetricsOfCall()`): a tool that throws lets go of its call, so a later claim of
+  another claimer in the process (the settled-turn flush, a picture reader, a job provider, the eval participant) no
+  longer reports onto the finished call; `viewWorkspaceImages` no longer adds the previous call's claim milliseconds to
+  its own (the turn sum counted that claim twice) and stores its facts like the other tools.
 
 ### Host / operator
 
@@ -19,7 +25,7 @@
   signature changed (new: the interface `SandboxCallSessionFactsListener`, the public
   `SandboxWorkspacesService::setCallSessionFactsListener()` and `SandboxShellMCPPackage::noteSessionFactsOfCall()`, the
   protected `SandboxWorkspacesService::announceSessionFactsOfCall()`, `SandboxWorkspacesService::$callSessionFactsListener`
-  and `SandboxShellMCPPackage::beginSessionMetricsOfCall()`). A host subclass of `SandboxShellMCPPackage` that declares
+  and `SandboxShellMCPPackage::beginSessionMetricsOfCall()` / `SandboxShellMCPPackage::endSessionMetricsOfCall()`). A host subclass of `SandboxShellMCPPackage` that declares
   its own `noteSessionFactsOfCall()` with another signature no longer compiles.
 
 ## 3.5.0

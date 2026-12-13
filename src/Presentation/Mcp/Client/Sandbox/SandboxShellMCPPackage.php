@@ -251,102 +251,106 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     public function shell(ShellRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
-        $startedAt = hrtime(true);
-        $sandboxWorkspacesService->startCallTimings();
-        $responseDto = new SandboxToolResponseDto();
-        $jobId = trim((string)$requestDto->jobId);
-        $this->beginOutcomeOfCall($agentToolCallProvenance, $jobId !== '' ? $jobId : (string)$requestDto->command, $jobId !== '', $jobId !== '' && (bool)$requestDto->killJob);
-        if ($jobId !== '') {
-            // the number of a background job of the conversation (`#12`, as the answers name it) or the exec id of one
-            $agentBackgroundJob = $this->findBackgroundJobOfShellJobId($sandboxWorkspacesService, $workspaceKey, $jobId);
-            if ($agentBackgroundJob !== null) {
-                if (!static::isBackgroundJobOfCallRoot($agentBackgroundJob, $agentToolCallProvenance)) {
-                    // a command of another conversation of the shared workspace: never read, never stopped from here
-                    // (neither as that conversation's job nor as a runner job: its conversation waits for its end)
-                    throw new BadRequestException(sprintf(static::BACKGROUND_JOB_OF_OTHER_CONVERSATION_TEXT, $jobId));
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
+            $startedAt = hrtime(true);
+            $sandboxWorkspacesService->startCallTimings();
+            $responseDto = new SandboxToolResponseDto();
+            $jobId = trim((string)$requestDto->jobId);
+            $this->beginOutcomeOfCall($agentToolCallProvenance, $jobId !== '' ? $jobId : (string)$requestDto->command, $jobId !== '', $jobId !== '' && (bool)$requestDto->killJob);
+            if ($jobId !== '') {
+                // the number of a background job of the conversation (`#12`, as the answers name it) or the exec id of one
+                $agentBackgroundJob = $this->findBackgroundJobOfShellJobId($sandboxWorkspacesService, $workspaceKey, $jobId);
+                if ($agentBackgroundJob !== null) {
+                    if (!static::isBackgroundJobOfCallRoot($agentBackgroundJob, $agentToolCallProvenance)) {
+                        // a command of another conversation of the shared workspace: never read, never stopped from here
+                        // (neither as that conversation's job nor as a runner job: its conversation waits for its end)
+                        throw new BadRequestException(sprintf(static::BACKGROUND_JOB_OF_OTHER_CONVERSATION_TEXT, $jobId));
+                    }
+                    $this->answerBackgroundJobOfCommand($responseDto, $agentBackgroundJob, (bool)$requestDto->killJob);
+                    $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+                    return $responseDto;
                 }
-                $this->answerBackgroundJobOfCommand($responseDto, $agentBackgroundJob, (bool)$requestDto->killJob);
+                $this->answerBackgroundJob($responseDto, $sandboxWorkspacesService, $workspaceKey, $jobId, (bool)$requestDto->killJob);
                 $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
                 return $responseDto;
             }
-            $this->answerBackgroundJob($responseDto, $sandboxWorkspacesService, $workspaceKey, $jobId, (bool)$requestDto->killJob);
-            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
-            return $responseDto;
-        }
-        $command = (string)$requestDto->command;
-        if (trim($command) === '') {
-            throw new BadRequestException('Nothing run: command is missing. Pass the bash command, or jobId for a background job.');
-        }
-        $background = (bool)$requestDto->background;
-        $jobNumbersOfDetachedExecs = [];
-        $isBackgroundLimitReached = false;
-        $isWorkspaceBackgroundLimitReached = false;
-        if ($sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
-            $sandboxDetachingDecision = $this->decideDetaching($sandboxWorkspacesService, $workspaceKey, $conversationKey, $agentToolCallProvenance, $background);
-            $jobNumbersOfDetachedExecs = $sandboxDetachingDecision->jobNumbersOfDetachedExecs;
-            $detachingRefusal = $sandboxDetachingDecision->refusal;
-            $refusedAdmission = $sandboxDetachingDecision->refusedAdmission;
-            if ($sandboxDetachingDecision->isDetachable()) {
-                $this->runDetachableCommand($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $requestDto->timeoutSeconds, $background, $jobNumbersOfDetachedExecs, $sandboxDetachingDecision->reservedPlace);
+            $command = (string)$requestDto->command;
+            if (trim($command) === '') {
+                throw new BadRequestException('Nothing run: command is missing. Pass the bash command, or jobId for a background job.');
+            }
+            $background = (bool)$requestDto->background;
+            $jobNumbersOfDetachedExecs = [];
+            $isBackgroundLimitReached = false;
+            $isWorkspaceBackgroundLimitReached = false;
+            if ($sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
+                $sandboxDetachingDecision = $this->decideDetaching($sandboxWorkspacesService, $workspaceKey, $conversationKey, $agentToolCallProvenance, $background);
+                $jobNumbersOfDetachedExecs = $sandboxDetachingDecision->jobNumbersOfDetachedExecs;
+                $detachingRefusal = $sandboxDetachingDecision->refusal;
+                $refusedAdmission = $sandboxDetachingDecision->refusedAdmission;
+                if ($sandboxDetachingDecision->isDetachable()) {
+                    $this->runDetachableCommand($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $requestDto->timeoutSeconds, $background, $jobNumbersOfDetachedExecs, $sandboxDetachingDecision->reservedPlace);
+                    $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+                    return $responseDto;
+                }
+                // a limit of the conversation (jobs since the owner's message, unreported jobs, a scheduled run's jobs): an
+                // explicit background start runs nothing, never a plain runner job around the limit (otherwise the
+                // command started without a notification and the refusal never reached the model)
+                if ($background && $refusedAdmission?->isRefusedByALimit()) {
+                    throw static::buildAdmissionLimitRefusal($refusedAdmission);
+                }
+                $isBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_BACKGROUND_LIMIT;
+                // the places of running commands free up when one of them ends: refused for now, never an error of the input
+                if ($isBackgroundLimitReached && $background) {
+                    throw new AgentToolCallRefusedTemporarilyException(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs) . ' Nothing was run.');
+                }
+                $isWorkspaceBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT;
+                if ($isWorkspaceBackgroundLimitReached && $background) {
+                    throw new AgentToolCallRefusedTemporarilyException(static::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run: start it again when one of them ended, or run it in the foreground only if it ends within ' . static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS . ' s.');
+                }
+            }
+            if ($background && !$sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
+                // the direct transport asks the core only after the start: a limit refuses before anything runs
+                $directAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, false);
+                if ($directAdmission->isRefusedByALimit()) {
+                    throw static::buildAdmissionLimitRefusal($directAdmission);
+                }
+            }
+            $defaultTimeoutSeconds = $background ? static::DEFAULT_JOB_TIMEOUT_SECONDS : static::DEFAULT_TIMEOUT_SECONDS;
+            $maxTimeoutSeconds = $background ? static::MAX_JOB_TIMEOUT_SECONDS : static::MAX_TIMEOUT_SECONDS;
+            $timeoutSeconds = max(1, min($maxTimeoutSeconds, $requestDto->timeoutSeconds ?? $defaultTimeoutSeconds));
+            $timeoutSeconds = $this->getSandboxSessionRulesService()->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, $background);
+            if ($isWorkspaceBackgroundLimitReached) {
+                $timeoutSeconds = min($timeoutSeconds, static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS);
+            }
+            $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, $command, $timeoutSeconds, $background);
+            $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
+            $this->noteSyncResultOfCall($sandboxCommandRun->syncResult);
+            $execResult = $sandboxCommandRun->execAnswer;
+            $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
+            if ($background) {
+                $startedJobId = (string)($execResult['jobId'] ?? '');
+                if (!$this->observeBackgroundJobOfDirectRun($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $startedJobId, $timeoutSeconds, (string)($execResult['cwd'] ?? ''))) {
+                    $responseDto->addLines(sprintf('started background job %s (killed after %d s). Ask for its state and output with shell {"jobId": "%s"}.', $startedJobId, $timeoutSeconds, $startedJobId));
+                    $responseDto->setField('jobId', $startedJobId);
+                }
                 $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
                 return $responseDto;
             }
-            // a limit of the conversation (jobs since the owner's message, unreported jobs, a scheduled run's jobs): an
-            // explicit background start runs nothing, never a plain runner job around the limit (otherwise the
-            // command started without a notification and the refusal never reached the model)
-            if ($background && $refusedAdmission?->isRefusedByALimit()) {
-                throw static::buildAdmissionLimitRefusal($refusedAdmission);
+            $this->answerForegroundCommand($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $timeoutSeconds, false, $isBackgroundLimitReached || $isWorkspaceBackgroundLimitReached);
+            if ($isBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
+                $responseDto->addLines(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs));
             }
-            $isBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_BACKGROUND_LIMIT;
-            // the places of running commands free up when one of them ends: refused for now, never an error of the input
-            if ($isBackgroundLimitReached && $background) {
-                throw new AgentToolCallRefusedTemporarilyException(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs) . ' Nothing was run.');
+            if ($isWorkspaceBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
+                $responseDto->addLines(static::WORKSPACE_BACKGROUND_LIMIT_TEXT);
             }
-            $isWorkspaceBackgroundLimitReached = $detachingRefusal === static::DETACHING_REFUSAL_WORKSPACE_BACKGROUND_LIMIT;
-            if ($isWorkspaceBackgroundLimitReached && $background) {
-                throw new AgentToolCallRefusedTemporarilyException(static::WORKSPACE_BACKGROUND_LIMIT_TEXT . ' Nothing was run: start it again when one of them ended, or run it in the foreground only if it ends within ' . static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS . ' s.');
-            }
-        }
-        if ($background && !$sandboxWorkspacesService->supportsDetachedExecs($workspaceKey)) {
-            // the direct transport asks the core only after the start: a limit refuses before anything runs
-            $directAdmission = $this->getAgentBackgroundJobsService()->decideAdmission($agentToolCallProvenance, SandboxExecBackgroundJobProviderService::KIND, false);
-            if ($directAdmission->isRefusedByALimit()) {
-                throw static::buildAdmissionLimitRefusal($directAdmission);
-            }
-        }
-        $defaultTimeoutSeconds = $background ? static::DEFAULT_JOB_TIMEOUT_SECONDS : static::DEFAULT_TIMEOUT_SECONDS;
-        $maxTimeoutSeconds = $background ? static::MAX_JOB_TIMEOUT_SECONDS : static::MAX_TIMEOUT_SECONDS;
-        $timeoutSeconds = max(1, min($maxTimeoutSeconds, $requestDto->timeoutSeconds ?? $defaultTimeoutSeconds));
-        $timeoutSeconds = $this->getSandboxSessionRulesService()->capCommandTimeoutSeconds($workspaceKey, $timeoutSeconds, $background);
-        if ($isWorkspaceBackgroundLimitReached) {
-            $timeoutSeconds = min($timeoutSeconds, static::WORKSPACE_LIMIT_FOREGROUND_TIMEOUT_SECONDS);
-        }
-        $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, $conversationKey, $command, $timeoutSeconds, $background);
-        $this->recordFileChanges($sandboxWorkspacesService, $sandboxCommandRun->syncResult);
-        $this->noteSyncResultOfCall($sandboxCommandRun->syncResult);
-        $execResult = $sandboxCommandRun->execAnswer;
-        $responseDto->setField('runnerMs', $sandboxCommandRun->runnerMilliseconds);
-        if ($background) {
-            $startedJobId = (string)($execResult['jobId'] ?? '');
-            if (!$this->observeBackgroundJobOfDirectRun($responseDto, $sandboxWorkspacesService, $agentToolCallProvenance, $workspaceKey, $conversationKey, $command, $startedJobId, $timeoutSeconds, (string)($execResult['cwd'] ?? ''))) {
-                $responseDto->addLines(sprintf('started background job %s (killed after %d s). Ask for its state and output with shell {"jobId": "%s"}.', $startedJobId, $timeoutSeconds, $startedJobId));
-                $responseDto->setField('jobId', $startedJobId);
-            }
+            $this->addBusyShellLine($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun);
             $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
             return $responseDto;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        $this->answerForegroundCommand($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun, $timeoutSeconds, false, $isBackgroundLimitReached || $isWorkspaceBackgroundLimitReached);
-        if ($isBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
-            $responseDto->addLines(static::buildBackgroundLimitText($jobNumbersOfDetachedExecs));
-        }
-        if ($isWorkspaceBackgroundLimitReached && ($execResult['timedOut'] ?? false)) {
-            $responseDto->addLines(static::WORKSPACE_BACKGROUND_LIMIT_TEXT);
-        }
-        $this->addBusyShellLine($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $sandboxCommandRun);
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
-        return $responseDto;
     }
 
     /**
@@ -1011,37 +1015,41 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     public function readWorkspaceFile(ReadWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
-        $startedAt = hrtime(true);
-        $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'readWorkspaceFile');
-        $offset = max(1, $requestDto->offset ?? 1);
-        $limit = max(1, min(static::MAX_READ_LINES, $requestDto->limit ?? static::DEFAULT_READ_LINES));
-        $runnerFilePath = static::findRunnerFilePath($relativePath);
-        if ($runnerFilePath !== null) {
-            $responseDto = $this->buildRunnerFileView($sandboxWorkspacesService, $workspaceKey, $runnerFilePath, $offset, $limit);
-            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
+            $startedAt = hrtime(true);
+            $sandboxWorkspacesService->startCallTimings();
+            $relativePath = $this->normalizePath($requestDto->path, 'readWorkspaceFile');
+            $offset = max(1, $requestDto->offset ?? 1);
+            $limit = max(1, min(static::MAX_READ_LINES, $requestDto->limit ?? static::DEFAULT_READ_LINES));
+            $runnerFilePath = static::findRunnerFilePath($relativePath);
+            if ($runnerFilePath !== null) {
+                $responseDto = $this->buildRunnerFileView($sandboxWorkspacesService, $workspaceKey, $runnerFilePath, $offset, $limit);
+                $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+                return $responseDto;
+            }
+            $execResult = $sandboxWorkspacesService->runFilesToolCommand(
+                $workspaceKey,
+                SandboxFileViewScripts::buildReadViewCommand($relativePath, $offset, $limit, trim((string)$requestDto->sheet)),
+                static::FILE_TOOL_TIMEOUT_SECONDS
+            );
+            $exitCode = (int)($execResult['exitCode'] ?? 1);
+            if ($exitCode === SandboxFileViewScripts::EXIT_NOT_FOUND) {
+                throw new BadRequestException(sprintf('No file %s in the workspace. List the files with searchWorkspaceFiles {"glob": "*"} or shell "ls -R".', $relativePath));
+            }
+            if ($exitCode === SandboxFileViewScripts::EXIT_IS_DIRECTORY) {
+                throw new BadRequestException(sprintf('%s is a folder. List it with shell "ls -la %s".', $relativePath, $relativePath));
+            }
+            $view = rtrim($this->readCompleteStdout($sandboxWorkspacesService, $workspaceKey, $execResult));
+            $responseDto = new SandboxToolResponseDto();
+            $responseDto->addLines($view === '' ? '(empty)' : $view);
+            $responseDto->setField('text', mb_substr($view, 0, static::OUTPUT_FIELD_CHARACTERS));
+            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__, [$relativePath]);
             return $responseDto;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        $execResult = $sandboxWorkspacesService->runFilesToolCommand(
-            $workspaceKey,
-            SandboxFileViewScripts::buildReadViewCommand($relativePath, $offset, $limit, trim((string)$requestDto->sheet)),
-            static::FILE_TOOL_TIMEOUT_SECONDS
-        );
-        $exitCode = (int)($execResult['exitCode'] ?? 1);
-        if ($exitCode === SandboxFileViewScripts::EXIT_NOT_FOUND) {
-            throw new BadRequestException(sprintf('No file %s in the workspace. List the files with searchWorkspaceFiles {"glob": "*"} or shell "ls -R".', $relativePath));
-        }
-        if ($exitCode === SandboxFileViewScripts::EXIT_IS_DIRECTORY) {
-            throw new BadRequestException(sprintf('%s is a folder. List it with shell "ls -la %s".', $relativePath, $relativePath));
-        }
-        $view = rtrim($this->readCompleteStdout($sandboxWorkspacesService, $workspaceKey, $execResult));
-        $responseDto = new SandboxToolResponseDto();
-        $responseDto->addLines($view === '' ? '(empty)' : $view);
-        $responseDto->setField('text', mb_substr($view, 0, static::OUTPUT_FIELD_CHARACTERS));
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__, [$relativePath]);
-        return $responseDto;
     }
 
     /**
@@ -1064,37 +1072,41 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     ): MCPToolResponse {
         $relativePaths = $this->normalizeViewedImagePaths($requestDto->paths ?? []);
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $lines = [];
-        $imageRenditions = [];
-        foreach ($relativePaths as $relativePath) {
-            $pathText = ToolResultUntrustedSegments::wrapSingleLine('file path in the workspace', $relativePath);
-            try {
-                $bytes = $this->readViewableImageBytes($sandboxWorkspacesService, $workspaceKey, $relativePath);
-                $imageRendition = $sandboxImageRenditionsService->renderForViewing($bytes, static::VIEWED_IMAGE_MAX_EDGE_PIXELS);
-                if (strlen($imageRendition->bytes) > static::MAX_SHOWN_IMAGE_BYTES) {
-                    $imageRendition = $sandboxImageRenditionsService->renderForViewing($bytes, static::VIEWED_IMAGE_SMALL_EDGE_PIXELS);
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $lines = [];
+            $imageRenditions = [];
+            foreach ($relativePaths as $relativePath) {
+                $pathText = ToolResultUntrustedSegments::wrapSingleLine('file path in the workspace', $relativePath);
+                try {
+                    $bytes = $this->readViewableImageBytes($sandboxWorkspacesService, $workspaceKey, $relativePath);
+                    $imageRendition = $sandboxImageRenditionsService->renderForViewing($bytes, static::VIEWED_IMAGE_MAX_EDGE_PIXELS);
+                    if (strlen($imageRendition->bytes) > static::MAX_SHOWN_IMAGE_BYTES) {
+                        $imageRendition = $sandboxImageRenditionsService->renderForViewing($bytes, static::VIEWED_IMAGE_SMALL_EDGE_PIXELS);
+                    }
+                    if (strlen($imageRendition->bytes) > static::MAX_SHOWN_IMAGE_BYTES) {
+                        throw new BadRequestException('too large to show even at ' . static::VIEWED_IMAGE_SMALL_EDGE_PIXELS . ' px');
+                    }
+                } catch (BadRequestException $badRequestException) {
+                    $lines[] = $pathText . ' NOT shown: ' . $badRequestException->getMessage();
+                    continue;
                 }
-                if (strlen($imageRendition->bytes) > static::MAX_SHOWN_IMAGE_BYTES) {
-                    throw new BadRequestException('too large to show even at ' . static::VIEWED_IMAGE_SMALL_EDGE_PIXELS . ' px');
-                }
-            } catch (BadRequestException $badRequestException) {
-                $lines[] = $pathText . ' NOT shown: ' . $badRequestException->getMessage();
-                continue;
+                $imageRenditions[] = $imageRendition;
+                $lines[] = 'Picture ' . count($imageRenditions) . ' = ' . $pathText . ' · ' . $imageRendition->width . '×' . $imageRendition->height . ' shown';
             }
-            $imageRenditions[] = $imageRendition;
-            $lines[] = 'Picture ' . count($imageRenditions) . ' = ' . $pathText . ' · ' . $imageRendition->width . '×' . $imageRendition->height . ' shown';
+            if ($imageRenditions === []) {
+                throw new BadRequestException(implode("\n", $lines));
+            }
+            $lines[] = static::VIEW_WORKSPACE_IMAGES_READING_LINE;
+            $mcpToolResponse = MCPToolResponse::success(implode("\n", $lines));
+            foreach ($imageRenditions as $imageRendition) {
+                $mcpToolResponse->addImageContent(base64_encode($imageRendition->bytes), $imageRendition->mimeType);
+            }
+            $mcpToolResponse->setPlatformNoteForModel(ToolResultUntrustedSegments::READING_RULE);
+            return $mcpToolResponse;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        if ($imageRenditions === []) {
-            throw new BadRequestException(implode("\n", $lines));
-        }
-        $lines[] = static::VIEW_WORKSPACE_IMAGES_READING_LINE;
-        $mcpToolResponse = MCPToolResponse::success(implode("\n", $lines));
-        foreach ($imageRenditions as $imageRendition) {
-            $mcpToolResponse->addImageContent(base64_encode($imageRendition->bytes), $imageRendition->mimeType);
-        }
-        $mcpToolResponse->setPlatformNoteForModel(ToolResultUntrustedSegments::READING_RULE);
-        return $mcpToolResponse;
     }
 
     /**
@@ -1202,36 +1214,40 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     public function writeWorkspaceFile(WriteWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
-        $startedAt = hrtime(true);
-        $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'writeWorkspaceFile');
-        $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
-        $content = $requestDto->content;
-        if ($content === null) {
-            throw new BadRequestException('Not written: content is missing. Pass the whole text of the file.');
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
+            $startedAt = hrtime(true);
+            $sandboxWorkspacesService->startCallTimings();
+            $relativePath = $this->normalizePath($requestDto->path, 'writeWorkspaceFile');
+            $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
+            $content = $requestDto->content;
+            if ($content === null) {
+                throw new BadRequestException('Not written: content is missing. Pass the whole text of the file.');
+            }
+            if (strlen($content) > static::MAX_WRITE_BYTES) {
+                throw new BadRequestException(sprintf('Not written: %s is larger than 1 MB. Write a script that produces it and run it with shell.', SandboxWorkspaceSyncResult::formatBytes(strlen($content))));
+            }
+            $fileBefore = $sandboxWorkspacesService->findCurrentManifest($workspaceKey)->files->findByPath($relativePath);
+            $existedBefore = $fileBefore !== null;
+            if ($fileBefore !== null) {
+                // the record of file changes compares the new text with what the write replaces
+                $sandboxWorkspacesService->requestTextBeforeWrite($workspaceKey, $relativePath, $fileBefore->size);
+            }
+            $sandboxFreedScratch = new SandboxFreedScratch();
+            $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $content, $conversationKey, $sandboxFreedScratch);
+            $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
+            $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
+            $responseDto = new SandboxToolResponseDto();
+            $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', $relativePath, SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
+            $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
+            $this->addFreedLine($responseDto, $sandboxFreedScratch);
+            $responseDto->setField('sha256', $sandboxFileWrite->sha256);
+            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+            return $responseDto;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        if (strlen($content) > static::MAX_WRITE_BYTES) {
-            throw new BadRequestException(sprintf('Not written: %s is larger than 1 MB. Write a script that produces it and run it with shell.', SandboxWorkspaceSyncResult::formatBytes(strlen($content))));
-        }
-        $fileBefore = $sandboxWorkspacesService->findCurrentManifest($workspaceKey)->files->findByPath($relativePath);
-        $existedBefore = $fileBefore !== null;
-        if ($fileBefore !== null) {
-            // the record of file changes compares the new text with what the write replaces
-            $sandboxWorkspacesService->requestTextBeforeWrite($workspaceKey, $relativePath, $fileBefore->size);
-        }
-        $sandboxFreedScratch = new SandboxFreedScratch();
-        $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $content, $conversationKey, $sandboxFreedScratch);
-        $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
-        $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
-        $responseDto = new SandboxToolResponseDto();
-        $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', $relativePath, SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
-        $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
-        $this->addFreedLine($responseDto, $sandboxFreedScratch);
-        $responseDto->setField('sha256', $sandboxFileWrite->sha256);
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
-        return $responseDto;
     }
 
     /**
@@ -1248,51 +1264,55 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     public function editWorkspaceFile(EditWorkspaceFileRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
-        $startedAt = hrtime(true);
-        $sandboxWorkspacesService->startCallTimings();
-        $relativePath = $this->normalizePath($requestDto->path, 'editWorkspaceFile');
-        $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
-        $oldText = (string)$requestDto->oldText;
-        $newText = (string)$requestDto->newText;
-        if ($oldText === '') {
-            throw new BadRequestException('Not changed: oldText is missing. Pass the exact passage to replace, copied from readWorkspaceFile.');
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
+            $startedAt = hrtime(true);
+            $sandboxWorkspacesService->startCallTimings();
+            $relativePath = $this->normalizePath($requestDto->path, 'editWorkspaceFile');
+            $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
+            $oldText = (string)$requestDto->oldText;
+            $newText = (string)$requestDto->newText;
+            if ($oldText === '') {
+                throw new BadRequestException('Not changed: oldText is missing. Pass the exact passage to replace, copied from readWorkspaceFile.');
+            }
+            $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
+            if ($bytes === null) {
+                throw new BadRequestException(sprintf('Not changed: no file %s in the workspace. Create it with writeWorkspaceFile.', $relativePath));
+            }
+            if (str_contains($bytes, "\0") || !mb_check_encoding($bytes, 'UTF-8')) {
+                throw new BadRequestException(sprintf('Not changed: %s is no UTF-8 text file. Change it with a script run by shell (e.g. openpyxl for xlsx).', $relativePath));
+            }
+            $occurrences = substr_count($bytes, $oldText);
+            if ($occurrences === 0) {
+                throw new BadRequestException(sprintf('Not changed: oldText does not occur in %s. Read the lines with readWorkspaceFile and copy the passage exactly (without the line numbers).', $relativePath));
+            }
+            if ($occurrences > 1) {
+                throw new BadRequestException(sprintf('Not changed: oldText occurs %d times in %s (lines %s). Add surrounding text so it occurs once.', $occurrences, $relativePath, implode(', ', $this->findLineNumbersOf($bytes, $oldText))));
+            }
+            $position = strpos($bytes, $oldText);
+            $updated = substr($bytes, 0, $position) . $newText . substr($bytes, $position + strlen($oldText));
+            // the record of file changes compares the two texts the edit holds
+            $sandboxWorkspacesService->noteTextsOfCallFile($workspaceKey, $relativePath, $bytes, null);
+            $sandboxFreedScratch = new SandboxFreedScratch();
+            $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $updated, $conversationKey, $sandboxFreedScratch);
+            $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
+            $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
+            $firstLine = substr_count(substr($bytes, 0, $position), "\n") + 1;
+            $lastLine = $firstLine + substr_count($newText, "\n");
+            $updatedLines = explode("\n", $updated);
+            $responseDto = new SandboxToolResponseDto();
+            $responseDto->addLines(sprintf('edited %s · lines %d–%d now:', $relativePath, $firstLine, $lastLine));
+            for ($lineNumber = max(1, $firstLine - 1); $lineNumber <= min(count($updatedLines), $lastLine + 1); $lineNumber++) {
+                $responseDto->addLines(sprintf('%6d│%s', $lineNumber, mb_substr($updatedLines[$lineNumber - 1], 0, 2000)));
+            }
+            $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
+            $this->addFreedLine($responseDto, $sandboxFreedScratch);
+            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
+            return $responseDto;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
-        if ($bytes === null) {
-            throw new BadRequestException(sprintf('Not changed: no file %s in the workspace. Create it with writeWorkspaceFile.', $relativePath));
-        }
-        if (str_contains($bytes, "\0") || !mb_check_encoding($bytes, 'UTF-8')) {
-            throw new BadRequestException(sprintf('Not changed: %s is no UTF-8 text file. Change it with a script run by shell (e.g. openpyxl for xlsx).', $relativePath));
-        }
-        $occurrences = substr_count($bytes, $oldText);
-        if ($occurrences === 0) {
-            throw new BadRequestException(sprintf('Not changed: oldText does not occur in %s. Read the lines with readWorkspaceFile and copy the passage exactly (without the line numbers).', $relativePath));
-        }
-        if ($occurrences > 1) {
-            throw new BadRequestException(sprintf('Not changed: oldText occurs %d times in %s (lines %s). Add surrounding text so it occurs once.', $occurrences, $relativePath, implode(', ', $this->findLineNumbersOf($bytes, $oldText))));
-        }
-        $position = strpos($bytes, $oldText);
-        $updated = substr($bytes, 0, $position) . $newText . substr($bytes, $position + strlen($oldText));
-        // the record of file changes compares the two texts the edit holds
-        $sandboxWorkspacesService->noteTextsOfCallFile($workspaceKey, $relativePath, $bytes, null);
-        $sandboxFreedScratch = new SandboxFreedScratch();
-        $sandboxFileWrite = $this->writeWorkspaceFileOrRefuseOverQuota($sandboxWorkspacesService, $workspaceKey, $relativePath, $updated, $conversationKey, $sandboxFreedScratch);
-        $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
-        $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
-        $firstLine = substr_count(substr($bytes, 0, $position), "\n") + 1;
-        $lastLine = $firstLine + substr_count($newText, "\n");
-        $updatedLines = explode("\n", $updated);
-        $responseDto = new SandboxToolResponseDto();
-        $responseDto->addLines(sprintf('edited %s · lines %d–%d now:', $relativePath, $firstLine, $lastLine));
-        for ($lineNumber = max(1, $firstLine - 1); $lineNumber <= min(count($updatedLines), $lastLine + 1); $lineNumber++) {
-            $responseDto->addLines(sprintf('%6d│%s', $lineNumber, mb_substr($updatedLines[$lineNumber - 1], 0, 2000)));
-        }
-        $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
-        $this->addFreedLine($responseDto, $sandboxFreedScratch);
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__);
-        return $responseDto;
     }
 
     /**
@@ -1311,40 +1331,44 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     public function searchWorkspaceFiles(SearchWorkspaceFilesRequestDto $requestDto, SandboxWorkspacesService $sandboxWorkspacesService, AgentToolCallProvenance $agentToolCallProvenance): SandboxToolResponseDto
     {
         $this->beginSessionMetricsOfCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
-        $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
-        $startedAt = hrtime(true);
-        $sandboxWorkspacesService->startCallTimings();
-        $pattern = trim((string)$requestDto->pattern) !== '' ? (string)$requestDto->pattern : null;
-        $glob = trim((string)$requestDto->glob) !== '' ? trim((string)$requestDto->glob) : null;
-        if ($pattern === null && $glob === null) {
-            throw new BadRequestException('Nothing searched: pass a pattern, a glob, or both.');
+        try {
+            $workspaceKey = $this->beginWorkspaceCall($sandboxWorkspacesService, $agentToolCallProvenance);
+            $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
+            $startedAt = hrtime(true);
+            $sandboxWorkspacesService->startCallTimings();
+            $pattern = trim((string)$requestDto->pattern) !== '' ? (string)$requestDto->pattern : null;
+            $glob = trim((string)$requestDto->glob) !== '' ? trim((string)$requestDto->glob) : null;
+            if ($pattern === null && $glob === null) {
+                throw new BadRequestException('Nothing searched: pass a pattern, a glob, or both.');
+            }
+            $execResult = $sandboxWorkspacesService->runFilesToolCommand($workspaceKey, SandboxFileViewScripts::buildSearchCommand($pattern, $glob), static::FILE_TOOL_TIMEOUT_SECONDS);
+            $output = $this->readCompleteStdout($sandboxWorkspacesService, $workspaceKey, $execResult);
+            $total = 0;
+            $ripgrepExitCode = 0;
+            if (preg_match('/__TOTAL__\s+(\d+)\s+(\d+)\s*$/', $output, $matches) === 1) {
+                $total = (int)$matches[1];
+                $ripgrepExitCode = (int)$matches[2];
+                $output = substr($output, 0, (int)strpos($output, '__TOTAL__'));
+            }
+            $output = rtrim($output);
+            $responseDto = new SandboxToolResponseDto();
+            $what = $pattern !== null ? 'matches of /' . $pattern . '/' : 'files';
+            $where = $glob !== null ? ' in ' . $glob : '';
+            if ($ripgrepExitCode === 2) {
+                $responseDto->addLines(sprintf('search failed (%s%s):', $what, $where), $output);
+            } elseif ($total === 0) {
+                $responseDto->addLines(sprintf('No %s%s.', $what, $where));
+            } else {
+                $shown = min($total, SandboxFileViewScripts::MAX_SEARCH_MATCHES);
+                $responseDto->addLines(sprintf('%d %s%s, newest files first%s:', $total, $what, $where, $total > $shown ? ', first ' . $shown . ' shown (narrow it with glob)' : ''), $output);
+            }
+            $responseDto->setField('total', $total);
+            $responseDto->setField('text', mb_substr($output, 0, static::OUTPUT_FIELD_CHARACTERS));
+            $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__, $ripgrepExitCode === 2 ? [] : $this->findPathsInSearchOutput($output, $pattern !== null));
+            return $responseDto;
+        } finally {
+            $this->endSessionMetricsOfCall($sandboxWorkspacesService);
         }
-        $execResult = $sandboxWorkspacesService->runFilesToolCommand($workspaceKey, SandboxFileViewScripts::buildSearchCommand($pattern, $glob), static::FILE_TOOL_TIMEOUT_SECONDS);
-        $output = $this->readCompleteStdout($sandboxWorkspacesService, $workspaceKey, $execResult);
-        $total = 0;
-        $ripgrepExitCode = 0;
-        if (preg_match('/__TOTAL__\s+(\d+)\s+(\d+)\s*$/', $output, $matches) === 1) {
-            $total = (int)$matches[1];
-            $ripgrepExitCode = (int)$matches[2];
-            $output = substr($output, 0, (int)strpos($output, '__TOTAL__'));
-        }
-        $output = rtrim($output);
-        $responseDto = new SandboxToolResponseDto();
-        $what = $pattern !== null ? 'matches of /' . $pattern . '/' : 'files';
-        $where = $glob !== null ? ' in ' . $glob : '';
-        if ($ripgrepExitCode === 2) {
-            $responseDto->addLines(sprintf('search failed (%s%s):', $what, $where), $output);
-        } elseif ($total === 0) {
-            $responseDto->addLines(sprintf('No %s%s.', $what, $where));
-        } else {
-            $shown = min($total, SandboxFileViewScripts::MAX_SEARCH_MATCHES);
-            $responseDto->addLines(sprintf('%d %s%s, newest files first%s:', $total, $what, $where, $total > $shown ? ', first ' . $shown . ' shown (narrow it with glob)' : ''), $output);
-        }
-        $responseDto->setField('total', $total);
-        $responseDto->setField('text', mb_substr($output, 0, static::OUTPUT_FIELD_CHARACTERS));
-        $this->finishResponse($responseDto, $sandboxWorkspacesService, $workspaceKey, $conversationKey, $startedAt, __FUNCTION__, $ripgrepExitCode === 2 ? [] : $this->findPathsInSearchOutput($output, $pattern !== null));
-        return $responseDto;
     }
 
     /**
@@ -1650,22 +1674,35 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
         $responseDto->setField('totalMs', $totalMilliseconds);
         $this->logCallTimings($sandboxWorkspacesService, $toolName, $workspaceKey, $conversationKey, $stateNoteMilliseconds, $totalMilliseconds);
         $this->reportOutcomeOfCall($sandboxWorkspacesService, $responseDto, $toolName);
-        // the facts of the whole call once more (a claim and a restart reported them at once): the same keys are
-        // replaced, never added, so nothing counts twice
-        $this->noteSessionFactsOfCall($sandboxWorkspacesService->callClaimedSession, $sandboxWorkspacesService->lastCallRestartedSession, $sandboxWorkspacesService->callClaimMilliseconds);
-        $this->metricsProvenanceOfCall = null;
-        $sandboxWorkspacesService->setCallSessionFactsListener(null);
     }
 
     /**
-     * Starts the session metrics of a workspace call: the call's provenance receives them, and the workspace service
-     * tells this package right after a claim or a restart ({@see SandboxCallSessionFactsListener}), so a call that times
-     * out afterwards keeps them; {@see finishResponse()} reports the facts of the whole call once more and ends it.
+     * Starts the session metrics of a workspace call: the call's facts start empty ({@see SandboxWorkspacesService::startCallTimings()},
+     * so no fact of an earlier call is counted), the call's provenance receives them, and the workspace service tells
+     * this package right after a claim or a restart ({@see SandboxCallSessionFactsListener}), so a call that times out
+     * afterwards keeps them. Every workspace tool ends it in a `finally` with {@see endSessionMetricsOfCall()}.
      */
     protected function beginSessionMetricsOfCall(SandboxWorkspacesService $sandboxWorkspacesService, ?AgentToolCallProvenance $agentToolCallProvenance): void
     {
+        $sandboxWorkspacesService->startCallTimings();
         $this->metricsProvenanceOfCall = $agentToolCallProvenance;
         $sandboxWorkspacesService->setCallSessionFactsListener($agentToolCallProvenance !== null ? $this : null);
+    }
+
+    /**
+     * Ends the session metrics of a workspace call, also when the tool threw: the facts of the whole call once more (a
+     * claim and a restart reported them at once; the same keys are replaced, never added, so nothing counts twice),
+     * then the call lets go of its provenance and of the workspace service, so a later claim by another claimer of the
+     * process (the settled-turn flush, a picture reader, a job provider) never reaches the finished call.
+     */
+    protected function endSessionMetricsOfCall(SandboxWorkspacesService $sandboxWorkspacesService): void
+    {
+        try {
+            $this->noteSessionFactsOfCall($sandboxWorkspacesService->callClaimedSession, $sandboxWorkspacesService->lastCallRestartedSession, $sandboxWorkspacesService->callClaimMilliseconds);
+        } finally {
+            $this->metricsProvenanceOfCall = null;
+            $sandboxWorkspacesService->setCallSessionFactsListener(null);
+        }
     }
 
     /**

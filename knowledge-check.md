@@ -52,7 +52,7 @@ workspace tools and `finishResponse()` of `SandboxShellMCPPackage`, ddd-agents 2
   - "How do I hear the claim and restart facts of a workspace call as they happen, from my own code?" →
     `ddd-module-agent-sandbox-specialist` (same row: `SandboxCallSessionFactsListener`,
     `SandboxWorkspacesService::setCallSessionFactsListener()`).
-- Review findings of this pass (reported to the maintainer, not changed here):
+- Review findings of this pass (reported to the maintainer; the first two fixed after the pass, see "Findings fixed"):
   - **Listener not removed on a throw (no try/finally):** `finishResponse()` is the only place that removes the
     listener and clears `$metricsProvenanceOfCall`. A tool that throws leaves the package as the service's listener,
     pointing at the finished call's provenance; the next workspace tool overwrites it, but a claim in the same process
@@ -74,3 +74,14 @@ workspace tools and `finishResponse()` of `SandboxShellMCPPackage`, ddd-agents 2
   - Tests of this pass: `vendor/bin/phpunit` 319 tests OK, none skipped (ddd-agents 2.22.0 installed);
     `ddd-knowledge-check release` OK (2 new symbols, 2 named, 0 findings); `ddd-server-messages build --check` 31
     server messages, 0 problems.
+
+## Findings fixed (after the pass)
+
+- **Listener not removed on a throw:** every workspace tool ends its session metrics in a `finally`
+  (`SandboxShellMCPPackage::endSessionMetricsOfCall()`: the whole call's facts once more, then the provenance and the
+  service's listener are cleared). Test `SandboxShellSessionMetricsTest::testAToolThatThrowsLetsGoOfTheCallSoAForeignClaimNeverReachesIt`
+  (a tool throws, a foreign claim follows, the old call keeps 0).
+- **viewWorkspaceImages counts twice:** `SandboxShellMCPPackage::beginSessionMetricsOfCall()` empties the call's facts
+  (`startCallTimings()`) for every tool, and the view ends in the same `finally`. Test
+  `SandboxShellSessionMetricsTest::testAViewCallAfterAShellCallReportsOnlyItsOwnClaim` (777 ms left by the shell call
+  never reach the view's row). The skill row now names the six tools and the start / end pair.
