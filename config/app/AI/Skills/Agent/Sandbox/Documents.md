@@ -44,6 +44,10 @@ Pictures made for the document (a picture set)
   that names every missing picture — never a placeholder, a grey box or an empty frame in its place. A picture that
   failed is made again (or named to the user as missing) before the build runs once more.
 - Build in `work/`; only the finished PDF (or deck) goes to `out/`.
+- A picture goes into the document downscaled to its printed size (about 300 dpi: a 4 cm tile needs about 470 px; a
+  photo as JPEG), never the generated PNG at full size. A PDF of a few pages above about 10 MB shows that mistake:
+  shrink the pictures and build again. A file above the drive's scan limit stays locked and the owner never sees it
+  (the save says `locked:`).
 - After the set's end: only compile, look once (the check below), answer.
 
 Files

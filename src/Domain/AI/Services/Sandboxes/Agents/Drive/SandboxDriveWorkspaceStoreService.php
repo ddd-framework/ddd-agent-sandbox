@@ -3345,6 +3345,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         foreach ($driveCommitResult->refusedLines as $refusedLine) {
             $messageLines[] = 'refused: ' . $refusedLine;
         }
+        // a version above the drive's scan limit stays locked: said at once (ddd-clouddrive with lockedLines)
+        foreach ((property_exists($driveCommitResult, 'lockedLines') ? $driveCommitResult->lockedLines : []) as $lockedLine) {
+            $messageLines[] = 'locked: ' . $lockedLine;
+        }
         return implode("\n", $messageLines);
     }
 

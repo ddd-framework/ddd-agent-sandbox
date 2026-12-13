@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is
+  above the scan limit of 25 MB: …`), from ddd-clouddrive's `DriveCommitResult::$lockedLines` when installed (older
+  versions: unchanged). The turn-end save line carries it through `buildSummaryLine()`.
+- docs(documents): `Agent.Sandbox.Documents`: a picture goes into the document downscaled to its printed size; a PDF of
+  a few pages above about 10 MB shows full-size pictures went in.
 - docs(documents): **a missing input ends a build with an error, never a placeholder.** `Agent.Sandbox.Documents`
   no longer tells the build script to skip a missing picture of a set with a placeholder (a cheap run drew grey
   placeholders on all 24 cards and called the PDF done after viewing the pages): the script stops and names every
