@@ -46,9 +46,13 @@ Rules
   a command of its own, then use it; `drive pin <folder>` keeps a folder local. Never fetch the whole drive, never say
   a file is missing before you looked in `.drive-index`.
 - A file of a mount or a lazy file is fetched with `drive get <path>` before a program reads it; programs (fonts,
-  typst, LaTeX) may fall back silently instead of failing. Fonts of a mount for `--font-path`: `drive pin <folder>`
-  the fonts folder (a fetched mount file is readable, a pinned one also loads as a font). Pictures a `generateImageSet` with `folder` made land in
-  that folder of the own drive: `drive get <folder>` once the set ended, no copy.
+  typst, LaTeX) may fall back silently instead of failing.
+- Programs that map files (fonts for typst or fontconfig, sqlite, numpy memmap) cannot use a plain file of a mount
+  under `drivespaces/`: they fail silently or with errno 38. `drive pin <folder>` first: its files become real copies,
+  the output names them ("real copies"), the mount paths link to them. Or copy the files to `work/` and use them there.
+  Never point `--font-path` at a mount folder that is not pinned.
+- Pictures a `generateImageSet` with `folder` made land in that folder of the own drive: `drive get <folder>` once the
+  set ended, no copy.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still

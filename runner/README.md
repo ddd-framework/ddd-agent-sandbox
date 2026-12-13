@@ -373,7 +373,9 @@ above applies unchanged (the default until the PHP side switches).
   symlink to a real copy in `.drive-pinned/<mount>/<path>` at the workspace root (runner-owned, 0444, never synced,
   not in the manifest; written at the pin and every pull, removed at the unpin): a FUSE file cannot be memory-mapped
   under gVisor (`mmap` answers `ENOSYS`), and tools that map their input (typst and other font loaders) skipped it
-  ("unknown font family") although `cat` and `cp` read it. Read-only (`EROFS`), mode 0444/0555, all dates
+  ("unknown font family") although `cat` and `cp` read it. `drive pin` and `drive get` print the real copies
+  ("real copies: <mount path> -> .drive-pinned/…") and the streamed files that cannot be mapped (`streamed (readable,
+  but not memory-mappable …)`), ten per list, the rest counted. The copies count in the mirror budget. Read-only (`EROFS`), mode 0444/0555, all dates
   the time the file system started (the snapshot carries none). The tree holds nothing below `drivespaces/` then, the
   cache keeps the blobs of local mount files (they count once in the mirror budget), `SPACE.md` gets the line `sync:
   streamed …`, and `GET …/files/drivespaces/…` answers local mount files from the cache. How, without

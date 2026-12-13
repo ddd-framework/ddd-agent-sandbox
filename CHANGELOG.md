@@ -27,6 +27,14 @@
   family" while `cat` and `cp` read them. The runner now keeps a runner-owned 0444 copy of each local file below a
   pinned mount folder in `.drive-pinned/<mount>/<path>` (never synced, not in the manifest, removed at the unpin)
   and the placeholder FUSE shows that file as a symlink to its copy. Unpinned mount files are unchanged.
+- feat(runner): **`drive pin` and `drive get` say where a mappable copy is.** On a streamed mount they list the real
+  copies (`real copies (…): drivespaces/<mount>/<path> -> .drive-pinned/<mount>/<path>`) and the fetched files that
+  stay FUSE files, which programs that map files (fonts, sqlite, numpy memmap) cannot use (`streamed (readable, but
+  not memory-mappable …)`). The copies count in the mirror budget. Test: a pinned font folder of a streamed mount,
+  fetched through the host's restore URLs, is `mmap`ed on its mount path (with a real FUSE mount when `/dev/fuse` is
+  there).
+- docs(shell, pdf): `Agent.Sandbox.Shell` and `Agent.Sandbox.Pdf`: programs that map files need a pinned folder or a
+  copy in `work/`; never a `--font-path` on a mount folder that is not pinned.
 - feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is
   above the scan limit of 25 MB: …`), from ddd-clouddrive's `DriveCommitResult::$lockedLines` when installed (older
   versions: unchanged). The turn-end save line carries it through `buildSummaryLine()`.

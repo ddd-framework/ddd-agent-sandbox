@@ -16,7 +16,8 @@ Start from the kit's example report when `$SANDBOX_PRELOAD` has one, never from 
 3. Copy the example `.typ` to `work/report.typ` (or write a short one: title, key figures, chart, table,
    conclusion); every figure in the user's number format.
 4. `cd /workspace && typst compile --root /workspace work/report.typ out/reports/<name>.pdf` (add `--font-path` of the
-   kit's fonts when it has some).
+   kit's fonts when it has some; fonts of a mounted space: `drive pin <fonts folder>` first, or copy them to
+   `work/fonts/`, never a `--font-path` on a mount folder that is not pinned).
 5. `pdfinfo` (a report: 2–4 pages) and `pdftotext`: every key figure is there; then the check of
    Agent.Sandbox.Documents.
 

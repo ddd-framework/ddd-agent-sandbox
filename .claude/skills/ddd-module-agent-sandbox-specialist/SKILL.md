@@ -158,7 +158,9 @@ metadata:
   it only text files up to `eagerTextFileMaxBytes` (256 KiB, `SandboxDriveWorkspaceStoreService::EAGER_TEXT_EXTENSIONS`)
   are local, the shallowest first, and every other file goes to the runner as `lazy`: no FUSE for the own drive, so
   `ls` does not show it; `.drive-index` lists it, `drive status` counts it, `drive get <path|folder>` fetches it,
-  `drive pin <folder>` keeps it local. The model reads it in the state note
+  `drive pin <folder>` keeps it local (on a streamed mount it also makes real copies below `.drive-pinned/` that the
+  mount paths link to: programs that map files, such as fonts, sqlite or numpy memmap, fail on a FUSE file under
+  gVisor; `drive pin` and `drive get` print the real copies, or the streamed files that cannot be mapped). The model reads it in the state note
   (`SandboxDriveWorkspaceStoreService::NOT_LOCAL_FILES_LINE`) and in `Agent.Sandbox.Shell` (the not-local rule). Grants
   of a claim, pull and `drive get` come in one I14B call (`prefetchRestoreUrls()`, `prefetchRequestedItems()`), a
   preparation runs under `AI.Sandbox.drive.maxDriveRequestsPerPreparation` (200) drive calls. Needs the runner image of

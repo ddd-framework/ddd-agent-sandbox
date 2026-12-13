@@ -630,10 +630,11 @@ func (state *DriveState) treeBytes() int64 {
 			total += entry.Size
 		}
 	}
-	// local files of streamed mounts are cache blobs (counted there), not tree copies
+	// local files of streamed mounts are cache blobs (counted there), not tree copies; the real copies of their pinned
+	// files (DrivePinnedDir) are
 	for _, mount := range state.Mounts {
-		for _, entry := range mount.Entries {
-			if entry.Local && !state.Streamed {
+		for entryPath, entry := range mount.Entries {
+			if entry.Local && (!state.Streamed || state.PinnedCopies[pinnedCopyPath(mount.Name, entryPath)] == contentOf(entry)) {
 				total += entry.Size
 			}
 		}

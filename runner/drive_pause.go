@@ -341,6 +341,7 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 		}
 		out.WriteString("pinned " + folder + "\n")
 		failed = renderPull(&out, result) || failed
+		session.renderMappableForms(&out, session.drivePathsBelow(folder))
 	case "unpin":
 		folder, _ := request.Payload["folder"].(string)
 		result, err := session.SetPinned(folder, false, nil)
@@ -356,6 +357,13 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 				return cliReply{ExitCode: 1, Stderr: err.Error() + "\n"}
 			}
 			failed = renderPull(&out, result) || failed
+			if request.Verb == "get" {
+				paths := make([]string, 0, len(response.Materialize))
+				for _, item := range response.Materialize {
+					paths = append(paths, item.Path)
+				}
+				session.renderMappableForms(&out, paths)
+			}
 		}
 	}
 	if response.Commit != nil {
@@ -396,6 +404,87 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 }
 
 // renderPull writes a pull or materialise result for the CLI; true when something failed or conflicted.
+// mappableFormLinesMax: files `drive pin` / `drive get` name one by one; the rest is counted
+const mappableFormLinesMax = 10
+
+// drivePathsBelow: the workspace paths of the files below a drive folder (a mount root included).
+func (session *Session) drivePathsBelow(folder string) []string {
+	state := session.drive
+	if state == nil {
+		return nil
+	}
+	state.mutex.Lock()
+	defer state.mutex.Unlock()
+	space, inside, ok := state.resolveWorkspacePath(folder)
+	if !ok && strings.HasPrefix(folder, DriveSpacesDir+"/") {
+		if space = state.Mounts[strings.TrimSuffix(strings.TrimPrefix(folder, DriveSpacesDir+"/"), "/")]; space != nil {
+			inside, ok = "", true
+		}
+	}
+	if !ok {
+		return nil
+	}
+	var paths []string
+	for entryPath, entry := range space.Entries {
+		if entry.LinkTarget == "" && (inside == "" || strings.HasPrefix(entryPath, inside+"/")) {
+			paths = append(paths, spaceWorkspacePath(space, entryPath))
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// renderMappableForms tells, for local files of a streamed mount, where the real copy is: the mount path of a pinned
+// file is a symlink to a plain read-only file below DrivePinnedDir (memory-mappable); any other mount file is served by
+// the placeholder file system, readable but not memory-mappable (fonts, sqlite, numpy memmap fail on it).
+func (session *Session) renderMappableForms(out *strings.Builder, workspacePaths []string) {
+	state := session.drive
+	if state == nil {
+		return
+	}
+	state.mutex.Lock()
+	defer state.mutex.Unlock()
+	if !state.Streamed {
+		return
+	}
+	var copies, streamed []string
+	for _, workspacePath := range workspacePaths {
+		space, relative, ok := state.resolveWorkspacePath(workspacePath)
+		if !ok || space.Name == "" {
+			continue
+		}
+		entry := space.Entries[relative]
+		if entry == nil || !entry.Local || entry.LinkTarget != "" {
+			continue
+		}
+		if copyPath := pinnedCopyPath(space.Name, relative); state.PinnedCopies[copyPath] == contentOf(entry) {
+			copies = append(copies, workspacePath+" -> "+copyPath)
+		} else {
+			streamed = append(streamed, workspacePath)
+		}
+	}
+	if len(copies) > 0 {
+		out.WriteString("real copies (plain read-only files; programs that map files - fonts, sqlite, memmap - work on them, the mount path links to each):\n")
+	}
+	for index, line := range copies {
+		if index == mappableFormLinesMax {
+			fmt.Fprintf(out, "  … %d more below %s\n", len(copies)-index, DrivePinnedDir)
+			break
+		}
+		out.WriteString("  " + line + "\n")
+	}
+	if len(streamed) > 0 {
+		out.WriteString("streamed (readable, but not memory-mappable: fonts, sqlite, memmap fail on them; `drive pin` the folder or copy them to work/):\n")
+	}
+	for index, workspacePath := range streamed {
+		if index == mappableFormLinesMax {
+			fmt.Fprintf(out, "  … %d more\n", len(streamed)-index)
+			break
+		}
+		out.WriteString("  " + workspacePath + "\n")
+	}
+}
+
 func renderPull(out *strings.Builder, result *PullResult) bool {
 	if len(result.Applied) > 0 {
 		fmt.Fprintf(out, "updated %d paths\n", len(result.Applied))
