@@ -13,6 +13,19 @@
   The answer now reads the facts of the whole call (`SandboxWorkspacesService::$callClaimedSession`,
   `SandboxWorkspacesService::$callClaimMilliseconds`, reset by `startCallTimings()`).
 
+### Host / operator
+
+- **The metrics are stored only beside ddd-agents ≥ 2.22.0** (the first version with
+  `AgentToolCallProvenance::reportMetric()` and the tool row's metrics); with an older ddd-agents the sandbox checks
+  for the method and reports nothing, the calls work as before. No range change: the package still allows
+  `^1.0 || ^2.0`.
+- Nothing else to do: PHP only, no runner, broker or image change, no setting, no schema step in this package. No
+  public or protected signature changed (new: the public constants `SandboxShellMCPPackage::METRIC_*`, the public
+  static `SandboxShellMCPPackage::reportSessionMetricsOfCall()`, the public properties
+  `SandboxWorkspacesService::$callClaimedSession` / `$callClaimMilliseconds`, the protected
+  `SandboxWorkspacesService::noteClaimOfCall()` and `SandboxShellMCPPackage::$metricsProvenanceOfCall`). The answer
+  fields `claimedSession` / `claimMs` keep their names; a shell that claimed now says `true` and the claim's time.
+
 ## 3.4.4
 
 - **fix: a sub-agent's shell calls no longer pull the drive at every switch.** The parent and its sub-agents share the
