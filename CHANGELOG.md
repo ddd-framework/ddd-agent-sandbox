@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.4.3
 
 - **feat(skills): figures from data come from a script.** The skill `Agent.Sandbox.Shell` gains a rule above the CSV
   line: a sum, a count, a mean, and which rows a rule keeps or drops (a limit, a time window, a cap, a merge of two

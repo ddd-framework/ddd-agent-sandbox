@@ -37,7 +37,8 @@ whole `config/app/AI/Skills/Agent/Sandbox/Shell.md` and the developer skill.
   - **Large tables (low):** "print every row with its verdict and reason" has no bound; on a table of thousands of
     rows the command's output is long and the model reads only its start and end. A bound such as "past about 50 rows,
     print the dropped or changed rows and the totals" would keep the rule cheap; the totals are printed last, so they
-    stay visible.
+    stay visible. Fixed before release: the rule now prints past about 50 rows only the dropped or changed ones, the
+    totals last.
   - Tests of this pass: `vendor/bin/phpunit --testsuite unit` 310 tests OK. `ddd-knowledge-check release` and
     `ddd-server-messages build --check` 31 server messages, 0 problems;
     `ddd-knowledge-check release` OK except the version name (3.4.2 until the release bump).
