@@ -248,6 +248,14 @@
             "origins": [
                 "SandboxImageRenditionsService::readFirstFrame"
             ]
+        },
+        {
+            "key": "the picture could not be prepared for the model",
+            "text": "the picture could not be prepared for the model",
+            "hint": "Reason in the answer to the agent's advisor consultation, shown when a workspace picture it named (a check render) could not be decoded or resized for the model. Lower case, it continues a sentence.",
+            "origins": [
+                "SandboxWorkspacePictureReaderService::findWorkspacePictureForModel"
+            ]
         }
     ]
 }
