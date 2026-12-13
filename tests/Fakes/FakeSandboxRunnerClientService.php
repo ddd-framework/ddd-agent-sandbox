@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes;
 
+use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryListing;
+use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryEntry;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Exceptions\Sandboxes\SandboxRunnerException;
 use DDD\Domain\AI\Services\Sandboxes\SandboxRunnerClientService;
@@ -72,9 +74,26 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return ['sessionId' => $sessionId, 'uid' => 10001, 'workspace' => '/workspace', 'restoredFiles' => count($inlineFiles)];
     }
 
+    /** @var array<string, int> per shell name, how many more commands it answers SHELL_BUSY (a parallel call holds it) */
+    public array $busyAnswersLeftByShellName = [];
+
+    /** @var string[] the shells of the commands executed, in order */
+    public array $executedShellNames = [];
+
+    /** @var string[] the folders listed, in order */
+    public array $listedFolderPaths = [];
+
+    /** @var string[] the files read whole, in order */
+    public array $filePathsRead = [];
+
     public function execute(SandboxRunnerHandle $runnerHandle, string $command, string $shellName, ?string $cwd, int $timeoutSeconds, bool $background, ?callable $outputListener = null): array
     {
         [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
+        $this->executedShellNames[] = $shellName;
+        if (($this->busyAnswersLeftByShellName[$shellName] ?? 0) > 0) {
+            $this->busyAnswersLeftByShellName[$shellName]--;
+            throw SandboxRunnerException::fromRunner(409, SandboxRunnerException::SHELL_BUSY, 'the shell is running another command');
+        }
         $this->executedCommands[] = $command;
         $this->executedCwds[] = (string)$cwd;
         if (preg_match('/\bexit (\d+)$/', $command, $matches) === 1) {
@@ -93,9 +112,38 @@ class FakeSandboxRunnerClientService extends SandboxRunnerClientService
         return ['status' => 'OK', 'exitCode' => 0, 'durationMs' => 5, 'cwd' => $cwd ?? '/workspace', 'stdout' => ['head' => '', 'tail' => ''], 'stderr' => ['head' => '', 'tail' => '']];
     }
 
+    /** One folder of the session's files, like the runner's listing (files only; a missing folder: FILE_NOT_FOUND). */
+    public function listDirectory(SandboxRunnerHandle $runnerHandle, string $relativePath): SandboxRunnerDirectoryListing
+    {
+        [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
+        $this->listedFolderPaths[] = $relativePath;
+        $directoryListing = new SandboxRunnerDirectoryListing();
+        $directoryListing->path = $relativePath;
+        $folderPrefix = $relativePath === '' ? '' : rtrim($relativePath, '/') . '/';
+        foreach ($this->filesBySessionId[$sessionId] ?? [] as $filePath => $fileBytes) {
+            $filePath = (string)$filePath;
+            if ($folderPrefix !== '' && !str_starts_with($filePath, $folderPrefix)) {
+                continue;
+            }
+            $restPath = substr($filePath, strlen($folderPrefix));
+            if ($restPath === '' || str_contains($restPath, '/')) {
+                continue;
+            }
+            $directoryEntry = new SandboxRunnerDirectoryEntry();
+            $directoryEntry->name = $restPath;
+            $directoryEntry->size = strlen($fileBytes);
+            $directoryListing->entries[] = $directoryEntry;
+        }
+        if ($directoryListing->entries === [] && $relativePath !== '') {
+            throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::FILE_NOT_FOUND, 'no such directory');
+        }
+        return $directoryListing;
+    }
+
     public function readFileBytes(SandboxRunnerHandle $runnerHandle, string $relativePath): string
     {
         [$runnerAddress, $sessionId] = $this->requireSession($runnerHandle);
+        $this->filePathsRead[] = $relativePath;
         if (!isset($this->filesBySessionId[$sessionId][$relativePath])) {
             throw SandboxRunnerException::fromRunner(404, SandboxRunnerException::FILE_NOT_FOUND, 'no such file');
         }

@@ -19,7 +19,8 @@ use DDD\Presentation\Mcp\Client\Sandbox\SandboxShellMCPPackage;
 /**
  * A picture of the call's live workspace for a tool of ddd-agents that names files by path (`consultAdvisor`): a check
  * render a shell step wrote a moment ago (`work/<conversation>/check-1.png`) is read from the workspace like
- * `viewWorkspaceImages` reads it, before the turn's end saves it. Registered only beside a ddd-agents that has the
+ * `viewWorkspaceImages` reads it, before the turn's end saves it. It uses no shell: the size comes from the folder's
+ * listing, the bytes from the runner's direct read, so a busy shell of the same step never fails it. Registered only beside a ddd-agents that has the
  * reader contract (`AgentSandboxModule::getNamespacesRequiringClasses()`).
  */
 class SandboxWorkspacePictureReaderService extends Service implements AgentWorkspacePictureReader
@@ -43,12 +44,12 @@ class SandboxWorkspacePictureReaderService extends Service implements AgentWorks
             $workspaceKey,
             $sandboxAgentWorkspaceKeysService->resolveConversationKeyOfCall($callProvenance)
         ));
-        $execResult = $sandboxWorkspacesService->runFilesToolCommand($workspaceKey, 'stat -c %s -- ' . escapeshellarg($relativePath), 15);
-        $sizeText = trim((string)($execResult['stdout']['head'] ?? ''));
-        if ((int)($execResult['exitCode'] ?? 1) !== 0 || !ctype_digit($sizeText)) {
-            return null;
+        // the size from the folder's listing, never a `stat` in the shared files shell: a shell or picture call of the
+        // same step holds that shell (SHELL_BUSY); a file the listing does not name is read and its bytes measured
+        $listedSize = $sandboxWorkspacesService->findListedWorkspaceFileSize($workspaceKey, $relativePath);
+        if ($listedSize !== null) {
+            SandboxShellMCPPackage::requireViewableImageSize($listedSize);
         }
-        SandboxShellMCPPackage::requireViewableImageSize((int)$sizeText);
         $imageBytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
         if ($imageBytes === null) {
             return null;

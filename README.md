@@ -24,7 +24,8 @@ libraries, file tools — without network and without access to anything but its
   (`SandboxAccountRights::USE_SANDBOX`). Beside a ddd-agents that has the workspace picture reader port (the release after
   2.13.0 on; `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`), `SandboxWorkspacePictureReaderService` lets
   `consultAdvisor` read check renders of the live workspace (`work/…`, `/workspace/…`, `drive/work/…`) as
-  `viewWorkspaceImages` reads them.
+  `viewWorkspaceImages` reads them: without a shell (the size from the folder's listing, the bytes from the direct
+  read), so a `shell` call of the same step never makes them fail.
 - **Drive store** (only beside ddd-agents 1.x or 2.x and `mgamadeus/ddd-clouddrive` 1.x;
   `AI.Sandbox.workspaces.store` = `drive`): the workspace of an agent space IS the working copy of its own drive (see
   "Drive store" below).

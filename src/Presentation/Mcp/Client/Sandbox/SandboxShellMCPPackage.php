@@ -1113,7 +1113,9 @@ class SandboxShellMCPPackage extends MCPPackage
 
     /**
      * The bytes of a workspace picture, read through the runner's confined read (the session's user, os.Root), after its
-     * size is known to be below {@see MAX_VIEWED_IMAGE_FILE_BYTES}.
+     * size is known to be below {@see MAX_VIEWED_IMAGE_FILE_BYTES}. No shell: the size comes from the folder's listing
+     * ({@see SandboxWorkspacesService::findListedWorkspaceFileSize()}), so a busy files shell of the same step never
+     * fails the call; a file the listing does not name is read and its bytes measured.
      *
      * @param SandboxWorkspacesService $sandboxWorkspacesService
      * @param string $workspaceKey
@@ -1123,15 +1125,13 @@ class SandboxShellMCPPackage extends MCPPackage
      */
     protected function readViewableImageBytes(SandboxWorkspacesService $sandboxWorkspacesService, string $workspaceKey, string $relativePath): string
     {
-        $execResult = $sandboxWorkspacesService->runFilesToolCommand($workspaceKey, 'stat -c %s -- ' . escapeshellarg($relativePath), 15);
-        $sizeText = trim((string)($execResult['stdout']['head'] ?? ''));
-        if ((int)($execResult['exitCode'] ?? 1) !== 0 || !ctype_digit($sizeText)) {
-            throw new BadRequestException('no such file in the workspace (list pictures with searchWorkspaceFiles {"glob": "work/*.png"})');
+        $listedSize = $sandboxWorkspacesService->findListedWorkspaceFileSize($workspaceKey, $relativePath);
+        if ($listedSize !== null) {
+            static::requireViewableImageSize($listedSize);
         }
-        static::requireViewableImageSize((int)$sizeText);
         $bytes = $sandboxWorkspacesService->readWorkspaceFileBytes($workspaceKey, $relativePath);
         if ($bytes === null) {
-            throw new BadRequestException('no such file in the workspace');
+            throw new BadRequestException('no such file in the workspace (list pictures with searchWorkspaceFiles {"glob": "work/*.png"})');
         }
         static::requireViewableImageSize(strlen($bytes));
         static::requireViewableImageFormat($bytes);

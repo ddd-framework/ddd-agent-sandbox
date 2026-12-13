@@ -64,6 +64,14 @@ class TestableSandboxWorkspacesService extends SandboxWorkspacesService
     {
     }
 
+    /** @var int the pauses taken while the files shell was busy */
+    public int $filesShellBusyPauses = 0;
+
+    protected function pauseWhileFilesShellBusy(): void
+    {
+        $this->filesShellBusyPauses++;
+    }
+
     public function getTimingLogger(): LoggerInterface
     {
         return new NullLogger();

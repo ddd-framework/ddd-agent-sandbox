@@ -22,6 +22,7 @@ use DDD\Domain\AI\Entities\Sandboxes\SandboxJobRead;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxKnownFileTexts;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxLiveClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxManifestFolderKnownCheck;
+use DDD\Domain\AI\Entities\Sandboxes\RunnerAdministration\SandboxRunnerDirectoryEntry;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerClaim;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerHandle;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxSession;
@@ -149,6 +150,15 @@ class SandboxWorkspacesService extends Service
 
     /** @var int Microseconds before the one retry on a session's pod that took no connection */
     public const int UNREACHABLE_RETRY_PAUSE_MICROSECONDS = 1_000_000;
+
+    /** @var int How often a command of the file tools is tried while their shell is busy (a parallel call of the same step) */
+    public const int FILES_SHELL_BUSY_ATTEMPTS = 4;
+
+    /** @var int The pause between two tries on the busy files shell */
+    public const int FILES_SHELL_BUSY_RETRY_PAUSE_MICROSECONDS = 500_000;
+
+    /** The temporary refusal of a file tool whose shell stayed busy: the model calls again, nothing was run. */
+    public const string FILES_SHELL_BUSY_REFUSAL = 'The workspace\'s file tools are busy with another call of this step; nothing was read. Call the tool again.';
 
     /** @var string The tool error when the session's pod takes no connection while a change of it is not saved */
     public const string UNREACHABLE_WITH_UNSAVED_CHANGE_MESSAGE = 'The sandbox runner is unreachable; the last change is not saved yet. Try again in a moment; nothing was run.';
@@ -951,7 +961,9 @@ class SandboxWorkspacesService extends Service
 
     /**
      * Runs a command of the file tools in their own shell (a text view, a search). Saves nothing: a file tool's
-     * command writes only below /tmp.
+     * command writes only below /tmp. Parallel calls of one step share that shell: while another holds it (the runner's
+     * `SHELL_BUSY`) the command is tried again ({@see FILES_SHELL_BUSY_ATTEMPTS}); still busy, the call is refused
+     * temporarily ({@see FILES_SHELL_BUSY_REFUSAL}) and the model calls again.
      *
      * @param string $workspaceKey
      * @param string $command
@@ -959,21 +971,69 @@ class SandboxWorkspacesService extends Service
      * @return array<string, mixed> the runner's exec answer
      * @throws ConflictException
      * @throws InternalErrorException
+     * @throws AgentToolCallRefusedTemporarilyException the files shell stayed busy
      */
     public function runFilesToolCommand(string $workspaceKey, string $command, int $timeoutSeconds): array
     {
         $sandboxSession = $this->ensureSession($workspaceKey);
         $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
-        $execAnswer = $this->runOnSession($workspaceKey, $sandboxSession, function (SandboxSession $session) use ($sandboxRunnerClientService, $command, $timeoutSeconds): array {
-            $runnerStartedAt = hrtime(true);
+        for ($attempt = 1; ; $attempt++) {
             try {
-                return $sandboxRunnerClientService->execute($session->getRunnerHandle(), $command, SandboxSession::FILES_SHELL_NAME, '/workspace', $timeoutSeconds, false);
-            } finally {
-                $this->addCallTiming('runnerMs', $runnerStartedAt);
+                $execAnswer = $this->runOnSession($workspaceKey, $sandboxSession, function (SandboxSession $session) use ($sandboxRunnerClientService, $command, $timeoutSeconds): array {
+                    $runnerStartedAt = hrtime(true);
+                    try {
+                        return $sandboxRunnerClientService->execute($session->getRunnerHandle(), $command, SandboxSession::FILES_SHELL_NAME, '/workspace', $timeoutSeconds, false);
+                    } finally {
+                        $this->addCallTiming('runnerMs', $runnerStartedAt);
+                    }
+                });
+                break;
+            } catch (SandboxRunnerException $sandboxRunnerException) {
+                if ($sandboxRunnerException->runnerErrorCode !== SandboxRunnerException::SHELL_BUSY) {
+                    throw $sandboxRunnerException;
+                }
+                if ($attempt >= static::FILES_SHELL_BUSY_ATTEMPTS) {
+                    throw new AgentToolCallRefusedTemporarilyException(static::FILES_SHELL_BUSY_REFUSAL);
+                }
+                $this->pauseWhileFilesShellBusy();
             }
-        });
+        }
         $this->touchSession($this->lastSessionOfCall ?? $sandboxSession);
         return $execAnswer;
+    }
+
+    /** The pause before the next try on the busy files shell ({@see FILES_SHELL_BUSY_RETRY_PAUSE_MICROSECONDS}). */
+    protected function pauseWhileFilesShellBusy(): void
+    {
+        usleep(static::FILES_SHELL_BUSY_RETRY_PAUSE_MICROSECONDS);
+    }
+
+    /**
+     * The size of a workspace file as the runner lists its folder (`GET …/files?path=`: no shell, so a busy shell of
+     * the same step never blocks it): the size of a listed file, null when the folder does not list it (no such file
+     * or folder, a folder listed only in part, a listing the runner refuses). A caller with a size cap reads the file
+     * directly when null and checks the size of the bytes ({@see readWorkspaceFileBytes()} answers null without the file).
+     *
+     * @param string $workspaceKey
+     * @param string $relativePath
+     * @return int|null
+     */
+    public function findListedWorkspaceFileSize(string $workspaceKey, string $relativePath): ?int
+    {
+        $folderPath = dirname($relativePath);
+        $fileName = basename($relativePath);
+        try {
+            $sandboxSession = $this->ensureSession($workspaceKey);
+            $directoryListing = $this->getSandboxRunnerClientService()->listDirectory($sandboxSession->getRunnerHandle(), $folderPath === '.' ? '' : $folderPath);
+        } catch (SandboxRunnerException) {
+            return null;
+        }
+        foreach ($directoryListing->entries as $directoryEntry) {
+            if ($directoryEntry->name === $fileName) {
+                return $directoryEntry->type === SandboxRunnerDirectoryEntry::TYPE_FILE ? $directoryEntry->size : null;
+            }
+        }
+        return null;
     }
 
     /**

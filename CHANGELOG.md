@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **fix: workspace pictures are read without the shared files shell.** `viewWorkspaceImages` and the workspace picture
+  reader of `consultAdvisor` (`SandboxWorkspacePictureReaderService`) checked a picture's size with a `stat` in the
+  file tools' shell; a `shell` or picture call of the same step holding that shell made the runner answer
+  `SHELL_BUSY` (409), which ended as an internal error. The size now comes from the folder's listing
+  (`SandboxWorkspacesService::findListedWorkspaceFileSize()`, the runner's `GET …/files?path=`, no shell), the bytes from
+  the direct read; the 10 MB cap still refuses a listed picture before its bytes are read, a file the listing does not
+  name is measured after the read.
+- **fix: a file tool waits for its busy shell.** `readWorkspaceFile` and `searchWorkspaceFiles` still need the files
+  shell: on `SHELL_BUSY` the command is tried again (`SandboxWorkspacesService::FILES_SHELL_BUSY_ATTEMPTS`, 0.5 s
+  apart); still busy, the call is refused temporarily (`SandboxWorkspacesService::FILES_SHELL_BUSY_REFUSAL`: "call
+  the tool again"), never an internal error.
+
+### Host / operator
+
+- Nothing to do: no setting, no schema step, no runner image rebuild (the listing route exists in the runner already).
+
 ## 3.4.0
 
 ### Host / operator
