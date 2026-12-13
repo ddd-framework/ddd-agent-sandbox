@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- fix(drive): **a busy drive is a warning and a clear answer, not an error on the agent host.** A drive step that meets
+  a busy or restarting drive service (a Core `ServiceUnavailableException` with a retry hint, as ddd-clouddrive 2.2+
+  sends for "no free slot" after its own wait: `SandboxDriveWorkspaceStoreService::findTransientDriveRefusal()`) is
+  logged as a warning instead of an error, and a `drive <verb>` of the sandbox CLI answers "drive commit: the drive is
+  busy right now (a temporary refusal); nothing was changed. Run `drive commit` again in about 5 s."
+  (`SandboxDriveWorkspaceStoreService::buildBusyDriveRequestMessage()`) instead of "failed on the agent host". With an
+  older ddd-clouddrive (no retry hint) nothing changes. Host steps: none.
+
 ## 3.1.1
 
 - docs(skills): `Agent.Sandbox.Shell` says `out/` holds only what the owner gets; working copies and the pictures a

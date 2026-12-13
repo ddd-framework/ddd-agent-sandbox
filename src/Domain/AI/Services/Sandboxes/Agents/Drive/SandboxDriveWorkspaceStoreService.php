@@ -91,6 +91,7 @@ use DDD\Infrastructure\Exceptions\ConflictException;
 use DDD\Infrastructure\Exceptions\ForbiddenException;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Exceptions\NotFoundException;
+use DDD\Infrastructure\Exceptions\ServiceUnavailableException;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\AuthService;
 use DDD\Infrastructure\Services\DDDService;
@@ -2437,6 +2438,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         } catch (Throwable $throwable) {
             // the paused exec must be answered, else it waits: the failure goes to the log and to the CLI
             $this->logError(sprintf('sandboxWorkspace.drive.request workspace=%s verb=%s failed: %s', $sandboxSession->workspaceKey, $verb, $throwable->getMessage()), $throwable);
+            $transientDriveRefusal = static::findTransientDriveRefusal($throwable);
+            if ($transientDriveRefusal !== null) {
+                return ['response' => ['requestId' => $requestId, 'ok' => false, 'message' => static::buildBusyDriveRequestMessage($verb, $transientDriveRefusal)], 'acknowledgements' => []];
+            }
             return ['response' => ['requestId' => $requestId, 'ok' => false, 'message' => 'drive ' . $verb . ' failed on the agent host: ' . mb_substr($throwable->getMessage(), 0, 300) . '; nothing was lost, try again'], 'acknowledgements' => []];
         }
     }
@@ -3458,10 +3463,44 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         $this->cache = $cache;
     }
 
+    /**
+     * Logs a failure of a drive step as an error; a busy or restarting drive service ({@see findTransientDriveRefusal()})
+     * is an expected degradation the step tries again: a warning.
+     */
     protected function logError(string $message, Throwable $throwable): void
     {
+        if ($this->findTransientDriveRefusal($throwable) !== null) {
+            DDDService::instance()->getLogger()->warning($message, ['exception' => $throwable]);
+            $this->getTimingLogger()->warning($message);
+            return;
+        }
         DDDService::instance()->getLogger()->error($message, ['exception' => $throwable]);
         $this->getTimingLogger()->error($message);
+    }
+
+    /**
+     * The transient refusal behind a failed drive step: the throwable or one of its previous exceptions that is a Core
+     * {@see ServiceUnavailableException} with a retry hint (the drive client sets one for a busy or restarting service:
+     * no free slot, 502/503/504, no answer). Null for every other failure.
+     */
+    public static function findTransientDriveRefusal(Throwable $throwable): ?ServiceUnavailableException
+    {
+        for ($candidate = $throwable, $depth = 0; $candidate !== null && $depth <= 8; $candidate = $candidate->getPrevious(), $depth++) {
+            if ($candidate instanceof ServiceUnavailableException && $candidate->getRetryAfterSeconds() !== null) {
+                return $candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The answer of a `drive <verb>` request of the sandbox CLI that a busy drive refused: what happened, that nothing
+     * was changed and when to run it again (the refusal's `Retry-After`, 1 to 300 s)
+     */
+    public static function buildBusyDriveRequestMessage(string $verb, ServiceUnavailableException $serviceUnavailableException): string
+    {
+        $retryAfterSeconds = max(1, min(300, (int)$serviceUnavailableException->getRetryAfterSeconds()));
+        return sprintf('drive %s: the drive is busy right now (a temporary refusal); nothing was changed. Run `drive %s` again in about %d s.', $verb, $verb, $retryAfterSeconds);
     }
 
     protected function getTimingLogger(): LoggerInterface
