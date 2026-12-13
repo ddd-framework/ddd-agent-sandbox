@@ -161,8 +161,10 @@ type fuseFileView struct {
 	size  int64
 	sha   string
 	local bool
-	// linkTarget: set for a pinned file with a real copy (DrivePinnedDir): the file shows as a symlink to it
+	// linkTarget: set for a pinned file with a real copy (DrivePinnedDir): the file shows as a symlink to it;
+	// copyPath: that copy's workspace path
 	linkTarget string
+	copyPath   string
 }
 
 type fuseChild struct {
@@ -428,6 +430,7 @@ func (service *fuseService) publish(state *DriveState) {
 			fileView := fuseFileView{size: entry.Size, sha: contentOf(entry), local: entry.Local}
 			if state.PinnedCopies[pinnedCopyPath(name, entryPath)] == fileView.sha && fileView.local {
 				fileView.linkTarget = pinnedCopyLinkTarget(name, entryPath)
+				fileView.copyPath = pinnedCopyPath(name, entryPath)
 			}
 			view.files[entryPath] = fileView
 			child, isDir := entryPath, false
@@ -462,6 +465,18 @@ func (service *fuseService) publish(state *DriveState) {
 
 func (service *fuseService) view(name string) *fuseView {
 	return (*service.views.Load())[name]
+}
+
+// servedFile: the file of a mount as served on access; a pinned file whose real copy is gone from the tree (deleted
+// since the last sync) is served as a plain FUSE file instead of a dangling link (the next sync writes the copy again).
+func (service *fuseService) servedFile(view *fuseView, full string) (fuseFileView, bool) {
+	file, ok := view.files[full]
+	if ok && file.linkTarget != "" && file.copyPath != "" {
+		if session := service.session.Load(); session != nil && !session.pinnedCopyPresent(file.copyPath) {
+			file.linkTarget = ""
+		}
+	}
+	return file, ok
 }
 
 // recordMiss files a miss under the call of the attached session.
@@ -584,12 +599,13 @@ func (directory *fuseDir) Lookup(ctx context.Context, name string, out *fuse.Ent
 		return directory.NewInode(ctx, node, fs.StableAttr{Mode: syscall.S_IFREG, Ino: fuseInode(directory.mount, "virtual", name)}), fs.OK
 	}
 	full := path.Join(directory.relative, name)
-	if file, ok := view.files[full]; ok && file.linkTarget != "" {
+	file, isFile := directory.service.servedFile(view, full)
+	if isFile && file.linkTarget != "" {
 		node := &fuseLink{service: directory.service, target: file.linkTarget}
 		node.attributes(&out.Attr)
 		return directory.NewInode(ctx, node, fs.StableAttr{Mode: syscall.S_IFLNK, Ino: fuseInode(directory.mount, full, file.sha, "link")}), fs.OK
 	}
-	if file, ok := view.files[full]; ok {
+	if isFile {
 		node := &fuseFile{service: directory.service, mount: directory.mount, relative: full, view: file}
 		node.attributes(&out.Attr)
 		return directory.NewInode(ctx, node, fs.StableAttr{Mode: syscall.S_IFREG, Ino: fuseInode(directory.mount, full, file.sha)}), fs.OK
@@ -617,9 +633,9 @@ func (directory *fuseDir) Readdir(_ context.Context) (fs.DirStream, syscall.Errn
 		full := path.Join(directory.relative, child.name)
 		if child.isDir {
 			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFDIR, Ino: fuseInode(directory.mount, full, "/")})
-		} else if file, ok := view.files[full]; ok && file.linkTarget != "" {
+		} else if file, ok := directory.service.servedFile(view, full); ok && file.linkTarget != "" {
 			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFLNK, Ino: fuseInode(directory.mount, full, file.sha, "link")})
-		} else if file, ok := view.files[full]; ok {
+		} else if ok {
 			entries = append(entries, fuse.DirEntry{Name: child.name, Mode: syscall.S_IFREG, Ino: fuseInode(directory.mount, full, file.sha)})
 		}
 	}

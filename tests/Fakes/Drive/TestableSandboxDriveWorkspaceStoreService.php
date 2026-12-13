@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Fakes\Drive;
 
+use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveCommitResult;
 use DDD\Domain\CloudDrive\Entities\WorkingCopies\DriveWorkingCopyFiles;
 use DDD\Domain\AI\Entities\AgentSpaces\AgentSpace;
 use DDD\Domain\AI\Services\Sandboxes\Agents\Drive\SandboxDriveWorkspaceStoreService;
@@ -268,5 +269,10 @@ class TestableSandboxDriveWorkspaceStoreService extends SandboxDriveWorkspaceSto
     protected function getDriveSpacesService(): DriveSpacesService
     {
         return $this->fakeDriveSpacesService;
+    }
+
+    public function buildCommitMessageForCliForTest(DriveCommitResult $driveCommitResult): string
+    {
+        return $this->buildCommitMessageForCli($driveCommitResult);
     }
 }

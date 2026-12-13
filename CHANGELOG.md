@@ -37,6 +37,17 @@
   not memory-mappable …)`). The copies count in the mirror budget. Test: a pinned font folder of a streamed mount,
   fetched through the host's restore URLs, is `mmap`ed on its mount path (with a real FUSE mount when `/dev/fuse` is
   there).
+- fix(runner): **the mirror budget sees the pinned copies of the same sync.** The copies are brought up to date
+  before the budget is checked (before, a copy made in a sync counted only from the next one, so the tree could stay
+  above the budget until then). Pinned files are never evicted, so no copy goes stale by it.
+- fix(runner): **a deleted pinned copy never leaves a dangling link.** The placeholder file system serves a pinned
+  file whose copy is gone from the tree as a plain FUSE file on access, and the next sync writes the copy again (a
+  copy that cannot be written is dropped from the record).
+- fix(runner): **the lists of `drive pin` / `drive get` escape control and text-direction characters** of mount
+  paths (C0 / C1 controls, DEL, U+202A–U+202E, U+2066–U+2069 as `\u{XXXX}`; invalid UTF-8 as U+FFFD), also the
+  `pinned` / `unpinned` line: a name like `Invoice<U+202E>fdp.ttf` can no longer reverse or forge the text a person or
+  the model reads. Tests also cover the root `.drive-pinned` folder (outside the sync scan and the manifest; a deeper
+  folder of that name is ordinary) and the `locked:` line of `drive commit`.
 - docs(shell, pdf): `Agent.Sandbox.Shell` and `Agent.Sandbox.Pdf`: programs that map files need a pinned folder or a
   copy in `work/`; never a `--font-path` on a mount folder that is not pinned.
 - feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is

@@ -428,12 +428,14 @@ func (session *Session) pullLocked(state *DriveState, request PullRequest) (*Pul
 	return result, nil
 }
 
-// finishSync rewrites the index files, enforces the mirror budget, drops unreferenced blobs and saves the state.
+// finishSync brings the pinned copies up to date, enforces the mirror budget (on the copies that are really there:
+// pinned files are never evicted, so no copy is made stale by it), drops unreferenced blobs, rewrites the index files
+// and saves the state.
 func (session *Session) finishSync(state *DriveState, result *PullResult) {
+	session.syncPinnedCopies(state)
 	result.Evicted = append(result.Evicted, session.enforceBudget(state)...)
 	state.collectGarbage()
 	session.writeIndexes(state)
-	session.syncPinnedCopies(state)
 	if session.fuse != nil && session.fuse.session.Load() == session {
 		session.fuse.publish(state)
 	}
@@ -1555,8 +1557,9 @@ func pinnedCopyLinkTarget(mount, relative string) string {
 
 // syncPinnedCopies keeps a root-owned, read-only copy (DrivePinnedDir) of every local file below a pinned folder of a
 // streamed mount, and removes the copies of files no longer pinned, local or present. Plan B writes real files into
-// the tree already and keeps none. A copy that cannot be written leaves the file a plain FUSE file (readable, not
-// mappable). The caller holds the state mutex.
+// the tree already and keeps none. A recorded copy that is gone from the tree (deleted) is written again; a copy that
+// cannot be written is dropped from the record and leaves the file a plain FUSE file (readable, not mappable), never a
+// dangling link. The caller holds the state mutex.
 func (session *Session) syncPinnedCopies(state *DriveState) {
 	if !state.Streamed && len(state.PinnedCopies) == 0 {
 		return
@@ -1585,9 +1588,10 @@ func (session *Session) syncPinnedCopies(state *DriveState) {
 		}
 	}
 	for copyPath, sha := range wanted {
-		if state.PinnedCopies[copyPath] == sha {
+		if state.PinnedCopies[copyPath] == sha && session.pinnedCopyPresent(copyPath) {
 			continue
 		}
+		delete(state.PinnedCopies, copyPath)
 		source, err := os.Open(state.cachePath(sha))
 		if err == nil {
 			err = session.writeRootFileFrom(copyPath, source)
@@ -1600,6 +1604,17 @@ func (session *Session) syncPinnedCopies(state *DriveState) {
 		}
 		state.PinnedCopies[copyPath] = sha
 	}
+}
+
+// pinnedCopyPresent: whether the copy is a regular file in the tree (not deleted, not replaced by a link or folder).
+func (session *Session) pinnedCopyPresent(copyPath string) bool {
+	root, err := session.workspaceRoot()
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	info, err := root.Lstat(copyPath)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (session *Session) removeRootFile(relative string) {

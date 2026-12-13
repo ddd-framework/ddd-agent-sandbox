@@ -179,8 +179,10 @@ metadata:
   the pin and every pull, removed at the unpin) and the FUSE shows the mount file as a relative symlink to it.
   Unpinned mount files stay FUSE files (`drive get` makes them local, not mappable: errno 38 or a silent fallback in
   fonts, sqlite, numpy memmap). `drive pin` and `drive get` print both lists (`real copies (…)`: mount path ->
-  `.drive-pinned/…`; `streamed (readable, but not memory-mappable …)`), ten lines each, the rest counted. A copy counts
-  in the mirror budget beside its cache blob. Runner change only: the runner image of 3.3.0 MUST be rolled out
+  `.drive-pinned/…`; `streamed (readable, but not memory-mappable …)`), ten lines each, the rest counted, control and
+  text-direction characters of a path escaped as `\u{XXXX}`. A copy counts in the mirror budget beside its cache blob
+  (the copies are synced before the budget is checked). A copy deleted from the tree is served as a plain FUSE file
+  (never a dangling link) and written again at the next sync. Runner change only: the runner image of 3.3.0 MUST be rolled out
   (`runner/README.md` › "Placeholder FUSE (mounts)").
 - The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`: a failed command whose
   stderr names missing relative paths gets their `/workspace` form as a hint

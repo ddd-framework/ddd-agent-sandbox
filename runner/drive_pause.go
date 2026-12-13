@@ -339,7 +339,7 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 		if err != nil {
 			return cliReply{ExitCode: 1, Stderr: err.Error() + "\n"}
 		}
-		out.WriteString("pinned " + folder + "\n")
+		out.WriteString("pinned " + escapeDisplayedPath(folder) + "\n")
 		failed = renderPull(&out, result) || failed
 		session.renderMappableForms(&out, session.drivePathsBelow(folder))
 	case "unpin":
@@ -348,7 +348,7 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 		if err != nil {
 			return cliReply{ExitCode: 1, Stderr: err.Error() + "\n"}
 		}
-		out.WriteString("unpinned " + folder + "\n")
+		out.WriteString("unpinned " + escapeDisplayedPath(folder) + "\n")
 		failed = renderPull(&out, result) || failed
 	default:
 		if len(response.Materialize) > 0 {
@@ -403,9 +403,25 @@ func (session *Session) applyDriveResponse(request *driveRequest, response Drive
 	return cliReply{ExitCode: code, Stdout: out.String()}
 }
 
-// renderPull writes a pull or materialise result for the CLI; true when something failed or conflicted.
 // mappableFormLinesMax: files `drive pin` / `drive get` name one by one; the rest is counted
 const mappableFormLinesMax = 10
+
+// escapeDisplayedPath writes a path for a person or a model to read: C0 and C1 controls, DEL and the text-direction
+// controls U+202A–U+202E and U+2066–U+2069 become `\u{XXXX}` (a name like `Invoice<U+202E>fdp.exe` would read
+// `Invoiceexe.pdf`, a line end would forge a line); invalid UTF-8 becomes U+FFFD. A clean path comes back unchanged.
+func escapeDisplayedPath(value string) string {
+	var escaped strings.Builder
+	for _, character := range value {
+		switch {
+		case character < 0x20, character >= 0x7F && character <= 0x9F,
+			character >= 0x202A && character <= 0x202E, character >= 0x2066 && character <= 0x2069:
+			fmt.Fprintf(&escaped, "\\u{%04X}", character)
+		default:
+			escaped.WriteRune(character)
+		}
+	}
+	return escaped.String()
+}
 
 // drivePathsBelow: the workspace paths of the files below a drive folder (a mount root included).
 func (session *Session) drivePathsBelow(folder string) []string {
@@ -458,9 +474,9 @@ func (session *Session) renderMappableForms(out *strings.Builder, workspacePaths
 			continue
 		}
 		if copyPath := pinnedCopyPath(space.Name, relative); state.PinnedCopies[copyPath] == contentOf(entry) {
-			copies = append(copies, workspacePath+" -> "+copyPath)
+			copies = append(copies, escapeDisplayedPath(workspacePath)+" -> "+escapeDisplayedPath(copyPath))
 		} else {
-			streamed = append(streamed, workspacePath)
+			streamed = append(streamed, escapeDisplayedPath(workspacePath))
 		}
 	}
 	if len(copies) > 0 {
@@ -485,6 +501,7 @@ func (session *Session) renderMappableForms(out *strings.Builder, workspacePaths
 	}
 }
 
+// renderPull writes a pull or materialise result for the CLI; true when something failed or conflicted.
 func renderPull(out *strings.Builder, result *PullResult) bool {
 	if len(result.Applied) > 0 {
 		fmt.Fprintf(out, "updated %d paths\n", len(result.Applied))
