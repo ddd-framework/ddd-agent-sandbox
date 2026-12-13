@@ -22,8 +22,8 @@ Start from the kit's example report when `$SANDBOX_PRELOAD` has one, never from 
 
 - A missing input (a picture, a font, a data file) ends the build with an error, never a placeholder: the script
   checks every path it reads before it compiles (`test -f`, Python `Path.exists()`), and Typst fails on a missing
-  `image(...)` — keep it that way, no fallback box. Check the result before you say done; with `delegate` and
-  `finalCheck: true` when it offers it.
+  `image(...)` — keep it that way, no fallback box. Check the result before you say done; on a cheap model with
+  `consultAdvisor` (rendered pages in `files`) when it is offered.
 
 - Slides as PDF: a 16:9 page (`#set page(width: 33.867cm, height: 19.05cm)`), every first-level heading starts a
   slide. A chart on a slide gets a height (`image("…", height: 9cm)`), never `width: 100%`: a picture that does not fit
