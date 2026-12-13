@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.2.0
 
 - fix(drive): **a shell start no longer copies a large drive whole or calls the drive per file.** A claim of a space
   with 896 files cost 2,055 drive calls (a blob read and a restore grant per file) and 864 downloads. Now the restore
