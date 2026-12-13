@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.5.0
 
 - **feat: every workspace call stores whether it claimed or restarted a sandbox session and how long the claim took.**
   Beside a ddd-agents with call metrics (`AgentToolCallProvenance::reportMetric()`), shell and the file tools store
