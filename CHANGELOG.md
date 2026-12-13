@@ -32,6 +32,30 @@
   (`SandboxDriveWorkspaceStoreService::buildBusyDriveRequestMessage()`) instead of "failed on the agent host". With an
   older ddd-clouddrive (no retry hint) nothing changes. Host steps: none.
 
+- docs(skills): `Agent.Sandbox.Shell` has a rule for files of the own drive that are not local: `ls` and the file tools
+  do not see them, `.drive-index` lists them, `drive get <path|folder>` fetches what the task needs, `drive pin
+  <folder>` keeps a folder local; never fetch the whole drive, never call a file missing before looking in
+  `.drive-index`. Host steps: none.
+- **Host / operator:**
+  - **Runner image:** deploy the runner image of this release with it (`deploy/k8s/base` `newTag`); it reads the new
+    `lazy` field of claims and pulls (no other contract change, `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION`
+    stays). An older runner ignores `lazy` and treats those files as before (due up to `thresholdBytes`), but the
+    store never sends their content, so they stay missing: roll the runner out with the PHP side.
+  - **Settings** in `config/app/AI/Sandbox/drive.php` (`AI.Sandbox.drive.*`; a host whose file replaces the module's
+    keeps the defaults unless it sets them): `eagerMaxFiles` (200) and `eagerMaxBytes` (64 MB) — the eager window of
+    the own drive; `eagerTextFileMaxBytes` (256 KiB) — the text files copied beyond it; `maxDriveRequestsPerPreparation`
+    (200) — the drive calls of one preparation (claim, pull, `drive get`). A host that wants the whole drive copied
+    raises the window; a lower ceiling stops a per-file loop earlier.
+  - **The model now sees lazy files:** in a large own drive most files are not local; `ls` and the file tools do not
+    show them. The state note says how many (`NOT_LOCAL_FILES_LINE`) and `Agent.Sandbox.Shell` tells the model to look
+    in `.drive-index` and fetch with `drive get <path|folder>` (or `drive pin <folder>`). A host with its own copy of
+    that skill adds the rule.
+  - **Versions:** one grant call per working copy needs ddd-clouddrive 2.3+ and ddd-clouddrive-server 3.4+ (else one
+    grant per file as before); the call ceiling of a preparation needs ddd-clouddrive 2.3+ as well; a server's own nginx configuration needs its 3.4.0 `rate`
+    branch for the request-budget refusal.
+  - **Tests:** `SandboxDriveRequestCountTest` is skipped until ddd-clouddrive 2.3.0 is installed (it needs
+    `DriveRestoreGrants`); CI runs it once the client release is out.
+
 ## 3.1.1
 
 - docs(skills): `Agent.Sandbox.Shell` says `out/` holds only what the owner gets; working copies and the pictures a

@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs and extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, transfer budgets, tenant-file reload, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts, migrate-to-drive), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying or upgrading the service, moving to multi-tenant drives, the broker refuses a tenant file, the runner exits or breaks, LEDGER_*, ROUTING_STALE or 429 TRANSFER_* answers, check-runner fails, rollout order, restores 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a command runs as a job, network, file lifetimes, drive changes miss the sandbox, a shell call shows no outcome or the turn-end card has wrong files."
+description: "Installs/extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying/upgrading the service, moving to multi-tenant drives, the broker refuses a tenant file, the runner exits or breaks, LEDGER_*, ROUTING_STALE or 429 TRANSFER_* answers, check-runner fails, rollout order, restores 403 or NOT_RESTORED, a save names failed paths, sessions are busy, a command runs as a job, network, file lifetimes, drive changes miss the sandbox, a large drive starts slowly or files not local (drive get), a shell call shows no outcome or the turn-end card has wrong files."
 metadata:
   author: mgamadeus
   version: "3.1.1"
@@ -153,6 +153,17 @@ metadata:
   `SandboxSettledTurnFlushListener::SHOW_FILES_COMMITTED_AT_TURN_END_METHOD`, never fails the turn). A sub-agent conversation gets no card (its parent shows what it delivers); a host's own live
   store answers its summary line only (no card). A file the agent saved in `work/` or the workspace root gets no card:
   results go to `out/`.
+- **Lazy files of a large own drive (3.2.0).** A claim copies the own drive whole only inside the eager window
+  (`AI.Sandbox.drive.eagerMaxFiles` 200 files, `eagerMaxBytes` 64 MB, counting files up to `thresholdBytes`); beyond
+  it only text files up to `eagerTextFileMaxBytes` (256 KiB, `SandboxDriveWorkspaceStoreService::EAGER_TEXT_EXTENSIONS`)
+  are local, the shallowest first, and every other file goes to the runner as `lazy`: no FUSE for the own drive, so
+  `ls` does not show it; `.drive-index` lists it, `drive status` counts it, `drive get <path|folder>` fetches it,
+  `drive pin <folder>` keeps it local. The model reads it in the state note
+  (`SandboxDriveWorkspaceStoreService::NOT_LOCAL_FILES_LINE`) and in `Agent.Sandbox.Shell` (the not-local rule). Grants
+  of a claim, pull and `drive get` come in one I14B call (`prefetchRestoreUrls()`, `prefetchRequestedItems()`), a
+  preparation runs under `AI.Sandbox.drive.maxDriveRequestsPerPreparation` (200) drive calls. Needs the runner image of
+  3.2.0 for `lazy` (an older runner copies those files; the store gives it no content for them) and ddd-clouddrive 2.3+
+  for one grant call (else one per file). A host that wants the whole drive copied raises the eager window.
 - Mounted spaces (`drivespaces/<mount>/`) are read-only. `drive get <path>` fetches one file (a path below
   `/workspace`, `drivespaces/<mount>/<path>` or a reference `drive/<id>`; any other argument answers with these forms,
   an unknown reference with `drive pull`: a file a tool saved just now comes with the next pull), `drive pin <folder>`

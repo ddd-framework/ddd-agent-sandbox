@@ -39,6 +39,12 @@ Rules
   README first, copy what you change.
 - Files of a connected drive (`external/<id>`, a Google Drive) are not in /workspace: copy them into the own drive
   first with `copyFiles {"paths": ["external/<id>"], "to": "inbox/<task>"}`, then use `/workspace/inbox/<task>/…`.
+- Not every file of the own drive is local: large files, and in a large drive every file but small text files (the
+  workspace state says "drive: N file(s) of the own drive are not local"). `ls`, `find` and the file tools do not see
+  them, and a read answers "no such file, or not local". They are listed in `/workspace/.drive-index` (one per
+  line: path, size, …; `rg -i <name> /workspace/.drive-index`), `drive status` counts them. Fetch what the task needs with `drive get <path|folder>` as
+  a command of its own, then use it; `drive pin <folder>` keeps a folder local. Never fetch the whole drive, never say
+  a file is missing before you looked in `.drive-index`.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still
