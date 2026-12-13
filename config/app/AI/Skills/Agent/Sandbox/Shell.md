@@ -53,6 +53,9 @@ Rules
   Never point `--font-path` at a mount folder that is not pinned.
 - Pictures a `generateImageSet` with `folder` made land in that folder of the own drive: `drive get <folder> && <build>`
   once the set ended, no copy, no step of its own.
+- A figure from data comes from a script, never from reading the rows yourself: a sum, a count, a mean, and which
+  rows a rule keeps or drops (a limit, a time window, a cap, a merge of two rows), also for a dozen rows. Write the
+  rules as code, print every row with its verdict and reason and the totals, and report what the script printed.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still

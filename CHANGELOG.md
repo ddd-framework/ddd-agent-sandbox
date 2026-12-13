@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **feat(skills): figures from data come from a script.** The skill `Agent.Sandbox.Shell` gains a rule above the CSV
+  line: a sum, a count, a mean, and which rows a rule keeps or drops (a limit, a time window, a cap, a merge of two
+  rows) come from a script, also for a dozen rows; the script prints every row with its verdict and reason and the
+  totals, and the answer reports what it printed. On a rules-over-rows evaluation a model that added the rows up by
+  reading got the totals wrong; with the rule every model computed by script and almost every run passed, at about one
+  extra model call per run (`config/app/AI/Skills/Agent/Sandbox/Shell.md`).
+
+### Host / operator
+
+- **Host override of the skill:** a host that overrides the skill file `Agent.Sandbox.Shell` (its own
+  `config/app/AI/Skills/Agent/Sandbox/Shell.md` replaces the package's file) does not get the rule automatically: copy
+  the new bullet into the host's file. No setting, no schema step, no image.
+
 ## 3.4.2
 
 - **fix: drive transfers are background calls.** The broker's transfer role forwarded a runner's drive transfers
