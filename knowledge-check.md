@@ -1,60 +1,72 @@
-# Knowledge check 3.4.0
+# Knowledge check 3.4.1
 
-Version: 3.4.0
-Since: v3.3.0
+Version: 3.4.1
+Since: v3.4.0
 
 ## Changelog entries
 
-- Host / operator: no breaking change; no new setting, right, console option, env variable, schema step, route or floor; `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` unchanged. — CHANGELOG › Unreleased › "Host / operator" (added in this pass)
-- Host / operator: **the runner image needs no rebuild** (nothing below `runner/`, `broker/`, `deploy/` changed; the skill texts are read on the PHP side, `runner/Dockerfile` copies no `config/`). — CHANGELOG › Unreleased › "Host / operator" (added in this pass)
-- Host / operator: the reader works only beside mgamadeus/ddd-agents 2.14.0 or later; with an older one it is no service and `consultAdvisor` is unchanged. — CHANGELOG › Unreleased › "Host / operator" (added in this pass); README.md › the ddd-agents bullet ("workspace picture reader port")
-- feat(agents): **`consultAdvisor` of ddd-agents reads check renders of the workspace** (`SandboxWorkspacePictureReaderService`, `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`; `work/…`, `/workspace/…`, `drive/work/…`). — README.md › the ddd-agents bullet (with 273b5a1); the class doc comment; ddd-agents' own knowledge of `consultAdvisor` and its reader port (skill Agent.Advisor, `AgentWorkspacePicturesService`)
-- docs(documents): pictures the order asks for are generated (`generateImageSet`), never drawn shapes; check renders stay in `work/`, never file cards; a shown file is never deleted; the build script downscales. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`)
-- docs(shell): `drive get` runs in the same shell call as the program that reads the files (`drive get <folder> && <build>`). — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Shell.md`)
+- **fix: workspace pictures are read without the shared files shell.** `viewWorkspaceImages` and the workspace picture reader of `consultAdvisor` (`SandboxWorkspacePictureReaderService`) checked a picture's size with a `stat` in the file tools' shell; a `shell` or picture call of the same step holding that shell made the runner answer `SHELL_BUSY` (409), which ended as an internal error. The size now comes from the folder's listing (`SandboxWorkspacesService::findListedWorkspaceFileSize()`, the runner's `GET …/files?path=`, no shell), the bytes from the direct read; the 10 MB cap still refuses a listed picture before its bytes are read, a file the listing does not name is measured after the read. — `ddd-module-agent-sandbox-specialist` › SKILL.md (Workspaces row: `SandboxWorkspacesService::findListedWorkspaceFileSize()`, no `stat` in the shared files shell); README.md (Agent tools: the workspace picture reader reads without a shell)
+- **fix: a file tool waits for its busy shell.** `readWorkspaceFile` and `searchWorkspaceFiles` still need the files shell: on `SHELL_BUSY` the command is tried again (`SandboxWorkspacesService::FILES_SHELL_BUSY_ATTEMPTS`, 0.5 s apart); still busy, the call is refused temporarily (`SandboxWorkspacesService::FILES_SHELL_BUSY_REFUSAL`: "call the tool again"), never an internal error. — `ddd-module-agent-sandbox-specialist` › SKILL.md (Workspaces row: `runFilesToolCommand()` with the three constants)
+- Nothing to do: no setting, no schema step, no runner image rebuild (the listing route exists in the runner already). — CHANGELOG › Host / operator (checked: nothing below `runner/`, `broker/`, `deploy/` changed; `GET /v1/sessions/{id}/files` and the internal twin are in the runner of 3.4.0)
 
 ## New symbols
 
-- `SandboxWorkspacePictureReaderService` (with `SandboxWorkspacePictureReaderService::PATH_PREFIXES`,
-  `SandboxWorkspacePictureReaderService::findWorkspacePictureForModel()`,
-  `SandboxWorkspacePictureReaderService::findRelativeWorkspacePath()`) — README.md, CHANGELOG.
-- `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS` — README.md, CHANGELOG.
-
-`ddd-knowledge-check` coverage since v3.3.0: 2 new symbols, 2 named, 0 left out, 0 not named.
+| Symbol | Declared in | Knowledge |
+|---|---|---|
+| `SandboxWorkspacesService::FILES_SHELL_BUSY_ATTEMPTS` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxWorkspacesService::FILES_SHELL_BUSY_REFUSAL` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxWorkspacesService::FILES_SHELL_BUSY_RETRY_PAUSE_MICROSECONDS` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxWorkspacesService::findListedWorkspaceFileSize()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.3.0..HEAD` (273b5a1, db95ce7), `## Unreleased`,
-README.md, the developer skill and the agent skill texts.
+Checked by a session that did not build the change, over `git diff v3.4.0..HEAD` (f65b47c), `## Unreleased`, README.md,
+the developer skill and the agent skill texts, against `SandboxWorkspacesService` (`runFilesToolCommand()`,
+`findListedWorkspaceFileSize()`, `readWorkspaceFileBytes()`), `SandboxWorkspacePictureReaderService`,
+`SandboxShellMCPPackage::readViewableImageBytes()`, both runner transports and the runner's `listFiles` / `readFile`.
 
-- **Code against docs (checked):** the reader strips `/workspace/`, `drive/`, `./`, refuses an empty path, `..` and the
-  runner's own folder (`SandboxShellMCPPackage::RUNNER_FOLDER`), returns null with the sandbox off or a missing file,
-  and applies the same size and format checks and rendition as `viewWorkspaceImages` (`requireViewableImageSize()`,
-  `requireViewableImageFormat()`, `SandboxImageRenditionsService::renderForViewing()`, all present in 3.3.0). It is
-  gated by `getNamespacesRequiringClasses()`, so with ddd-agents 2.13.0 it is neither a service nor loaded. A null
-  answer matches the port's contract in ddd-agents (next reader, then the caller's "not found").
-- **Runner:** no file below `runner/`, `broker/`, `deploy/` changed; no new runner verb is used (`runFilesToolCommand()`
-  with `stat`, `readWorkspaceFileBytes()` exist in 3.3.0). No image rebuild.
-- **Tests:** with ddd-agents 2.13.0 (the newest on Packagist at this pass) the two reader tests skip; run once against
-  the ddd-agents `main` sources (2.14.0, not yet tagged) they pass (304 tests, 0 skipped).
-- **Stale knowledge found and fixed:** the Unreleased entry said "the release after 2.13.0 on": now names 2.14.0.
-  Not fixed (code, outside this pass): the doc comment of `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS` says
-  "ddd-agents 2.12.1", README.md and the test comment say "the release after 2.13.0"; both should say 2.14.0.
-- **ddd-standards:** no token, secret, setting or env variable added.
-- **Code rules:** no `private` / `final`, `declare(strict_types=1)`; services fetched inline with `getService()`; no
-  signature of an existing public or protected method changed.
-- **Untrusted input:** the path is the model's text: contained by `findRelativeWorkspacePath()` and passed to the
-  runner shell with `escapeshellarg()`; the bytes are checked as a raster picture before the rendition, like
-  `viewWorkspaceImages`.
-- Skills new or updated: no new skill. The agent skills Agent.Sandbox.Documents and .Shell are themselves the changed
-  knowledge. The developer skill `ddd-module-agent-sandbox-specialist` does not name the reader yet (not blocking:
-  README.md covers it; a later docs commit may add a line beside the other ddd-agents ports).
-- Version fields of the release: `composer.json` `version`, SKILL.md `metadata.version`; `SandboxRunnerContract`
-  and `deploy/k8s/base` `newTag` stay (no runner change).
+- **Version:** 3.4.1, a patch: two fixes, three public constants and one public method on an existing service.
+- **No breaking change:** no public or protected signature removed or changed; `runFilesToolCommand()` may now throw
+  `AgentToolCallRefusedTemporarilyException` (ddd-agents, present in every supported ddd-agents line), which the agent
+  loop of ddd-agents treats as a temporary refusal. Its two callers are the file tools, which exist only beside ddd-agents.
+- **Code against docs (checked):** only `SHELL_BUSY` is retried, every other runner error is thrown at once; 4 tries,
+  3 pauses of 0.5 s; the listing takes the folder of the path (`''` for the root), answers the size only for an entry
+  of type file, and null for a missing folder, a truncated listing that lacks the name (`ListingMaxEntries` 2000 in the
+  runner), a non-file or any runner refusal. The listing runs through the runner's helper, not a shell, so a busy shell
+  never blocks it. The picture reader no longer calls `runFilesToolCommand()` at all, so it cannot meet `SHELL_BUSY`.
+- **Finding (bug, open, code outside this pass): the read of an unlisted file is not bounded.** When the listing does
+  not name the file (a folder of more than 2000 entries, a listing the runner refuses), `readWorkspaceFileBytes()`
+  reads the whole file: the runner streams it whole (`readFile`, no range), both transports buffer the body
+  (`(string)$response->getBody()`, no `RequestOptions::STREAM`), and only then `requireViewableImageSize()` refuses
+  above `SandboxShellMCPPackage::MAX_VIEWED_IMAGE_FILE_BYTES` (10 MB). A workspace file may be up to
+  `RUNNER_MAX_FILE_BYTES` (1 GiB by default), so one call can hold up to 1 GiB in PHP memory (a fatal at
+  `memory_limit`, not a refusal). Before 3.4.1 the `stat` refused such a file before the read. Fix: a bounded read
+  (stream the body and stop at cap + 1 bytes, or a ranged read in the runner) for the two picture paths.
+- **Runner and images:** no file below `runner/`, `broker/`, `deploy/` changed; the release workflow still builds the
+  runner and broker images for the tag and checks `SandboxRunnerContract::CONTRACT_VERSION` against the version.
+- **Standards:** no token, secret, setting or env variable added. **Code rules:** no `private` / `final`,
+  `declare(strict_types=1)`, services fetched inline.
+- **Untrusted input:** the path is still contained by the reader (`findRelativeWorkspacePath()`) before the listing;
+  the folder path goes to the runner as a query value, which cleans it again (`CleanRelativePath`); the bytes are
+  still checked as a raster picture before the rendition.
+- Skills new or updated, their `description` triggers: no new skill; the developer skill's Workspaces row names the
+  listing and the busy retry (committed with the change). Its description (1,022 characters) already routes "sessions
+  are busy"; not extended.
+- References and READMEs updated: SKILL.md and README.md with the change; nothing else needed.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): no doc still says the
+  pictures are measured with `stat` (searched SKILL.md, README.md, runner/README.md, the agent skills
+  `config/app/AI/Skills/Agent/Sandbox/*.md`). ddd-agents' 2.16.0 changelog said the sandbox reader still uses the files
+  shell; corrected there to "before ddd-agent-sandbox 3.4.1".
+- Version fields of the release (from the 3.4.0 and 3.1.1 release commits): `composer.json` `version`,
+  `web/package.json` `version`, `web/i18n-keys.json` `version`, `SandboxRunnerContract::CONTRACT_VERSION` (the release
+  workflow fails without it), `newTag` in `deploy/k8s/base/kustomization.yaml` and `deploy/k8s/broker/kustomization.yaml`
+  (the images are built for every tag), SKILL.md `metadata.version`, the CHANGELOG heading. The doc line of
+  `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS` names the ddd-agents contract (2.14.0) and stays.
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
-| "consultAdvisor answers not found for work/…/check-1.png that the shell just rendered." | `ddd-module-agent-sandbox-specialist` (README and CHANGELOG Host / operator: the reader needs ddd-agents 2.14.0+ and the sandbox enabled) |
-| "The agent drew the card pictures with matplotlib shapes instead of generating them — which text says not to?" | `ddd-module-agent-sandbox-specialist` (the agent skill Agent.Sandbox.Documents it ships: generated pictures with `generateImageSet`) |
-| "Do we have to rebuild the sandbox runner image for 3.4.0?" | `ddd-module-agent-sandbox-specialist` (CHANGELOG Host / operator: no, PHP and skill texts only) |
+| "viewWorkspaceImages fails with an internal error SHELL_BUSY right after a shell call in the same step" | `ddd-module-agent-sandbox-specialist` ("sessions are busy" → Workspaces row: the size from the listing, no shell since 3.4.1) |
+| "consultAdvisor cannot read the check render the shell just wrote: 409 from the runner" | `ddd-module-agent-sandbox-specialist` (Workspaces row, README Agent tools: the picture reader uses no shell) |
+| "searchWorkspaceFiles answers 'file tools are busy, call the tool again' — is that an error?" | `ddd-module-agent-sandbox-specialist` (Workspaces row: `FILES_SHELL_BUSY_ATTEMPTS`, then `FILES_SHELL_BUSY_REFUSAL`, a temporary refusal) |
