@@ -137,11 +137,13 @@ first, then the broker, then the PHP.
   delegation tree shares its root's conversation key while every sub-agent has a turn key of its own: the session
   state remembers the last `SandboxDriveSessionState::MAX_PULLED_TURN_MARKS` pulled turns
   (`SandboxDriveSessionState::$pulledTurnMarks`, each `SandboxDriveSessionState::buildPulledTurnMark()`, written by
-  `SandboxDriveSessionState::notePulledTurn()`, read by `SandboxDriveSessionState::hasPulledTurn()`), so calls of the parent and its sub-agents that take turns pull once
-  per turn, not at every switch. A version
-  still uploaded or in the malware scan is waited for (30 s), else held back with the cursor; so is every change sent
-  without content that can still come in (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`; only
-  blocked, failed or purged content lets the cursor pass), so a fresh download is never lost to `drive get`. The feed
+  `SandboxDriveSessionState::notePulledTurn()`, read by `SandboxDriveSessionState::hasPulledTurn()`), so calls of the
+  parent and its sub-agents that take turns pull once per turn, not at every switch. They share one workspace, so a
+  sub-agent's files and commits are already there; another writer's change in the middle of a turn comes in with the
+  pull mark or `drive pull` in the shell, not with a switch. A version still uploaded or in the malware scan is waited
+  for (30 s), else held back with the cursor; so is every change sent without content that can still come in
+  (`SandboxDriveWorkspaceStoreService::BLOB_STATES_CONTENT_STILL_COMING`; only blocked, failed or purged content lets
+  the cursor pass), so a fresh download is never lost to `drive get`. The feed
   gives a new file its sha256 only at the release: content released during the pull goes out with the hash read again
   from the version (`SandboxDriveWorkspaceStoreService::applyReleasedFactsOfVersion()`), and a change still without a
   hash is not sent and holds the cursor (`SandboxDriveWorkspaceStoreService::isContentHash()`). Writers other than the
