@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- docs(shell): `Agent.Sandbox.Shell` says that a file of a mount or a lazy file is fetched with `drive get <path>`
+  before a program reads it (fonts, typst, LaTeX may fall back silently), and where a picture set's `folder` lands.
+
 ## 3.2.0
 
 - fix(drive): **a shell start no longer copies a large drive whole or calls the drive per file.** A claim of a space
