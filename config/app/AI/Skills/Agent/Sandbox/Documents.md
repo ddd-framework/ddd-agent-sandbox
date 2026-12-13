@@ -40,8 +40,9 @@ Pictures made for the document (a picture set)
   set (ONE `generateImageSet` call) AND the document: write the build script while the set is painted. Never wait
   idle for the pictures, never poll for them.
 - The file names are known before the pictures exist: `<date> <label>.png` (today's date, the item's label) in the
-  images folder the set's result names, below `/workspace`; the script refers to those paths and skips a missing
-  picture with a placeholder.
+  images folder the set's result names, below `/workspace`; the script refers to those paths and STOPS with an error
+  that names every missing picture — never a placeholder, a grey box or an empty frame in its place. A picture that
+  failed is made again (or named to the user as missing) before the build runs once more.
 - Build in `work/`; only the finished PDF (or deck) goes to `out/`.
 - After the set's end: only compile, look once (the check below), answer.
 
@@ -57,7 +58,8 @@ Check before handing over (once)
    pages each (Pillow).
 2. ONE `viewWorkspaceImages` call with the pictures (up to 4). Right after it write one short line per page in your
    answer text ("p.3: table ok; p.6: nearly empty → fix"): overlapping or cut text, a nearly empty page, a missing
-   chart or conclusion.
+   chart or conclusion, a placeholder or grey box where a picture belongs, fewer items than asked for. Any of them
+   means the document is not done.
 3. Fix in the script, rebuild, look at the overview once more. A single page large only on suspicion
    (`pdftoppm -r 80 -f n -l n -png`). Never view the same pictures twice.
 

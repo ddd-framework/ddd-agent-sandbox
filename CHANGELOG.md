@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- docs(documents): **a missing input ends a build with an error, never a placeholder.** `Agent.Sandbox.Documents`
+  no longer tells the build script to skip a missing picture of a set with a placeholder (a cheap run drew grey
+  placeholders on all 24 cards and called the PDF done after viewing the pages): the script stops and names every
+  missing picture, a failed picture is made again or named to the user; the check before handing over counts a
+  placeholder or grey box, and fewer items than asked for, as not done. `Agent.Sandbox.Pdf` says the same for every
+  input (picture, font, data file) and points to `delegate` with `finalCheck: true` (ddd-agents) for the final look.
+
 - docs(shell): `Agent.Sandbox.Shell` says that a file of a mount or a lazy file is fetched with `drive get <path>`
   before a program reads it (fonts, typst, LaTeX may fall back silently), and where a picture set's `folder` lands.
 
