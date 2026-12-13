@@ -42,8 +42,8 @@ Rules
 - Not every file of the own drive is local: large files, and in a large drive every file but small text files (the
   workspace state says "drive: N file(s) of the own drive are not local"). `ls`, `find` and the file tools do not see
   them, and a read answers "no such file, or not local". They are listed in `/workspace/.drive-index` (one per
-  line: path, size, …; `rg -i <name> /workspace/.drive-index`), `drive status` counts them. Fetch what the task needs with `drive get <path|folder>` as
-  a command of its own, then use it; `drive pin <folder>` keeps a folder local. Never fetch the whole drive, never say
+  line: path, size, …; `rg -i <name> /workspace/.drive-index`), `drive status` counts them. Fetch what the task needs with `drive get <path|folder>` in
+  the same shell call as the program that reads it (`drive get work/pics && python build.py`); `drive pin <folder>` keeps a folder local. Never fetch the whole drive, never say
   a file is missing before you looked in `.drive-index`.
 - A file of a mount or a lazy file is fetched with `drive get <path>` before a program reads it; programs (fonts,
   typst, LaTeX) may fall back silently instead of failing.
@@ -51,8 +51,8 @@ Rules
   under `drivespaces/`: they fail silently or with errno 38. `drive pin <folder>` first: its files become real copies,
   the output names them ("real copies"), the mount paths link to them. Or copy the files to `work/` and use them there.
   Never point `--font-path` at a mount folder that is not pinned.
-- Pictures a `generateImageSet` with `folder` made land in that folder of the own drive: `drive get <folder>` once the
-  set ended, no copy.
+- Pictures a `generateImageSet` with `folder` made land in that folder of the own drive: `drive get <folder> && <build>`
+  once the set ended, no copy, no step of its own.
 - A CSV: read its first lines before parsing (the separator may be `;`), then compute in one script.
 - Check what you made: a print, `readWorkspaceFile`, pdfinfo/pdftotext; never a second full rebuild.
 - A command that takes longer than 30 seconds keeps running in the background by itself: the answer says "Still

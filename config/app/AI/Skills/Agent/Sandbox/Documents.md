@@ -36,6 +36,10 @@ Brand kit
 
 Pictures made for the document (a picture set)
 
+- When the order asks for pictures, illustrations, photos or images (cards, a deck, a report with pictures), they are
+  generated pictures: load Agent.ImageGeneration and make them with `generateImageSet`. Shapes, icons or clip art
+  drawn in the script (reportlab, matplotlib, SVG) are no pictures; a document without the generated pictures it was
+  asked for is not done.
 - ONE first step: the plan and every picture's description (label + what only it shows). Then, in ONE step, start the
   set (ONE `generateImageSet` call) AND the document: write the build script while the set is painted. Never wait
   idle for the pictures, never poll for them.
@@ -45,7 +49,7 @@ Pictures made for the document (a picture set)
   failed is made again (or named to the user as missing) before the build runs once more.
 - Build in `work/`; only the finished PDF (or deck) goes to `out/`.
 - A picture goes into the document downscaled to its printed size (about 300 dpi: a 4 cm tile needs about 470 px; a
-  photo as JPEG), never the generated PNG at full size. A PDF of a few pages above about 10 MB shows that mistake:
+  photo as JPEG), never the generated PNG at full size; the build script downscales (Pillow), no step of its own. A PDF of a few pages above about 10 MB shows that mistake:
   shrink the pictures and build again. A file above the drive's scan limit stays locked and the owner never sees it
   (the save says `locked:`).
 - After the set's end: only compile, look once (the check below), answer.
@@ -62,14 +66,15 @@ Check before handing over (once)
    pages each (Pillow).
 2. ONE `viewWorkspaceImages` call with the pictures (up to 4). Right after it write one short line per page in your
    answer text ("p.3: table ok; p.6: nearly empty → fix"): overlapping or cut text, a nearly empty page, a missing
-   chart or conclusion, a placeholder or grey box where a picture belongs, fewer items than asked for. Any of them
-   means the document is not done.
+   chart or conclusion, a placeholder or grey box where a picture belongs, drawn shapes instead of the generated
+   pictures the order asked for, fewer items than asked for. Any of them means the document is not done.
 3. Fix in the script, rebuild, look at the overview once more. A single page large only on suspicion
    (`pdftoppm -r 80 -f n -l n -png`). Never view the same pictures twice.
 
 Show early: when a tool that shows files to the user is loaded (a file card), show the files right after the first
 build, before the check; a fix rebuilds the same paths, so the card stays current, and the user has the result even if
-the turn ends early.
+the turn ends early. Show only results (the document in `out/`); the check renders stay in `work/` and are looked at
+with `viewWorkspaceImages`, never shown as file cards, and a shown file is never deleted afterwards.
 
 Hand over: name every file made (pptx and its pdf) with its path, then a short answer with the key figures and the
 hints.

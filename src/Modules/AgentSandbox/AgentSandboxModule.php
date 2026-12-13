@@ -36,6 +36,9 @@ class AgentSandboxModule extends DDDModule
     /** @var string The storage facts port of ddd-agents: the sandbox's places for `describeStorage` register only beside it */
     public const string STORAGE_FACTS_PROVIDER_CLASS = 'DDD\\Domain\\AI\\Services\\Storage\\AgentStorageFactsProvider';
 
+    /** @var string The contract of ddd-agents 2.12.1 for workspace pictures (`consultAdvisor` reads check renders here) */
+    public const string WORKSPACE_PICTURE_READER_CLASS = 'DDD\\Domain\\AI\\Services\\Drives\\AgentWorkspacePictureReader';
+
     public static function getSourcePath(): string
     {
         return __DIR__ . '/../..';
@@ -72,6 +75,7 @@ class AgentSandboxModule extends DDDModule
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Trace\\' => self::TRACE_STEP_ENRICHER_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\BackgroundJobs\\' => self::BACKGROUND_JOB_PROVIDER_CLASS,
             'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Storage\\' => self::STORAGE_FACTS_PROVIDER_CLASS,
+            'DDD\\Domain\\AI\\Services\\Sandboxes\\Agents\\Pictures\\' => self::WORKSPACE_PICTURE_READER_CLASS,
         ];
     }
 }
