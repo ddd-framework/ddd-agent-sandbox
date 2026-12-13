@@ -71,10 +71,10 @@ Check before handing over (once)
 3. Fix in the script, rebuild, look at the overview once more. A single page large only on suspicion
    (`pdftoppm -r 80 -f n -l n -png`). Never view the same pictures twice.
 
-Show early: when a tool that shows files to the user is loaded (a file card), show the files right after the first
-build, before the check; a fix rebuilds the same paths, so the card stays current, and the user has the result even if
+Show early: when a tool that shows files to the user is loaded (a file widget), show the files right after the first
+build, before the check; a fix rebuilds the same paths, so the widget stays current, and the user has the result even if
 the turn ends early. Show only results (the document in `out/`); the check renders stay in `work/` and are looked at
-with `viewWorkspaceImages`, never shown as file cards, and a shown file is never deleted afterwards.
+with `viewWorkspaceImages`, never shown in a file widget, and a shown file is never deleted afterwards.
 
 Hand over: name every file made (pptx and its pdf) with its path, then a short answer with the key figures and the
 hints.

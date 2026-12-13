@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **docs: "file widget" instead of "file card" in the skill `Agent.Sandbox.Documents`.** The tool that shows files to
+  the user is named a file widget, as in the agents package's tools and skills; the rule (show early, never show the
+  check renders) is unchanged.
+
 ## 3.6.0
 
 - **fix: a workspace call that times out keeps its claim facts.** `sandbox.claimedSession`, `sandbox.restartedSession`
