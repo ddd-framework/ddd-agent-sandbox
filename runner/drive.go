@@ -73,6 +73,9 @@ type DriveChange struct {
 	URL string `json:"url,omitempty"`
 	// LinkTarget: the node is an in-space link, materialised as a relative symlink
 	LinkTarget string `json:"linkTarget,omitempty"`
+	// Lazy: an own file the claim or pull leaves not local whatever its size (outside the eager window of a large
+	// space); `drive get` or a pinned folder brings it in
+	Lazy bool `json:"lazy,omitempty"`
 }
 
 // DriveConflict records an incoming change that met a local change; nothing was overwritten.

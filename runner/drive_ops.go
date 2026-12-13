@@ -249,7 +249,7 @@ func claimDownloads(state *DriveState, claim DriveClaim) []DriveChange {
 		if entry.Working != nil && entry.Working.URL != "" && !entry.Working.Deleted {
 			downloads = append(downloads, DriveChange{Path: entry.Path, SHA256: entry.Working.SHA256,
 				Size: entry.Working.Size, URL: entry.Working.URL})
-		} else if entry.Working == nil && entry.URL != "" && state.ownShouldBeLocal(entry.Path, entry.Size) {
+		} else if entry.Working == nil && entry.URL != "" && state.ownChangeShouldBeLocal(entry.Path, entry.DriveChange) {
 			downloads = append(downloads, entry.DriveChange)
 		}
 	}
@@ -294,7 +294,7 @@ func (session *Session) claimOwnEntry(state *DriveState, claimEntry ClaimEntry, 
 		if working.Mode != "" {
 			mode = working.Mode
 		}
-	} else if !state.ownShouldBeLocal(relative, claimEntry.Size) {
+	} else if !state.ownChangeShouldBeLocal(relative, claimEntry.DriveChange) {
 		entry.Local = false
 		result.Applied = append(result.Applied, relative)
 		return
@@ -322,6 +322,15 @@ func entryFromChange(change DriveChange, relative string) *DriveEntry {
 // ownShouldBeLocal: an own file is mirrored unless it is above the threshold and outside the pinned folders.
 func (state *DriveState) ownShouldBeLocal(relative string, size int64) bool {
 	return size <= state.ThresholdBytes || underPinned(state.Own.Pinned, relative)
+}
+
+// ownChangeShouldBeLocal: ownShouldBeLocal for a change of the claim or a pull; a lazy change stays not local unless
+// it is below a pinned folder.
+func (state *DriveState) ownChangeShouldBeLocal(relative string, change DriveChange) bool {
+	if change.Lazy {
+		return underPinned(state.Own.Pinned, relative)
+	}
+	return state.ownShouldBeLocal(relative, change.Size)
 }
 
 // textExtensions are the small files a Plan B mount materialises without a pin.
@@ -542,7 +551,7 @@ func (session *Session) applyOwnChange(state *DriveState, change DriveChange, pr
 	}
 	if untouched {
 		next := entryFromChange(change, relative)
-		if !state.ownShouldBeLocal(relative, change.Size) {
+		if !state.ownChangeShouldBeLocal(relative, change) {
 			if hasFile {
 				if err := session.removeTree(relative, file.SHA256); err != nil {
 					result.Failed = append(result.Failed, PathFailure{Path: relative, Reason: reasonOf(err)})

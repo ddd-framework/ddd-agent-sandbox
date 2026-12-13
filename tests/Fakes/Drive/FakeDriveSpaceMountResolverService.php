@@ -23,16 +23,19 @@ class FakeDriveSpaceMountResolverService extends DriveSpaceMountResolverService
 
     public function findOrCreateOwnDriveSpace(AgentSpace $agentSpace): ?DriveSpace
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->ownDriveSpace;
     }
 
     public function findOwnDriveSpace(AgentSpace $agentSpace): ?DriveSpace
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->ownDriveSpace;
     }
 
     public function findMountsOfAgentSpace(AgentSpace $agentSpace): DriveSpaceMounts
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->driveSpaceMounts;
     }
 }

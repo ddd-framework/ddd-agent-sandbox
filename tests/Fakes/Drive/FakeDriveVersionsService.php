@@ -28,11 +28,13 @@ class FakeDriveVersionsService extends DriveVersionsService
 
     public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?DriveFileVersion
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->versionsById[(int)$entityId] ?? null;
     }
 
     public function findVersionStates(array $driveFileVersionIds, ?int $driveSpaceId = null): DriveFileVersionStates
     {
+        FakeDriveCallLog::record(__METHOD__);
         $driveFileVersionStates = new DriveFileVersionStates();
         foreach ($driveFileVersionIds as $driveFileVersionId) {
             $this->stateLookups[] = (int)$driveFileVersionId;
@@ -50,6 +52,7 @@ class FakeDriveVersionsService extends DriveVersionsService
 
     public function findVersionsByIds(array $driveFileVersionIds, ?int $driveSpaceId = null): DriveFileVersions
     {
+        FakeDriveCallLog::record(__METHOD__);
         $driveFileVersions = new DriveFileVersions();
         foreach ($driveFileVersionIds as $driveFileVersionId) {
             if (isset($this->versionsById[(int)$driveFileVersionId])) {

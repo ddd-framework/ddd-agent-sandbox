@@ -17,6 +17,12 @@ class FakeDriveContentGrantsService extends DriveContentGrantsService
 
     public function createWorkspaceRestoreGrant(DriveWorkingCopy|int $driveWorkingCopy, int $driveBlobId, string $fileName): DriveRestoreGrant
     {
+        FakeDriveCallLog::record(__METHOD__);
+        return $this->buildRestoreGrant($driveWorkingCopy, $driveBlobId, $fileName);
+    }
+
+    public function buildRestoreGrant(DriveWorkingCopy|int $driveWorkingCopy, int $driveBlobId, string $fileName): DriveRestoreGrant
+    {
         $driveWorkingCopyId = $driveWorkingCopy instanceof DriveWorkingCopy ? (int)$driveWorkingCopy->id : $driveWorkingCopy;
         $driveRestoreGrant = new DriveRestoreGrant();
         $driveRestoreGrant->driveBlobId = $driveBlobId;

@@ -42,6 +42,7 @@ class FakeDriveBlobsService extends DriveBlobsService
 
     public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?DriveBlob
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->blobsById[(int)$entityId] ?? null;
     }
 
@@ -55,6 +56,7 @@ class FakeDriveBlobsService extends DriveBlobsService
 
     public function findReleasedBlobBySha256(int $driveSpaceId, string $sha256): ?DriveBlob
     {
+        FakeDriveCallLog::record(__METHOD__);
         foreach ($this->blobsById as $driveBlob) {
             if ($driveBlob->driveSpaceId === $driveSpaceId && $driveBlob->sha256 === $sha256 && $driveBlob->state === DriveBlob::STATE_RELEASED) {
                 return $driveBlob;

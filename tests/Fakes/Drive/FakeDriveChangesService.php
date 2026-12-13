@@ -20,11 +20,13 @@ class FakeDriveChangesService extends DriveChangesService
 
     public function findNewestChangeId(int $driveSpaceId): int
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->newestChangeIdsBySpaceId[$driveSpaceId] ?? 0;
     }
 
     public function findChangesOfWorkingCopy(DriveWorkingCopy $driveWorkingCopy, ?array $eventTypes = null, int $limit = self::MAX_CHANGES_PER_PAGE): DriveChangeEvents
     {
+        FakeDriveCallLog::record(__METHOD__);
         return new DriveChangeEvents();
     }
 }

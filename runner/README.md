@@ -364,7 +364,8 @@ above applies unchanged (the default until the PHP side switches).
   `spaceMd`) and `.drive-index`. `/workspace` gets the sticky bit, so the session can neither move nor replace them.
   Local in a mount are pinned folders, fetched files (`drive get`) and small text files (`.md`, `.csv`, `.json`, … up
   to `RUNNER_DRIVE_MOUNT_TEXT_MAX_BYTES`, 256 KiB); in the own drive everything up to the threshold (claim
-  `thresholdBytes`, default 20 MB) plus pinned folders. The rest is listed in `.drive-index` (TSV: path, size, node
+  `thresholdBytes`, default 20 MB) plus pinned folders, except an entry or pull change marked `lazy` (outside the
+  eager window of a large space, PHP decides): it stays not local whatever its size until `drive get` or a pin. The rest is listed in `.drive-index` (TSV: path, size, node
   id, version id, sha256) at the workspace root and per mount.
 - **Placeholder FUSE (mounts).** Every file of a mounted space is visible with its size (`ls`, `find`, `stat`); a local
   one is read from the root-owned cache, opening one that is not local fails with `ENODATA` ("No data available",
@@ -449,7 +450,7 @@ materialisations are idempotent.
 
 | Call | Body | Answer |
 |---|---|---|
-| `POST /v1/sessions` | `{workspaceKey, env?, mode: "drive", drive: {spaceId, cursor, thresholdBytes?, mirrorBudgetBytes?, ignore?, transfer?, pinned?, entries: [change + working?: {sha256, size, mode?, url?, deleted?}], mounts: [{name, spaceId, mode: READ_ONLY\|READ_WRITE\|WRITE_WITH_CONSENT, spaceMd, cursor, pinned?, entries: [change]}]}}` | `201 {sessionId, uid, workspace, mode, transfer: proxy\|stream, drive: result}`. `entries` is the base map (latest written versions); `working` overlays a saved, uncommitted state. Entries whose blob is missing stay pending |
+| `POST /v1/sessions` | `{workspaceKey, env?, mode: "drive", drive: {spaceId, cursor, thresholdBytes?, mirrorBudgetBytes?, ignore?, transfer?, pinned?, entries: [change (+ lazy?) + working?: {sha256, size, mode?, url?, deleted?}], mounts: [{name, spaceId, mode: READ_ONLY\|READ_WRITE\|WRITE_WITH_CONSENT, spaceMd, cursor, pinned?, entries: [change]}]}}` | `201 {sessionId, uid, workspace, mode, transfer: proxy\|stream, drive: result}`. `entries` is the base map (latest written versions); `working` overlays a saved, uncommitted state. Entries whose blob is missing stay pending |
 | `PUT …/drive/blobs/{sha256}` | the bytes (`Content-Length`) | `200 {sha256, cached}`; `400 HASH_MISMATCH` |
 | `GET …/drive/blobs/{sha256}` | | the bytes of a cached blob (staged snapshot or base) |
 | `POST …/drive/materialize` | `{items: [{path, url?}]}`; empty: every pending entry | result |

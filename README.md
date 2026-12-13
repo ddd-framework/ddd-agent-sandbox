@@ -141,7 +141,28 @@ first, then the broker, then the PHP.
 - **`drive` CLI** in the shell (status, diff, commit, pull, get, pin): its requests are answered by PHP under the
   rights of the conversation's owner.
 - **Config** `config/app/AI/Sandbox/drive.php` (`AI.Sandbox.drive.*`): `thresholdBytes` (own-drive files above stay
-  not local), `mirrorBudgetBytes`, `mountTextMaxBytes`, `ignore`, `maxRequestRounds`, `libraryTitle`.
+  not local), `eagerMaxFiles` / `eagerMaxBytes` / `eagerTextFileMaxBytes` (the eager window of a large space),
+  `maxDriveRequestsPerPreparation`, `mirrorBudgetBytes`, `mountTextMaxBytes`, `ignore`, `maxRequestRounds`,
+  `libraryTitle`.
+- **Large spaces are not copied whole.** A claim reads the base map and grants the restores of every file it copies in
+  ONE call (`SandboxDriveWorkspaceStoreService::prefetchRestoreUrls()`, I14B of ddd-clouddrive 2.3+ /
+  ddd-clouddrive-server 3.4+; the blob states come with the base map): a first call costs about 11 drive calls plus 5
+  per mount whatever the number of files. While the own files up to the threshold exceed the eager window (200 files,
+  64 MB), only text files up to 256 KiB are copied, the shallowest first
+  (`SandboxDriveWorkspaceStoreService::selectLazyOwnPaths()`, `SandboxDriveWorkspaceStoreService::isEagerTextPath()`);
+  every other file goes to the runner as `lazy`: listed in `.drive-index` and `drive status`, fetched by `drive get
+  <path|folder>` (versions, working copy and grants read once per space:
+  `SandboxDriveWorkspaceStoreService::prefetchRequestedItems()`) or kept local by `drive pin <folder>`. Pulls follow
+  the same window. The runner holds no FUSE for the writable own drive, so nothing is fetched on open; the state note
+  says so (`SandboxDriveWorkspaceStoreService::NOT_LOCAL_FILES_LINE`). Every preparation runs under a ceiling of drive
+  calls (`SandboxDriveWorkspaceStoreService::runWithDriveRequestCeiling()`, ddd-clouddrive 2.3+). Older clients and
+  runners keep working: without I14B each file is granted alone, an older runner ignores `lazy` and the store never
+  materialises a lazy path for it.
+  Defaults: `SandboxDriveWorkspaceStoreService::DEFAULT_EAGER_MAX_FILES`, `SandboxDriveWorkspaceStoreService::DEFAULT_EAGER_MAX_BYTES`,
+  `SandboxDriveWorkspaceStoreService::DEFAULT_EAGER_TEXT_FILE_MAX_BYTES` (text: `SandboxDriveWorkspaceStoreService::EAGER_TEXT_EXTENSIONS`),
+  `SandboxDriveWorkspaceStoreService::DEFAULT_MAX_DRIVE_REQUESTS_PER_PREPARATION`; what may go into the sandbox:
+  `SandboxDriveWorkspaceStoreService::isBlobStateRestorable()`; the pull of the targets:
+  `SandboxDriveWorkspaceStoreService::buildPullPlanOfTargets()`.
 - **Preload:** `app:agent-sandbox:seed` also writes the preload folder into the library space (found by its kind;
   created on first seed with the space key and scope key `library`, a host overrides the scope keys in
   `SandboxDriveLibrarySeedService::buildLibraryScopeKeys()`; new or changed files only).

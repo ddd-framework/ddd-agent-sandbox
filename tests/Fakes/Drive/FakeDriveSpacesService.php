@@ -22,6 +22,7 @@ class FakeDriveSpacesService extends DriveSpacesService
 
     public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?DriveSpace
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->spacesById[(int)$entityId] ?? null;
     }
 
@@ -30,6 +31,7 @@ class FakeDriveSpacesService extends DriveSpacesService
 
     public function findSpaceByKey(string $spaceKey): ?DriveSpace
     {
+        FakeDriveCallLog::record(__METHOD__);
         if ($this->nextFindSpaceByKeyException !== null) {
             $exception = $this->nextFindSpaceByKeyException;
             $this->nextFindSpaceByKeyException = null;
@@ -40,6 +42,7 @@ class FakeDriveSpacesService extends DriveSpacesService
 
     public function findSpaceWithRight(int $driveSpaceId, string $right): ?DriveSpace
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->spacesById[$driveSpaceId] ?? null;
     }
 }

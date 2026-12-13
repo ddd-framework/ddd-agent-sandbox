@@ -82,11 +82,13 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function find(string|int|null $entityId, bool $useEntityRegistrCache = true): ?DriveWorkingCopy
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->workingCopiesById[(int)$entityId] ?? null;
     }
 
     public function findOrCreateWorkingCopy(DriveSpace $driveSpace, string $workingCopyKey): DriveWorkingCopy
     {
+        FakeDriveCallLog::record(__METHOD__);
         $driveWorkingCopy = $this->findWorkingCopy($driveSpace, $workingCopyKey);
         if ($driveWorkingCopy !== null) {
             return $driveWorkingCopy;
@@ -102,6 +104,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function findWorkingCopy(DriveSpace $driveSpace, string $workingCopyKey): ?DriveWorkingCopy
     {
+        FakeDriveCallLog::record(__METHOD__);
         foreach ($this->workingCopiesById as $driveWorkingCopy) {
             if ($driveWorkingCopy->driveSpaceId === (int)$driveSpace->id && $driveWorkingCopy->workingCopyKey === $workingCopyKey) {
                 return $driveWorkingCopy;
@@ -112,11 +115,13 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function buildBaseMap(DriveWorkingCopy $driveWorkingCopy): DriveWorkingCopyFiles
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->baseMapsByWorkingCopyId[(int)$driveWorkingCopy->id] ?? new DriveWorkingCopyFiles();
     }
 
     public function stageChanges(DriveWorkingCopy $driveWorkingCopy, DriveStagedChanges $driveStagedChanges): DriveStagedUploads
     {
+        FakeDriveCallLog::record(__METHOD__);
         if ($driveStagedChanges->count() > self::MAX_STAGED_CHANGES) {
             throw new BadRequestException(sprintf('At most %d changes are saved per call.', self::MAX_STAGED_CHANGES));
         }
@@ -161,6 +166,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function discardChanges(DriveWorkingCopy $driveWorkingCopy, array $paths): void
     {
+        FakeDriveCallLog::record(__METHOD__);
         foreach ($paths as $path) {
             unset($this->entriesByWorkingCopyId[(int)$driveWorkingCopy->id][$path]);
         }
@@ -174,6 +180,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
         ?string $conversationKey = null,
         string $origin = DriveNode::ORIGIN_AGENT
     ): DriveCommitResult {
+        FakeDriveCallLog::record(__METHOD__);
         $this->commitCalls[] = ['paths' => $paths, 'conversationKey' => $conversationKey, 'message' => $message];
         if ($this->nextCommitException !== null) {
             throw $this->nextCommitException;
@@ -186,6 +193,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function findChangesSince(DriveWorkingCopy $driveWorkingCopy, ?int $afterChangeId = null, int $limit = self::MAX_CHANGES_PER_PAGE): DriveWorkingCopyChanges
     {
+        FakeDriveCallLog::record(__METHOD__);
         $pages = $this->changePagesByWorkingCopyId[(int)$driveWorkingCopy->id] ?? [];
         if ($pages === []) {
             $driveWorkingCopyChanges = new DriveWorkingCopyChanges();
@@ -199,16 +207,19 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function requestPull(DriveWorkingCopy $driveWorkingCopy): void
     {
+        FakeDriveCallLog::record(__METHOD__);
         $this->pullMarksByWorkingCopyId[(int)$driveWorkingCopy->id] = true;
     }
 
     public function isPullRequested(DriveWorkingCopy $driveWorkingCopy): bool
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->pullMarksByWorkingCopyId[(int)$driveWorkingCopy->id] ?? false;
     }
 
     public function consumePullRequest(DriveWorkingCopy $driveWorkingCopy): bool
     {
+        FakeDriveCallLog::record(__METHOD__);
         $isPullRequested = $this->isPullRequested($driveWorkingCopy);
         unset($this->pullMarksByWorkingCopyId[(int)$driveWorkingCopy->id]);
         return $isPullRequested;
@@ -216,6 +227,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function acknowledgeChanges(DriveWorkingCopy $driveWorkingCopy, int $toCursor): void
     {
+        FakeDriveCallLog::record(__METHOD__);
         if ($toCursor > (int)$driveWorkingCopy->changeCursor) {
             $driveWorkingCopy->changeCursor = $toCursor;
         }
@@ -223,6 +235,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function findEntries(DriveWorkingCopy $driveWorkingCopy): DriveWorkingCopyEntries
     {
+        FakeDriveCallLog::record(__METHOD__);
         $driveWorkingCopyEntries = new DriveWorkingCopyEntries();
         foreach ($this->entriesByWorkingCopyId[(int)$driveWorkingCopy->id] ?? [] as $driveWorkingCopyEntry) {
             $driveWorkingCopyEntries->add($driveWorkingCopyEntry);
@@ -232,11 +245,13 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function findEntryByPath(DriveWorkingCopy $driveWorkingCopy, string $path): ?DriveWorkingCopyEntry
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->entriesByWorkingCopyId[(int)$driveWorkingCopy->id][$path] ?? null;
     }
 
     public function completeStagedBlob(DriveStagedBlobUpload $driveStagedBlobUpload, ?ObjectStorageUploadedParts $uploadedParts = null): DriveBlob
     {
+        FakeDriveCallLog::record(__METHOD__);
         if (in_array($driveStagedBlobUpload->driveBlobId, $this->failingCompletionBlobIds, true)) {
             throw DriveServiceConflictException::fromServiceAnswer(409, 'The staged blob ' . $driveStagedBlobUpload->driveBlobId . ' is not complete.', 'BLOB_INCOMPLETE');
         }
@@ -246,6 +261,7 @@ class FakeDriveWorkingCopiesService extends DriveWorkingCopiesService
 
     public function readRestoreBlob(DriveRestoreGrant $driveRestoreGrant, ?int $maxBytes = null): string
     {
+        FakeDriveCallLog::record(__METHOD__);
         return $this->restoreBytesByBlobId[$driveRestoreGrant->driveBlobId] ?? '';
     }
 

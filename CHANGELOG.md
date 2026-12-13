@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- fix(drive): **a shell start no longer copies a large drive whole or calls the drive per file.** A claim of a space
+  with 896 files cost 2,055 drive calls (a blob read and a restore grant per file) and 864 downloads. Now the restore
+  grants of a claim, a pull and a `drive get` come in one call per working copy
+  (`SandboxDriveWorkspaceStoreService::prefetchRestoreUrls()`, `SandboxDriveWorkspaceStoreService::prefetchRequestedItems()`;
+  the blob states come with the base map), so a first call costs about 11 drive calls plus 5 per mount whatever the
+  number of files, a repeat without a change 2, a pull of one changed file 7. While the own files exceed the eager
+  window (`AI.Sandbox.drive.eagerMaxFiles` 200, `eagerMaxBytes` 64 MB), only text files up to
+  `eagerTextFileMaxBytes` (256 KiB) are copied (`SandboxDriveWorkspaceStoreService::selectLazyOwnPaths()`,
+  `SandboxDriveWorkspaceStoreService::isEagerTextPath()`, `SandboxDriveWorkspaceStoreService::EAGER_TEXT_EXTENSIONS`);
+  the rest goes to the runner as `lazy` (new claim and pull field: not local whatever its size, listed in
+  `.drive-index`, fetched by `drive get <path|folder>`), and the state note says so
+  (`SandboxDriveWorkspaceStoreService::NOT_LOCAL_FILES_LINE`). A preparation runs under a ceiling of drive calls
+  (`AI.Sandbox.drive.maxDriveRequestsPerPreparation` 200, `SandboxDriveWorkspaceStoreService::runWithDriveRequestCeiling()`),
+  the own drive of an agent space is remembered in the process as well. Also `SandboxDriveWorkspaceStoreService::isBlobStateRestorable()`,
+  `SandboxDriveWorkspaceStoreService::buildPullPlanOfTargets()`. Needs ddd-clouddrive 2.3+ (and ddd-clouddrive-server
+  3.4+) for the single grant call, else one grant per file as before; the runner image of this release for `lazy`
+  (an older runner copies those files as before, the store gives it no content for them). Host steps: roll out the
+  runner image; a host that wants the whole drive copied raises the eager window.
 - docs(skills): `Agent.Sandbox.Documents` has a part for pictures made for the document (a picture set): plan and
   picture descriptions in one first step, then the set and the build script in ONE step (no idle waiting), the file
   names known from the labels (`<date> <label>.png` in the images folder the set's result names), build in `work/`,

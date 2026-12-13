@@ -92,6 +92,7 @@ use DDD\Infrastructure\Exceptions\ForbiddenException;
 use DDD\Infrastructure\Exceptions\InternalErrorException;
 use DDD\Infrastructure\Exceptions\NotFoundException;
 use DDD\Infrastructure\Exceptions\ServiceUnavailableException;
+use DDD\Domain\CloudDrive\Services\Remote\DriveServiceClient;
 use DDD\Infrastructure\Libs\Config;
 use DDD\Infrastructure\Services\AuthService;
 use DDD\Infrastructure\Services\DDDService;
@@ -187,6 +188,24 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     public const array BLOB_STATES_CONTENT_STILL_COMING = [DriveBlob::STATE_UPLOADING, DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING];
 
+    /** @var int Own files a claim or pull makes local at most when the space is large (`AI.Sandbox.drive.eagerMaxFiles`) */
+    public const int DEFAULT_EAGER_MAX_FILES = 200;
+
+    /** @var int Bytes a claim or pull makes local at most when the space is large (`AI.Sandbox.drive.eagerMaxBytes`) */
+    public const int DEFAULT_EAGER_MAX_BYTES = 64 * 1024 * 1024;
+
+    /** @var int In a large space only text files up to this size are local at once (`AI.Sandbox.drive.eagerTextFileMaxBytes`) */
+    public const int DEFAULT_EAGER_TEXT_FILE_MAX_BYTES = 256 * 1024;
+
+    /** @var int The drive calls one preparation of a call (claim, pull) may send (`AI.Sandbox.drive.maxDriveRequestsPerPreparation`) */
+    public const int DEFAULT_MAX_DRIVE_REQUESTS_PER_PREPARATION = 200;
+
+    /** @var string[] Extensions of the text files a large space keeps local at once (code, notes, data) */
+    public const array EAGER_TEXT_EXTENSIONS = [
+        'md', 'txt', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'xml', 'html', 'htm', 'py', 'js', 'mjs', 'ts', 'sql',
+        'ini', 'toml', 'log', 'css', 'sh', 'r', 'ipynb', 'svg', 'tex', 'rst', 'cfg', 'conf', 'env', 'php', 'go', 'rb',
+    ];
+
     /** @var int Pages of changes per pull and target */
     public const int MAX_PULL_PAGES = 5;
 
@@ -214,6 +233,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     /** @var string A `drive commit` whose commit the drive stored while the sandbox never confirmed the answer (%s: the
      * code of the last failure) */
     public const string COMMIT_NOT_CONFIRMED_MESSAGE = 'drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.';
+
+    /**
+     * @var string The state-note line of own files that are not local: large files, and in a large space every file
+     *     outside the eager window ({@see selectLazyOwnPaths()})
+     */
+    public const string NOT_LOCAL_FILES_LINE = 'drive: %d file(s) of the own drive are not local (large files; in a large space every file but small text files): `ls` does not show them, .drive-index and `drive status` list them. Fetch what you need with `drive get <path|folder>`, keep a folder local with `drive pin <folder>`.';
 
     /** @var string The hint every conflict line ends with */
     public const string CONFLICT_HINT = 'see `drive status` and `drive diff <path>`, then decide with commitDriveChanges resolve <path>=mine|theirs|both:<new name>';
@@ -263,6 +288,34 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
 
     /** @var int[] When the memo of {@see $scratchDriveSpaceIdsByKey} ends, by workspace key */
     protected array $scratchLookupExpiresAtByKey = [];
+
+    /**
+     * @var string[] Restore URLs read in one call before a claim, pull or `drive get` is built, by blob id
+     *     ({@see prefetchRestoreUrls()}): {@see buildRestoreUrl()} answers them without a call per file
+     */
+    protected array $prefetchedRestoreUrlsByBlobId = [];
+
+    /**
+     * @var bool[] Own paths the claim or pull being built leaves not local (outside the eager window of a large space,
+     *     {@see selectLazyOwnPaths()}), by path; kept until the next one, so a runner that does not know `lazy` gets
+     *     no content for them either ({@see materializeMissingBlobs()})
+     */
+    protected array $lazyOwnPaths = [];
+
+    /**
+     * @var DriveFileVersion[] Versions `drive get` / `drive pin` asked for, read in one call per space
+     *     ({@see prefetchRequestedItems()}), by id; only while the request is answered
+     */
+    protected array $prefetchedVersionsById = [];
+
+    /** @var DriveWorkingCopy[] Working copies read once while a `drive get` / `drive pin` is answered, by id */
+    protected array $prefetchedWorkingCopiesById = [];
+
+    /** @var bool While a claim or pull is built: {@see buildRestoreUrl()} gives a lazy path no URL */
+    protected bool $isLazyPolicyActive = false;
+
+    /** @var int[] The own drive of an agent space by cache key, for this process (the shared cache may be off) */
+    protected array $ownDriveSpaceIdsByCacheKey = [];
 
     /** @var Cache|null A test's cache; null = the workspace service's */
     protected ?Cache $cache = null;
@@ -456,7 +509,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     {
         $sandboxDriveBinding = $this->findBinding($workspaceKey);
         $operatorAccountId = $sandboxDriveBinding?->operatorAccountId ?: (int)(AuthService::instance()->getAccount()?->id ?? 0);
-        return $this->runAsOperator($operatorAccountId, fn(): SandboxDriveClaim => $this->buildDriveClaim($workspaceKey, $sandboxDriveBinding, $operatorAccountId));
+        return $this->runWithDriveRequestCeiling(
+            sprintf('The drive claim of workspace %s', $workspaceKey),
+            fn(): SandboxDriveClaim => $this->runAsOperator($operatorAccountId, fn(): SandboxDriveClaim => $this->buildDriveClaim($workspaceKey, $sandboxDriveBinding, $operatorAccountId))
+        );
     }
 
     /**
@@ -480,11 +536,29 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         // the newest change before the base map: the map holds at least that state, the next pull starts after it
         $sandboxDriveClaim->ownCursor = $this->getDriveChangesService()->findNewestChangeId((int)$ownDriveSpace->id);
         $ownEntries = [];
-        foreach ($driveWorkingCopiesService->buildBaseMap($driveWorkingCopy)->getElements() as $driveWorkingCopyFile) {
-            $claimEntry = $this->buildOwnClaimEntry($driveWorkingCopy, $driveWorkingCopyFile, $thresholdBytes);
-            if ($claimEntry !== null) {
+        $ownBaseMap = $driveWorkingCopiesService->buildBaseMap($driveWorkingCopy);
+        // a large space is not copied whole: outside the eager window its files stay not local (lazy); the restore
+        // URLs of the rest come in one call
+        $this->lazyOwnPaths = array_fill_keys($this->selectLazyOwnPaths($ownBaseMap->getElements(), $thresholdBytes), true);
+        $this->prefetchedRestoreUrlsByBlobId = [];
+        $this->isLazyPolicyActive = true;
+        try {
+            $this->prefetchRestoreUrls($driveWorkingCopy, $ownBaseMap->getElements(), true, $thresholdBytes);
+            foreach ($ownBaseMap->getElements() as $driveWorkingCopyFile) {
+                $claimEntry = $this->buildOwnClaimEntry($driveWorkingCopy, $driveWorkingCopyFile, $thresholdBytes);
+                if ($claimEntry === null) {
+                    continue;
+                }
+                if (isset($this->lazyOwnPaths[$driveWorkingCopyFile->path]) && !isset($claimEntry['working'])) {
+                    unset($claimEntry['url']);
+                    $claimEntry['lazy'] = true;
+                }
                 $ownEntries[] = $claimEntry;
             }
+        } finally {
+            $this->isLazyPolicyActive = false;
+            // grants carry short-lived tokens: never kept past the step that read them
+            $this->prefetchedRestoreUrlsByBlobId = [];
         }
         $mountClaims = [];
         foreach (($agentSpace !== null ? $this->getDriveSpaceMountResolverService()->findMountsOfAgentSpace($agentSpace)->getElements() : []) as $driveSpaceMount) {
@@ -495,7 +569,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $mountWorkingCopy = $driveWorkingCopiesService->findOrCreateWorkingCopy($mountSpace, $this->buildMountWorkingCopyKey($workspaceKey, $driveSpaceMount->mountName));
             $mountCursor = $this->getDriveChangesService()->findNewestChangeId((int)$mountSpace->id);
             $mountEntries = [];
-            foreach ($driveWorkingCopiesService->buildBaseMap($mountWorkingCopy)->getElements() as $mountFile) {
+            $mountBaseMap = $driveWorkingCopiesService->buildBaseMap($mountWorkingCopy);
+            $this->prefetchedRestoreUrlsByBlobId = [];
+            $this->prefetchRestoreUrls($mountWorkingCopy, $mountBaseMap->getElements(), false, $this->getMountTextMaxBytes());
+            foreach ($mountBaseMap->getElements() as $mountFile) {
                 $mountEntry = $this->buildMountChange($mountWorkingCopy, $mountFile);
                 if ($mountEntry === null) {
                     continue;
@@ -524,6 +601,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                 $sandboxDriveClaim->environment['SANDBOX_PRELOAD'] = '/workspace/' . AgentDriveMount::MOUNTED_SPACES_FOLDER . '/' . $driveSpaceMount->mountName;
             }
         }
+        $this->prefetchedRestoreUrlsByBlobId = [];
         $sandboxDriveClaim->claimBlock = [
             'spaceId' => (int)$ownDriveSpace->id,
             'cursor' => $sandboxDriveClaim->ownCursor,
@@ -722,7 +800,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         return $this->runAsOperator($sandboxDriveSessionState->operatorAccountId, function () use ($sandboxSession, $sandboxDriveSessionState): array {
             $this->scanWaitEndsAt = microtime(true) + static::SCAN_WAIT_SECONDS;
             try {
-                $pullPlan = $this->buildPullPlan($sandboxDriveSessionState);
+                $pullPlan = $this->runWithDriveRequestCeiling(
+                    sprintf('The drive pull of workspace %s', $sandboxSession->workspaceKey),
+                    fn(): array => $this->buildPullPlan($sandboxDriveSessionState)
+                );
             } finally {
                 $this->scanWaitEndsAt = null;
             }
@@ -746,13 +827,35 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     protected function buildPullPlan(SandboxDriveSessionState $sandboxDriveSessionState): array
     {
-        $bodies = [];
-        $acknowledgements = [];
         $workingCopyIdsByTarget = ['' => $sandboxDriveSessionState->driveWorkingCopyId];
         foreach ($sandboxDriveSessionState->mountStates->getElements() as $sandboxDriveMountState) {
             $workingCopyIdsByTarget[$sandboxDriveMountState->mountName] = $sandboxDriveMountState->driveWorkingCopyId;
         }
         $thresholdBytes = $this->getThresholdBytes();
+        $this->lazyOwnPaths = [];
+        $this->prefetchedRestoreUrlsByBlobId = [];
+        $this->isLazyPolicyActive = true;
+        try {
+            return $this->buildPullPlanOfTargets($workingCopyIdsByTarget, $thresholdBytes);
+        } finally {
+            $this->isLazyPolicyActive = false;
+            $this->prefetchedRestoreUrlsByBlobId = [];
+        }
+    }
+
+    /**
+     * {@see buildPullPlan()} for its targets (own drive `''`, the mounts by name): the restore URLs of a page of changes
+     * come in one call ({@see prefetchRestoreUrls()}); many changed own files follow the eager window of a claim
+     * ({@see selectLazyOwnPaths()}).
+     *
+     * @param int[] $workingCopyIdsByTarget
+     * @return array{bodies: array<int, array<string, mixed>>, acknowledgements: array<int, array{workingCopyId: int, cursor: int}>}
+     * @throws InternalErrorException
+     */
+    protected function buildPullPlanOfTargets(array $workingCopyIdsByTarget, int $thresholdBytes): array
+    {
+        $bodies = [];
+        $acknowledgements = [];
         foreach ($workingCopyIdsByTarget as $target => $workingCopyId) {
             $driveWorkingCopy = $this->requireWorkingCopy($workingCopyId);
             $changes = [];
@@ -762,7 +865,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $afterChangeId = null;
             for ($page = 0; $page < static::MAX_PULL_PAGES; $page++) {
                 $driveWorkingCopyChanges = $this->getDriveWorkingCopiesService()->findChangesSince($driveWorkingCopy, $afterChangeId);
-                foreach (($driveWorkingCopyChanges->changedFiles?->getElements() ?? []) as $changedFile) {
+                $changedFiles = $driveWorkingCopyChanges->changedFiles?->getElements() ?? [];
+                if ($target === '') {
+                    $this->lazyOwnPaths += array_fill_keys($this->selectLazyOwnPaths($changedFiles, $thresholdBytes), true);
+                }
+                $this->prefetchRestoreUrls($driveWorkingCopy, $changedFiles, $target === '', $target === '' ? $thresholdBytes : $this->getMountTextMaxBytes());
+                foreach ($changedFiles as $changedFile) {
                     $change = $this->buildPullChange($driveWorkingCopy, $changedFile, $target === '', $thresholdBytes);
                     if ($change !== null) {
                         $changes[] = $change;
@@ -834,7 +942,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         }
         $url = null;
         $limitBytes = $isOwnDrive ? $thresholdBytes : $this->getMountTextMaxBytes();
-        if ($changedFile->driveBlobId !== null && (int)$changedFile->sizeBytes <= $limitBytes) {
+        // a lazy own file (outside the eager window of many changes) goes without its content and without a scan wait
+        $isLazy = $isOwnDrive && $this->isLazyPolicyActive && isset($this->lazyOwnPaths[$changedFile->path]);
+        if (!$isLazy && $changedFile->driveBlobId !== null && (int)$changedFile->sizeBytes <= $limitBytes) {
             $url = $this->buildRestoreUrl($driveWorkingCopy, (int)$changedFile->driveBlobId, basename($changedFile->path), $isOwnDrive, $changedFile->path);
             if ($url === null && $isOwnDrive) {
                 $url = $this->waitForScannedRestoreUrl($driveWorkingCopy, $changedFile);
@@ -856,6 +966,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         }
         if ($url !== null) {
             $change['url'] = $url;
+        }
+        if ($isLazy) {
+            $change['lazy'] = true;
         }
         return $change;
     }
@@ -2398,7 +2511,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                         $response['commit'] = $this->buildRunnerCommit($driveCommitResult);
                         break;
                     case 'pull':
-                        $pullPlan = $this->buildPullPlan($sandboxDriveSessionState);
+                        $pullPlan = $this->runWithDriveRequestCeiling(
+                            sprintf('drive pull of workspace %s', $sandboxSession->workspaceKey),
+                            fn(): array => $this->buildPullPlan($sandboxDriveSessionState)
+                        );
                         $response['pulls'] = $pullPlan['bodies'];
                         $acknowledgements = $pullPlan['acknowledgements'];
                         if ($pullPlan['bodies'] === []) {
@@ -2409,8 +2525,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                     case 'pin':
                         $materializeItems = [];
                         $refusedLines = [];
-                        foreach ((array)($payload['items'] ?? []) as $item) {
-                            $item = $this->completeRequestedItem((array)$item, $payload);
+                        $requestedItems = array_map(fn(mixed $item): array => $this->completeRequestedItem((array)$item, $payload), (array)($payload['items'] ?? []));
+                        $this->runWithDriveRequestCeiling(sprintf('drive %s of workspace %s', $verb, $sandboxSession->workspaceKey), fn() => $this->prefetchRequestedItems($sandboxDriveSessionState, $requestedItems));
+                        foreach ($requestedItems as $item) {
                             $url = $this->buildUrlOfRequestedItem($sandboxDriveSessionState, $item);
                             if ($url === null) {
                                 $refusedLines[] = (string)($item['path'] ?? '') . ': its content is not readable (blocked or not scanned yet)';
@@ -2418,6 +2535,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                             }
                             $materializeItems[] = ['path' => (string)($item['path'] ?? ''), 'url' => $url, 'sha256' => (string)($item['sha256'] ?? '')];
                         }
+                        $this->prefetchedRestoreUrlsByBlobId = [];
+                        $this->prefetchedVersionsById = [];
+                        $this->prefetchedWorkingCopiesById = [];
                         if ($verb === 'get' && $materializeItems === [] && $refusedLines !== []) {
                             return ['response' => ['requestId' => $requestId, 'ok' => false, 'message' => implode("\n", $refusedLines)], 'acknowledgements' => []];
                         }
@@ -2480,11 +2600,66 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if ($workingCopyId <= 0) {
             throw new ForbiddenException(sprintf('Space %d is not mounted in this workspace.', $driveSpaceId));
         }
-        $driveFileVersion = (int)($item['versionId'] ?? 0) > 0 ? $this->getDriveVersionsService()->find((int)$item['versionId'], false) : null;
+        $versionId = (int)($item['versionId'] ?? 0);
+        $driveFileVersion = $this->prefetchedVersionsById[$versionId] ?? ($versionId > 0 ? $this->getDriveVersionsService()->find($versionId, false) : null);
         if (!$driveFileVersion instanceof DriveFileVersion || (int)$driveFileVersion->driveSpaceId !== $driveSpaceId) {
             throw new NotFoundException(sprintf('%s: no such version in the drive.', (string)($item['path'] ?? '')));
         }
-        return $this->buildRestoreUrl($this->requireWorkingCopy($workingCopyId), (int)$driveFileVersion->driveBlobId, basename((string)($item['path'] ?? 'file')), $isOwnDrive, (string)($item['path'] ?? ''));
+        $driveWorkingCopy = $this->prefetchedWorkingCopiesById[$workingCopyId] ?? $this->requireWorkingCopy($workingCopyId);
+        return $this->buildRestoreUrl($driveWorkingCopy, (int)$driveFileVersion->driveBlobId, basename((string)($item['path'] ?? 'file')), $isOwnDrive, (string)($item['path'] ?? ''));
+    }
+
+    /**
+     * The facts `drive get` / `drive pin` needs for many items in a few calls: the versions with their blob states by
+     * one D5 query per space, the working copy once, and the restore grants by one I14B call per working copy (without
+     * I14B in the client the grants stay one per file). {@see buildUrlOfRequestedItem()} reads them from there; a
+     * `drive get` of a folder of hundreds of pictures so costs a handful of calls, not three per file.
+     *
+     * @param array<int, array<string, mixed>> $requestedItems {path, spaceId, versionId, …}
+     */
+    protected function prefetchRequestedItems(SandboxDriveSessionState $sandboxDriveSessionState, array $requestedItems): void
+    {
+        $this->prefetchedVersionsById = [];
+        $this->prefetchedWorkingCopiesById = [];
+        $this->prefetchedRestoreUrlsByBlobId = [];
+        $itemsBySpaceId = [];
+        foreach ($requestedItems as $item) {
+            if ((int)($item['versionId'] ?? 0) > 0 && (int)($item['spaceId'] ?? 0) > 0) {
+                $itemsBySpaceId[(int)$item['spaceId']][] = $item;
+            }
+        }
+        $driveContentGrantsService = $this->getDriveContentGrantsService();
+        foreach ($itemsBySpaceId as $driveSpaceId => $spaceItems) {
+            $isOwnDrive = $driveSpaceId === $sandboxDriveSessionState->driveSpaceId;
+            $workingCopyId = $isOwnDrive ? $sandboxDriveSessionState->driveWorkingCopyId : (int)($sandboxDriveSessionState->mountStates->findByDriveSpaceId($driveSpaceId)?->driveWorkingCopyId ?? 0);
+            if ($workingCopyId <= 0) {
+                continue;
+            }
+            $pathsByVersionId = [];
+            foreach ($spaceItems as $item) {
+                $pathsByVersionId[(int)$item['versionId']] = (string)($item['path'] ?? '');
+            }
+            $driveBlobIds = [];
+            foreach ($this->getDriveVersionsService()->findVersionStates(array_keys($pathsByVersionId), $driveSpaceId)->getElements() as $driveFileVersionState) {
+                if (!isset($driveFileVersionState->driveFileVersion)) {
+                    continue;
+                }
+                $driveFileVersion = $driveFileVersionState->driveFileVersion;
+                $this->prefetchedVersionsById[(int)$driveFileVersion->id] = $driveFileVersion;
+                if (static::isBlobStateRestorable($driveFileVersionState->blobState, $isOwnDrive, $pathsByVersionId[(int)$driveFileVersion->id] ?? '')) {
+                    $driveBlobIds[] = (int)$driveFileVersion->driveBlobId;
+                }
+            }
+            $driveWorkingCopy = $this->requireWorkingCopy($workingCopyId);
+            $this->prefetchedWorkingCopiesById[$workingCopyId] = $driveWorkingCopy;
+            $driveBlobIds = array_values(array_unique(array_filter($driveBlobIds)));
+            if ($driveBlobIds === [] || !method_exists($driveContentGrantsService, 'createWorkspaceRestoreGrants')) {
+                continue;
+            }
+            foreach ($driveContentGrantsService->createWorkspaceRestoreGrants($driveWorkingCopy, $driveBlobIds)->getElements() as $driveRestoreGrant) {
+                $this->prefetchedRestoreUrlsByBlobId[(int)$driveRestoreGrant->driveBlobId] = static::buildRunnerUrlOfRestoreGrant($driveRestoreGrant);
+            }
+        }
     }
 
     /**
@@ -2572,7 +2747,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
                 $lines[] = sprintf('drive: %d uncommitted change(s)%s', $changeCount, $conflictPaths !== [] ? ' · conflict: ' . implode(', ', array_slice($conflictPaths, 0, 5)) . ' — ' . static::CONFLICT_HINT : '');
             }
             if ((int)($driveStatus['notLocalFiles'] ?? 0) > 0) {
-                $lines[] = sprintf('drive: %d large file(s) of the own drive are not local (listed by `drive status`; fetch with `drive get <path>`).', (int)$driveStatus['notLocalFiles']);
+                $lines[] = sprintf(static::NOT_LOCAL_FILES_LINE, (int)$driveStatus['notLocalFiles']);
             }
         }
         return $lines;
@@ -2900,17 +3075,149 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
      */
     protected function buildRestoreUrl(DriveWorkingCopy $driveWorkingCopy, int $driveBlobId, string $fileName, bool $isOwnDrive, string $path, bool $isStagedOfThisWorkingCopy = false): ?string
     {
+        if ($this->isLazyPolicyActive && $isOwnDrive && !$isStagedOfThisWorkingCopy && isset($this->lazyOwnPaths[$path])) {
+            return null;
+        }
+        if (isset($this->prefetchedRestoreUrlsByBlobId[$driveBlobId])) {
+            return $this->prefetchedRestoreUrlsByBlobId[$driveBlobId];
+        }
         $driveBlob = $this->getDriveBlobsService()->find($driveBlobId, false);
         if (!$driveBlob instanceof DriveBlob) {
             return null;
         }
-        $isAllowed = in_array($driveBlob->state, [DriveBlob::STATE_RELEASED, DriveBlob::STATE_SCAN_FAILED], true)
-            || ($isOwnDrive && $isStagedOfThisWorkingCopy && $driveBlob->state === DriveBlob::STATE_STAGED)
-            || ($isOwnDrive && static::isWorkPath($path) && in_array($driveBlob->state, [DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING], true));
-        if (!$isAllowed) {
+        if (!static::isBlobStateRestorable($driveBlob->state, $isOwnDrive, $path, $isStagedOfThisWorkingCopy)) {
             return null;
         }
         return static::buildRunnerUrlOfRestoreGrant($this->getDriveContentGrantsService()->createWorkspaceRestoreGrant($driveWorkingCopy, (int)$driveBlob->id, $fileName));
+    }
+
+    /**
+     * Whether content in a blob state may go into the sandbox: released content (or one whose scan could not run); in
+     * the own drive also the working copy's own staged blob and pending scratch of work/
+     */
+    public static function isBlobStateRestorable(?string $blobState, bool $isOwnDrive, string $path, bool $isStagedOfThisWorkingCopy = false): bool
+    {
+        return in_array($blobState, [DriveBlob::STATE_RELEASED, DriveBlob::STATE_SCAN_FAILED], true)
+            || ($isOwnDrive && $isStagedOfThisWorkingCopy && $blobState === DriveBlob::STATE_STAGED)
+            || ($isOwnDrive && static::isWorkPath($path) && in_array($blobState, [DriveBlob::STATE_STAGED, DriveBlob::STATE_PENDING], true));
+    }
+
+    /**
+     * The restore URLs of the files a claim, pull or mount needs, read in ONE call (I14B, ddd-clouddrive 2.3+ with
+     * ddd-clouddrive-server 3.4+) instead of a blob read and a grant per file: the blob states come with the files
+     * (`blobState` of the base map and the changes). {@see buildRestoreUrl()} then answers them from
+     * {@see $prefetchedRestoreUrlsByBlobId}. Files of a lazy path, above `$limitBytes` or without a state are left
+     * out (the per-file way stays for them). Without I14B in the client nothing is read here.
+     *
+     * @param iterable<DriveWorkingCopyFile> $driveWorkingCopyFiles
+     */
+    protected function prefetchRestoreUrls(DriveWorkingCopy $driveWorkingCopy, iterable $driveWorkingCopyFiles, bool $isOwnDrive, int $limitBytes): void
+    {
+        $driveContentGrantsService = $this->getDriveContentGrantsService();
+        if (!method_exists($driveContentGrantsService, 'createWorkspaceRestoreGrants')) {
+            return;
+        }
+        $driveBlobIds = [];
+        foreach ($driveWorkingCopyFiles as $driveWorkingCopyFile) {
+            if (!$driveWorkingCopyFile instanceof DriveWorkingCopyFile || $driveWorkingCopyFile->isRemoved) {
+                continue;
+            }
+            $isStaged = $driveWorkingCopyFile->stagedDriveBlobId !== null;
+            if ($isStaged) {
+                if ($isOwnDrive && $driveWorkingCopyFile->blobState === DriveBlob::STATE_STAGED) {
+                    $driveBlobIds[] = (int)$driveWorkingCopyFile->stagedDriveBlobId;
+                }
+                continue;
+            }
+            if ($driveWorkingCopyFile->driveBlobId === null || $driveWorkingCopyFile->changeKind !== null
+                || (int)$driveWorkingCopyFile->sizeBytes > $limitBytes
+                || ($isOwnDrive && isset($this->lazyOwnPaths[$driveWorkingCopyFile->path]))
+                || !static::isBlobStateRestorable($driveWorkingCopyFile->blobState, $isOwnDrive, $driveWorkingCopyFile->path)
+            ) {
+                continue;
+            }
+            $driveBlobIds[] = (int)$driveWorkingCopyFile->driveBlobId;
+        }
+        $driveBlobIds = array_values(array_unique(array_filter($driveBlobIds)));
+        if ($driveBlobIds === []) {
+            return;
+        }
+        foreach ($driveContentGrantsService->createWorkspaceRestoreGrants($driveWorkingCopy, $driveBlobIds)->getElements() as $driveRestoreGrant) {
+            $this->prefetchedRestoreUrlsByBlobId[(int)$driveRestoreGrant->driveBlobId] = static::buildRunnerUrlOfRestoreGrant($driveRestoreGrant);
+        }
+    }
+
+    /**
+     * The own paths a claim or pull leaves not local (`lazy`): none while the files fit the eager window
+     * (`AI.Sandbox.drive.eagerMaxFiles` files and `eagerMaxBytes` bytes, the files up to the threshold); in a larger
+     * space only text files up to `eagerTextFileMaxBytes` are local at once, the shallowest first, within the window,
+     * and every other file stays not local: listed in `.drive-index` and `drive status`, fetched by `drive get
+     * <path|folder>` or kept local by `drive pin <folder>`. A file with a saved change of this working copy is never
+     * lazy. A first call in a space of thousands of files so costs a handful of drive calls and no bulk download.
+     *
+     * @param iterable<DriveWorkingCopyFile> $driveWorkingCopyFiles
+     * @return string[]
+     */
+    public function selectLazyOwnPaths(iterable $driveWorkingCopyFiles, int $thresholdBytes): array
+    {
+        $eagerMaxFiles = max(0, (int)(Config::get('AI.Sandbox.drive.eagerMaxFiles') ?? static::DEFAULT_EAGER_MAX_FILES));
+        $eagerMaxBytes = max(0, (int)(Config::get('AI.Sandbox.drive.eagerMaxBytes') ?? static::DEFAULT_EAGER_MAX_BYTES));
+        $eagerTextFileMaxBytes = max(0, (int)(Config::get('AI.Sandbox.drive.eagerTextFileMaxBytes') ?? static::DEFAULT_EAGER_TEXT_FILE_MAX_BYTES));
+        $candidateSizesByPath = [];
+        foreach ($driveWorkingCopyFiles as $driveWorkingCopyFile) {
+            if (!$driveWorkingCopyFile instanceof DriveWorkingCopyFile || $driveWorkingCopyFile->isRemoved
+                || $driveWorkingCopyFile->changeKind !== null || $driveWorkingCopyFile->stagedDriveBlobId !== null
+                || $driveWorkingCopyFile->driveNodeId === null || (int)$driveWorkingCopyFile->sizeBytes > $thresholdBytes
+            ) {
+                continue;
+            }
+            $candidateSizesByPath[$driveWorkingCopyFile->path] = (int)$driveWorkingCopyFile->sizeBytes;
+        }
+        if (count($candidateSizesByPath) <= $eagerMaxFiles && array_sum($candidateSizesByPath) <= $eagerMaxBytes) {
+            return [];
+        }
+        $eagerCandidatePaths = [];
+        foreach ($candidateSizesByPath as $path => $sizeBytes) {
+            if ($sizeBytes <= $eagerTextFileMaxBytes && static::isEagerTextPath((string)$path)) {
+                $eagerCandidatePaths[] = (string)$path;
+            }
+        }
+        usort($eagerCandidatePaths, static fn(string $leftPath, string $rightPath): int => [substr_count($leftPath, '/'), $leftPath] <=> [substr_count($rightPath, '/'), $rightPath]);
+        $eagerPaths = [];
+        $eagerBytes = 0;
+        foreach ($eagerCandidatePaths as $path) {
+            if (count($eagerPaths) >= $eagerMaxFiles || $eagerBytes + $candidateSizesByPath[$path] > $eagerMaxBytes) {
+                break;
+            }
+            $eagerPaths[$path] = true;
+            $eagerBytes += $candidateSizesByPath[$path];
+        }
+        return array_values(array_map('strval', array_keys(array_diff_key($candidateSizesByPath, $eagerPaths))));
+    }
+
+    /** Whether a path is a text file a large space keeps local at once ({@see EAGER_TEXT_EXTENSIONS}) */
+    public static function isEagerTextPath(string $path): bool
+    {
+        return in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), static::EAGER_TEXT_EXTENSIONS, true);
+    }
+
+    /**
+     * Runs a preparation of a call (claim, pull, `drive get`) under a ceiling of drive calls
+     * (`AI.Sandbox.drive.maxDriveRequestsPerPreparation`, ddd-clouddrive 2.3+): a loop that calls the drive per file
+     * ends with a refusal naming its routes instead of using up the tenant's requests of the minute.
+     *
+     * @template T
+     * @param callable(): T $operation
+     * @return T
+     */
+    protected function runWithDriveRequestCeiling(string $label, callable $operation): mixed
+    {
+        $driveServiceClient = DDDService::instance()->getService(DriveServiceClient::class);
+        $maxRequests = (int)(Config::get('AI.Sandbox.drive.maxDriveRequestsPerPreparation') ?? static::DEFAULT_MAX_DRIVE_REQUESTS_PER_PREPARATION);
+        if ($maxRequests <= 0 || !is_object($driveServiceClient) || !method_exists($driveServiceClient, 'runWithRequestCeiling')) {
+            return $operation();
+        }
+        return $driveServiceClient->runWithRequestCeiling($maxRequests, $label, $operation);
     }
 
     /**
@@ -2946,6 +3253,10 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             $materializeItems = [];
             foreach ((array)$pullResult['needBlobs'] as $needBlob) {
                 foreach ((array)($needBlob['paths'] ?? []) as $neededPath) {
+                    if (isset($this->lazyOwnPaths[(string)$neededPath])) {
+                        // left not local on purpose (a runner before `lazy` asks for it anyway)
+                        continue;
+                    }
                     $url = $this->buildUrlOfWorkspacePath($sandboxDriveSessionState, (string)$neededPath, (string)($needBlob['sha256'] ?? ''));
                     if ($url !== null) {
                         $materializeItems[] = ['path' => (string)$neededPath, 'url' => $url, 'sha256' => (string)($needBlob['sha256'] ?? '')];
@@ -3236,8 +3547,12 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
             return 0;
         }
         $cacheKey = $this->buildCacheKey('ownDrive', (string)$agentSpaceId);
+        if (($this->ownDriveSpaceIdsByCacheKey[$cacheKey] ?? 0) > 0) {
+            return $this->ownDriveSpaceIdsByCacheKey[$cacheKey];
+        }
         $cachedDriveSpaceId = (int)$this->getCache()->get($cacheKey);
         if ($cachedDriveSpaceId > 0) {
+            $this->ownDriveSpaceIdsByCacheKey[$cacheKey] = $cachedDriveSpaceId;
             return $cachedDriveSpaceId;
         }
         try {
@@ -3253,6 +3568,7 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         $ownDriveSpaceId = (int)($ownDriveSpace?->id ?? 0);
         if ($ownDriveSpaceId > 0) {
             $this->getCache()->set($cacheKey, $ownDriveSpaceId, static::OWN_DRIVE_CACHE_SECONDS);
+            $this->ownDriveSpaceIdsByCacheKey[$cacheKey] = $ownDriveSpaceId;
         }
         return $ownDriveSpaceId;
     }
