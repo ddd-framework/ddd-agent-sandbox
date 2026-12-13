@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- feat(agents): **`consultAdvisor` of ddd-agents reads check renders of the workspace**
+  (`SandboxWorkspacePictureReaderService`, the reader of ddd-agents' `AgentWorkspacePictureReader`, the release after 2.13.0 on; registered only
+  beside a ddd-agents that has the contract, `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`): `work/…`,
+  `/workspace/…` and `drive/work/…` paths are read like `viewWorkspaceImages` reads them.
+- docs(documents): **pictures the order asks for are generated** (`generateImageSet`, skill Agent.ImageGeneration),
+  never shapes drawn in the script; the check counts drawn shapes instead of them as not done. Check renders stay in
+  `work/` and are looked at, never shown as file cards, and a shown file is never deleted afterwards. The build script
+  downscales the pictures itself (no step of its own).
+- docs(shell): `drive get` runs in the same shell call as the program that reads the files
+  (`drive get <folder> && <build>`), not as a step of its own.
+
 ## 3.3.0
 
 ### Host / operator
@@ -66,17 +79,6 @@
   fetched: a fetched mount file is readable, only a pinned one is a real file a font loader can map.
 - docs(shell): `Agent.Sandbox.Shell` says that a file of a mount or a lazy file is fetched with `drive get <path>`
   before a program reads it (fonts, typst, LaTeX may fall back silently), and where a picture set's `folder` lands.
-
-- feat(agents): **`consultAdvisor` of ddd-agents reads check renders of the workspace**
-  (`SandboxWorkspacePictureReaderService`, the reader of ddd-agents' `AgentWorkspacePictureReader`, 2.12.2 on; registered only
-  beside a ddd-agents that has the contract, `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`): `work/…`,
-  `/workspace/…` and `drive/work/…` paths are read like `viewWorkspaceImages` reads them.
-- docs(documents): **pictures the order asks for are generated** (`generateImageSet`, skill Agent.ImageGeneration),
-  never shapes drawn in the script; the check counts drawn shapes instead of them as not done. Check renders stay in
-  `work/` and are looked at, never shown as file cards, and a shown file is never deleted afterwards. The build script
-  downscales the pictures itself (no step of its own).
-- docs(shell): `drive get` runs in the same shell call as the program that reads the files
-  (`drive get <folder> && <build>`), not as a step of its own.
 
 ## 3.2.0
 

@@ -21,8 +21,8 @@ libraries, file tools — without network and without access to anything but its
   `Agent.Sandbox.Shell` and the document skills `Agent.Sandbox.Documents` → `.Pptx`, `.Pdf`, `.Excel`, the workspace of
   a call (`space-<agentSpaceId>`, `account-<accountId>`, an eval run's key), the flush at a settled turn, the state
   note, the eval participant and the workspace activity of the admin screen. Gated by the account right `useSandbox`
-  (`SandboxAccountRights::USE_SANDBOX`). Beside a ddd-agents that has the workspace picture reader port (2.12.2
-  on; `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`), `SandboxWorkspacePictureReaderService` lets
+  (`SandboxAccountRights::USE_SANDBOX`). Beside a ddd-agents that has the workspace picture reader port (the release after
+  2.13.0 on; `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`), `SandboxWorkspacePictureReaderService` lets
   `consultAdvisor` read check renders of the live workspace (`work/…`, `/workspace/…`, `drive/work/…`) as
   `viewWorkspaceImages` reads them.
 - **Drive store** (only beside ddd-agents 1.x or 2.x and `mgamadeus/ddd-clouddrive` 1.x;

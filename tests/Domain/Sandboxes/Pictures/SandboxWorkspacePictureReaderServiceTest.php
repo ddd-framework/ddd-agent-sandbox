@@ -18,7 +18,7 @@ class SandboxWorkspacePictureReaderServiceTest extends TestCase
 {
     protected function setUp(): void
     {
-        // the reader implements the port of ddd-agents 2.12.2 on: with an older ddd-agents the class is never loaded
+        // the reader implements the port of ddd-agents after 2.13.0: with an older ddd-agents the class is never loaded
         if (!interface_exists(AgentWorkspacePictureReader::class)) {
             self::markTestSkipped('The installed mgamadeus/ddd-agents has no AgentWorkspacePictureReader.');
         }
