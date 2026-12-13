@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.4.2
 
 - **fix: drive transfers are background calls.** The broker's transfer role forwarded a runner's drive transfers
   (saves and restores of a sandbox's files) without `X-Drive-Call-Class`, so the drive service took them as
