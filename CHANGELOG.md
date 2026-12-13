@@ -4,15 +4,23 @@
 
 ### Host / operator
 
-- **No step needed, no breaking change.** No new setting, right, console option, schema step or floor.
+- **No breaking change; no new setting, right, console option, env variable, schema step or floor.**
+  `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` stays 0.8.0: a runner of 3.2.x keeps working with the PHP side of
+  this release and the other way round.
+- **Rollout order:** (1) the PHP side (`composer update mgamadeus/ddd-agent-sandbox`) — the agent skill texts and the
+  `locked:` line take effect at once; (2) the runner image of this release (`deploy/k8s/base` `newTag`, the project
+  image rebuilt with `build-image` FROM the new tag). Until the runner is rolled out, a pinned file of a streamed mount
+  (a font for `typst --font-path`) stays a FUSE file that gVisor cannot `mmap`; nothing else changes. The new copies
+  below `.drive-pinned/` take disk space in the workspace beside the cache blob (a pinned folder counts about twice).
+- **`locked:` lines of `drive commit`** need the ddd-clouddrive release after 2.3.0 (its commit result carries
+  `lockedLines`) and a drive service with the scan limit (ddd-clouddrive-server 3.5+); with an older one the save line
+  is unchanged.
 - **`consultAdvisor` needs mgamadeus/ddd-agents 2.12+** (skill Agent.Advisor, offered when an advisor model is
   configured: `AI.advisor.modelName` or the STRONG tier of `AI.delegation.modelTiers`). `Agent.Sandbox.Pdf` names it
   for the final look "when it is offered"; without it (older ddd-agents, no advisor model) the skill falls back to
   the check it always had: looking at every rendered page before saying done.
-- The `locked:` line of `drive commit` needs a ddd-clouddrive whose commit result carries locked lines; with an older
-  one the save line is unchanged.
-- **Runner image: rebuild** for the pinned mount files below (runner change only; no setting). Until then a pinned
-  font of a mount stays a FUSE file that typst cannot map.
+- A host that overrides the agent skill texts (`config/app/AI/Skills/Agent/Sandbox/*.md` of its own) takes over the
+  new paragraphs of Documents, Pdf and Shell itself.
 
 - fix(runner): **a pinned file of a streamed mount is a real, memory-mappable file.** Under gVisor a FUSE file cannot
   be `mmap`ed (`ENOSYS`), so typst (`--font-path drivespaces/library/…/fonts`) skipped pinned fonts as "unknown font
@@ -31,6 +39,8 @@
   placeholder or grey box, and fewer items than asked for, as not done. `Agent.Sandbox.Pdf` says the same for every
   input (picture, font, data file) and points to `consultAdvisor` (ddd-agents, skill Agent.Advisor) for the final look.
 
+- docs(shell): `Agent.Sandbox.Shell`: fonts of a mount for `--font-path` are pinned (`drive pin <folder>`), not only
+  fetched: a fetched mount file is readable, only a pinned one is a real file a font loader can map.
 - docs(shell): `Agent.Sandbox.Shell` says that a file of a mount or a lazy file is fetched with `drive get <path>`
   before a program reads it (fonts, typst, LaTeX may fall back silently), and where a picture set's `folder` lands.
 
