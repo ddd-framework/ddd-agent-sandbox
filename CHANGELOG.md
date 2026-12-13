@@ -10,9 +10,17 @@
 
 ### Host / operator
 
-- **Nothing to do.** A drive server from the release after ddd-clouddrive-server 3.6.0 counts transfers against the
-  tenant's `limits.backgroundRequestsPerMinute`; an older one reserves background slots for them (3.3.0 on) and still
-  counts them against `requestsPerMinute`.
+- **Broker image:** the change is in the broker (`broker/transfer.go`); roll out the broker image of this release on
+  the transfer deployment (`deploy/k8s/broker`, `deployment-transfer.yaml`). The runner image and the PHP package
+  need nothing; no setting, no schema step.
+- **Takes effect with ddd-clouddrive-server 3.7.0:** a drive server 3.7.0 counts transfers against the tenant's
+  `limits.backgroundRequestsPerMinute` (unset: a counter of its own of `requestsPerMinute`) instead of the interactive
+  `requestsPerMinute`. A server from 3.3.0 up to 3.6.0 already puts them on its background slots but still counts them
+  against `requestsPerMinute`; older servers ignore the header. Either rollout order works.
+- **A class the runner names is kept:** the broker sets `background` only when the transfer carries no class (or an
+  empty one). A transfer path lies below `/drive-content/workingCopies/`, where the drive treats `preview` as
+  interactive, so no class reaches the drive's preview lane or budget; the credential, path and host checks of the
+  transfer role are unchanged.
 
 ## 3.4.1
 

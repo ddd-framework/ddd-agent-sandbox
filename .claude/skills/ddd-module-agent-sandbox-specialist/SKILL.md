@@ -116,7 +116,8 @@ metadata:
   socket and FUSE parsing, reaper and recycling, measurement comparison, a feed audience, cluster runs).
 - Call class of transfers: the transfer role sends `X-Drive-Call-Class: background` on a transfer that names no class
   (a class the runner sends is kept), so saves and restores use the drive's background slots and request budget, not
-  the interactive ones (broker README › transfer).
+  the interactive ones (broker README › Transfer; the separate budget from ddd-clouddrive-server 3.7.0, the slots from
+  3.3.0). Takes effect with a rollout of the broker image on the transfer deployment.
 - Drive credential of the transfer role (broker README › "Drive credential"): each tenant's `drive.credentialFile` is
   its own — on a multi-tenant drive (clouddrive-server 3.0) a credential of kind `TRANSFER` of that tenant (accepted
   only on `/drive-content/workingCopies/*`), on a single-tenant drive the host's credential. A tenant file in which two
