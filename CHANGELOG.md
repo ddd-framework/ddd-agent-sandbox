@@ -14,6 +14,8 @@
 - **Host override of the skill:** a host that overrides the skill file `Agent.Sandbox.Shell` (its own
   `config/app/AI/Skills/Agent/Sandbox/Shell.md` replaces the package's file) does not get the rule automatically: copy
   the new bullet into the host's file. No setting, no schema step, no image.
+- **No public or protected signature changed** since 3.4.2: only the skill text; the PHP package, the runner and the
+  broker images are unchanged.
 
 ## 3.4.2
 
