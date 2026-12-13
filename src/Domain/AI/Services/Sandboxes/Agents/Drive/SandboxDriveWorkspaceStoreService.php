@@ -759,18 +759,21 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         }
         $conversationKey = $sandboxCallContext->conversationKey !== '' ? $sandboxCallContext->conversationKey : SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION;
         $turnKey = (string)($sandboxCallContext->turnKey ?? '');
-        $isNewTurn = $turnKey !== '' && ($sandboxDriveSessionState->pulledTurnsByConversation[$conversationKey] ?? null) !== $turnKey;
+        // a sub-agent works in its root's conversation key under a turn key of its own: each turn pulls once, also when
+        // the parent's and the sub-agents' calls take turns
+        $isNewTurn = $turnKey !== '' && !$sandboxDriveSessionState->hasPulledTurn($conversationKey, $turnKey);
         try {
+            // the mark is consumed by the working copy's id: no read of the working copy before it
             $isPullRequested = $this->runAsOperator(
                 $sandboxDriveSessionState->operatorAccountId,
-                fn(): bool => $this->getDriveWorkingCopiesService()->consumePullRequest($this->requireWorkingCopy($sandboxDriveSessionState->driveWorkingCopyId))
+                fn(): bool => $this->getDriveWorkingCopiesService()->consumePullRequest($this->buildWorkingCopyReference($sandboxDriveSessionState->driveWorkingCopyId))
             );
         } catch (Throwable $throwable) {
             $this->getTimingLogger()->warning(sprintf('sandboxWorkspace.drive.pullMark workspace=%s: %s', $sandboxSession->workspaceKey, $throwable->getMessage()));
             $isPullRequested = false;
         }
         if ($isNewTurn) {
-            $sandboxDriveSessionState->pulledTurnsByConversation[$conversationKey] = $turnKey;
+            $sandboxDriveSessionState->notePulledTurn($conversationKey, $turnKey);
             $this->storeSessionState($sandboxDriveSessionState);
         }
         if ($isFreshClaim || (!$isNewTurn && !$isPullRequested)) {
@@ -3521,6 +3524,22 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
         if (!$driveWorkingCopy instanceof DriveWorkingCopy) {
             throw new InternalErrorException(sprintf('Working copy %d of the workspace is gone.', $driveWorkingCopyId));
         }
+        return $driveWorkingCopy;
+    }
+
+    /**
+     * The working copy by its id alone, for a call that needs nothing but the id (the service answers 404 for one that
+     * is gone): no read of the working copy.
+     *
+     * @throws InternalErrorException
+     */
+    protected function buildWorkingCopyReference(int $driveWorkingCopyId): DriveWorkingCopy
+    {
+        if ($driveWorkingCopyId <= 0) {
+            throw new InternalErrorException(sprintf('Working copy %d of the workspace is gone.', $driveWorkingCopyId));
+        }
+        $driveWorkingCopy = new DriveWorkingCopy();
+        $driveWorkingCopy->id = $driveWorkingCopyId;
         return $driveWorkingCopy;
     }
 

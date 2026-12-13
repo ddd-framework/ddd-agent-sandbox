@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **fix: a sub-agent's shell calls no longer pull the drive at every switch.** The parent and its sub-agents share the
+  root's conversation key, each with its own turn key, and the session state remembered only the last pulled turn per
+  conversation key: when the parent's and a sub-agent's calls took turns at the workspace (an inline turn runs its
+  sub-agents in the same process), every switch pulled again (one working-copy read and one change feed read per
+  drive and mount). The state now remembers the last `SandboxDriveSessionState::MAX_PULLED_TURN_MARKS` (32) pulled
+  turns (`pulledTurnMarks`, `hasPulledTurn()`, `notePulledTurn()`); a state written by an older process keeps its
+  last turn. The pull-mark consume of every call no longer reads the working copy first (one drive call less per
+  call). Count test: `SandboxDriveSubAgentTurnPullCountTest`.
+
+### Host / operator
+
+- Nothing to do: PHP only, no runner, broker or image change, no setting, no schema step; no public or protected
+  signature changed (new public members on `SandboxDriveSessionState`, new protected
+  `SandboxDriveWorkspaceStoreService::buildWorkingCopyReference()`).
+
 ## 3.4.3
 
 - **feat(skills): figures from data come from a script.** The skill `Agent.Sandbox.Shell` gains a rule above the CSV

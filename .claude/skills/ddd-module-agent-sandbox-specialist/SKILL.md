@@ -143,7 +143,8 @@ metadata:
   same-path subclass of the package.
 - Drive store: `space-<id>` keys (and keys a call of the space bound) of agent spaces with an own drive, and keys
   with an eval scratch drive, are drive workspaces; everything else stays in the manifest store. Pull at the first
-  call of a turn and on ddd-clouddrive's pull mark (`requestPull()`), commit at the turn end / release / `drive
+  call of a turn (once per turn of the parent and of each sub-agent, `SandboxDriveSessionState::hasPulledTurn()`) and
+  on ddd-clouddrive's pull mark (`requestPull()`), commit at the turn end / release / `drive
   commit`; a conflict stays uncommitted and becomes a note of the next call. The runner needs the transfer proxy.
 - Deliverables at the turn end: `SandboxSettledTurnFlushListener` commits through
   `SandboxWorkspacesService::commitAtTurnEndReportingResultFiles()` (on the drive store
