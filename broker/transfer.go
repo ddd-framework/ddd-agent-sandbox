@@ -45,6 +45,13 @@ const maxFeedStalenessSeconds = 5
 
 const transferPathPrefix = "/drive-content/workingCopies/"
 
+// driveCallClassHeader names the class of a call for the drive service's gateway (interactive, background, preview);
+// a transfer without one is sent as driveCallClassBackground.
+const (
+	driveCallClassHeader     = "X-Drive-Call-Class"
+	driveCallClassBackground = "background"
+)
+
 func (broker *Broker) transferHandler() http.Handler {
 	return broker.withAudit("transfer", http.HandlerFunc(broker.serveTransfer))
 }
@@ -157,6 +164,11 @@ func (broker *Broker) serveTransfer(writer http.ResponseWriter, request *http.Re
 		}
 	}
 	outgoing.Header.Set("Authorization", "Bearer "+credential)
+	// a drive transfer is a sandbox's save or restore: background work on the drive service (its background slots and
+	// request budget, never the interactive ones a person's calls need); a class the caller names is kept
+	if strings.TrimSpace(outgoing.Header.Get(driveCallClassHeader)) == "" {
+		outgoing.Header.Set(driveCallClassHeader, driveCallClassBackground)
+	}
 	if peer, _, splitErr := net.SplitHostPort(request.RemoteAddr); splitErr == nil {
 		outgoing.Header.Set("X-Forwarded-For", peer)
 	}

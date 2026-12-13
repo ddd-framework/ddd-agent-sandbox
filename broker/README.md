@@ -388,7 +388,9 @@ The runner sends its drive transfers to `BROKER_TRANSFER_URL` as to an HTTP prox
 GET/HEAD/PUT/POST, the path lies below `/drive-content/workingCopies/` (no dot segments, no encoded slash), the `Host`
 is the tenant's upstream host or one of `drive.hosts`. Otherwise `403 TRANSFER_REFUSED`. Forwarded to the tenant's
 upstream with the `Host` header unchanged, `Authorization: Bearer <tenant credential>` (a `TRANSFER` credential of the
-tenant on a multi-tenant drive, "Drive credential"), `X-Drive-Token` passed,
+tenant on a multi-tenant drive, "Drive credential"), `X-Drive-Token` passed, `X-Drive-Call-Class: background` set
+when the runner sends no class (an explicit class is kept: the drive counts transfers against its background slots and
+request budget, not the interactive ones),
 `X-Transfer-Token`/the runner's `Authorization`/`X-Sandbox-*`/hop-by-hop (and what `Connection` names, `Proxy-*`)/the
 client's `Forwarded`, `X-Forwarded-*`, `X-Real-Ip` removed (`X-Forwarded-For` is set to the peer) — the same shape as
 the nginx transfer proxy it replaces (the drive binds a working-copy token to the host of the credential). Metric and

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **fix: drive transfers are background calls.** The broker's transfer role forwarded a runner's drive transfers
+  (saves and restores of a sandbox's files) without `X-Drive-Call-Class`, so the drive service took them as
+  interactive: they used the interactive slots and request budget a person's calls need. The broker now sets
+  `X-Drive-Call-Class: background` on every transfer that names no class, and keeps a class the caller sends
+  (`broker/transfer.go`).
+
+### Host / operator
+
+- **Nothing to do.** A drive server from the release after ddd-clouddrive-server 3.6.0 counts transfers against the
+  tenant's `limits.backgroundRequestsPerMinute`; an older one reserves background slots for them (3.3.0 on) and still
+  counts them against `requestsPerMinute`.
+
 ## 3.4.1
 
 - **fix: workspace pictures are read without the shared files shell.** `viewWorkspaceImages` and the workspace picture

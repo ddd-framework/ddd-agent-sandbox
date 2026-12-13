@@ -114,6 +114,9 @@ metadata:
   rollback in `docs/operations.md`; one tenant per broker until that upgrade is complete (never several tenants on a
   1.0 broker, no second tenant before `1` on every pool: a tenant still upgrading gets its own broker or waits); its "Limits of 2.0" names what is not built (privilege separation of the drive
   socket and FUSE parsing, reaper and recycling, measurement comparison, a feed audience, cluster runs).
+- Call class of transfers: the transfer role sends `X-Drive-Call-Class: background` on a transfer that names no class
+  (a class the runner sends is kept), so saves and restores use the drive's background slots and request budget, not
+  the interactive ones (broker README › transfer).
 - Drive credential of the transfer role (broker README › "Drive credential"): each tenant's `drive.credentialFile` is
   its own — on a multi-tenant drive (clouddrive-server 3.0) a credential of kind `TRANSFER` of that tenant (accepted
   only on `/drive-content/workingCopies/*`), on a single-tenant drive the host's credential. A tenant file in which two
