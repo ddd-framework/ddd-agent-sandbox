@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Host / operator
+
+- **No step needed, no breaking change.** No new setting, right, console option, schema step or floor.
+- **`consultAdvisor` needs mgamadeus/ddd-agents 2.12+** (skill Agent.Advisor, offered when an advisor model is
+  configured: `AI.advisor.modelName` or the STRONG tier of `AI.delegation.modelTiers`). `Agent.Sandbox.Pdf` names it
+  for the final look "when it is offered"; without it (older ddd-agents, no advisor model) the skill falls back to
+  the check it always had: looking at every rendered page before saying done.
+- The `locked:` line of `drive commit` needs a ddd-clouddrive whose commit result carries locked lines; with an older
+  one the save line is unchanged.
+
 - feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`locked: <path> vN: 66.6 MB is
   above the scan limit of 25 MB: …`), from ddd-clouddrive's `DriveCommitResult::$lockedLines` when installed (older
   versions: unchanged). The turn-end save line carries it through `buildSummaryLine()`.
