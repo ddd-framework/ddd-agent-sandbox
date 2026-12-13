@@ -7,7 +7,20 @@
   the call's end: the workspace service tells the call's listener (`SandboxCallSessionFactsListener`, set per call
   with `SandboxWorkspacesService::setCallSessionFactsListener()`; `SandboxShellMCPPackage` is it for its calls). Every
   report carries the facts of the whole call and replaces the one before, so a claim reported at once and again at
-  the end counts once. Needs ddd-agents with call metrics (2.22.0 or later) to store them after a throw.
+  the end counts once.
+
+### Host / operator
+
+- **Keeping the facts of a call that throws or times out needs a ddd-agents release after 2.22.0** (the one whose
+  execution stores a call's reported metrics in its clean-up, `ToolCall::applyReportedMetrics()`). With ddd-agents
+  2.22.0 the facts are stored as in 3.5.0, for a call that finishes; with an older ddd-agents nothing is stored. No
+  range change: the package still allows `^1.0 || ^2.0`.
+- Nothing else to do: PHP only, no runner, broker or image change, no setting, no schema step. No public or protected
+  signature changed (new: the interface `SandboxCallSessionFactsListener`, the public
+  `SandboxWorkspacesService::setCallSessionFactsListener()` and `SandboxShellMCPPackage::noteSessionFactsOfCall()`, the
+  protected `SandboxWorkspacesService::announceSessionFactsOfCall()`, `SandboxWorkspacesService::$callSessionFactsListener`
+  and `SandboxShellMCPPackage::beginSessionMetricsOfCall()`). A host subclass of `SandboxShellMCPPackage` that declares
+  its own `noteSessionFactsOfCall()` with another signature no longer compiles.
 
 ## 3.5.0
 
