@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.4.1
 
 - **fix: workspace pictures are read without the shared files shell.** `viewWorkspaceImages` and the workspace picture
   reader of `consultAdvisor` (`SandboxWorkspacePictureReaderService`) checked a picture's size with a `stat` in the
