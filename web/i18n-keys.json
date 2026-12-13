@@ -1,6 +1,6 @@
 {
   "package": "@mgamadeus/ddd-agent-sandbox",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "generatedBy": "scripts/build-i18n-manifest.mjs",
   "keys": [
     {
