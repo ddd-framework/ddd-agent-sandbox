@@ -1,76 +1,60 @@
-# Knowledge check 3.3.0
+# Knowledge check 3.4.0
 
-Version: 3.3.0
-Since: v3.2.0
+Version: 3.4.0
+Since: v3.3.0
 
 ## Changelog entries
 
-- Host / operator: **the runner image MUST be rebuilt and rolled out with this release**, else pinned mount fonts stay unmappable. — CHANGELOG › Unreleased › "Host / operator" (first bullet); skill `ddd-module-agent-sandbox-specialist` › the bullet "Pinned files of a streamed mount are real files (3.3.0 runner)"
-- Host / operator: no breaking change, no new setting, right, console option, env variable, schema step or floor; `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` unchanged; rollout order PHP side, then the runner image. — CHANGELOG › Unreleased › "Host / operator" (rewritten in this pass); skill `ddd-module-agent-sandbox-specialist` › the bullet "Pinned files of a streamed mount are real files (3.3.0 runner)"
-- Host / operator: `locked:` lines need the ddd-clouddrive release after 2.3.0 and ddd-clouddrive-server 3.5+. — CHANGELOG › Unreleased › "Host / operator"; skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`)
-- Host / operator: `consultAdvisor` needs mgamadeus/ddd-agents 2.12+ and an advisor model; without it the old check stays. — CHANGELOG › Unreleased › "Host / operator"; the agent skill text `config/app/AI/Skills/Agent/Sandbox/Pdf.md`; ddd-agents skill `ddd-module-agents-autonomy-specialist` › delegation-and-sub-agents.md › The advisor
-- fix(runner): **a pinned file of a streamed mount is a real, memory-mappable file** (`.drive-pinned/<mount>/<path>`, symlink from the placeholder FUSE). — `runner/README.md` › "Placeholder FUSE (mounts)"; skill `ddd-module-agent-sandbox-specialist` › the bullet "Pinned files of a streamed mount are real files (3.3.0 runner)" and the Troubleshooting row "typst … ignores a pinned font of a mount" (both added in this pass); the agent skill text `config/app/AI/Skills/Agent/Sandbox/Shell.md` (pin the fonts folder, added in this pass)
-- feat(runner): **`drive pin` and `drive get` say where a mappable copy is** (lists `real copies (…)` and `streamed (readable, but not memory-mappable …)`, ten lines each; the copies count in the mirror budget). — `runner/README.md` › "Placeholder FUSE (mounts)" (its "count once" sentence corrected in this pass); skill `ddd-module-agent-sandbox-specialist` › the bullet on pinned files (lists and budget added in this pass) and the lazy-files bullet
-- docs(shell, pdf): programs that map files need a pinned folder or a copy in `work/`; never a `--font-path` on an unpinned mount folder. — the agent skill texts `config/app/AI/Skills/Agent/Sandbox/Shell.md` and `config/app/AI/Skills/Agent/Sandbox/Pdf.md`
-- feat(drive): **`drive commit` names a version above the drive's scan limit at once** (`DriveCommitResult::$lockedLines` of ddd-clouddrive, read with `property_exists()`). — skill `ddd-module-agent-sandbox-specialist` › Troubleshooting (`drive commit` answers `locked:`)
-- docs(documents): pictures downscaled to their printed size; a PDF of a few pages above about 10 MB shows full-size pictures. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`)
-- docs(documents): **a missing input ends a build with an error, never a placeholder**; `Agent.Sandbox.Pdf` the same for every input and `consultAdvisor` for the final look. — the agent skill texts `config/app/AI/Skills/Agent/Sandbox/Documents.md` and `config/app/AI/Skills/Agent/Sandbox/Pdf.md`
-- docs(shell): fonts of a mount for `--font-path` are pinned, not only fetched (added in this pass). — `config/app/AI/Skills/Agent/Sandbox/Shell.md`
-- docs(shell): a file of a mount or a lazy file is fetched with `drive get <path>` before a program reads it; where a picture set's `folder` lands. — `config/app/AI/Skills/Agent/Sandbox/Shell.md`; `drive get` in `ddd-module-agent-sandbox-specialist` › SKILL.md (files of the drive)
+- Host / operator: no breaking change; no new setting, right, console option, env variable, schema step, route or floor; `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` unchanged. — CHANGELOG › Unreleased › "Host / operator" (added in this pass)
+- Host / operator: **the runner image needs no rebuild** (nothing below `runner/`, `broker/`, `deploy/` changed; the skill texts are read on the PHP side, `runner/Dockerfile` copies no `config/`). — CHANGELOG › Unreleased › "Host / operator" (added in this pass)
+- Host / operator: the reader works only beside mgamadeus/ddd-agents 2.14.0 or later; with an older one it is no service and `consultAdvisor` is unchanged. — CHANGELOG › Unreleased › "Host / operator" (added in this pass); README.md › the ddd-agents bullet ("workspace picture reader port")
+- feat(agents): **`consultAdvisor` of ddd-agents reads check renders of the workspace** (`SandboxWorkspacePictureReaderService`, `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`; `work/…`, `/workspace/…`, `drive/work/…`). — README.md › the ddd-agents bullet (with 273b5a1); the class doc comment; ddd-agents' own knowledge of `consultAdvisor` and its reader port (skill Agent.Advisor, `AgentWorkspacePicturesService`)
+- docs(documents): pictures the order asks for are generated (`generateImageSet`), never drawn shapes; check renders stay in `work/`, never file cards; a shown file is never deleted; the build script downscales. — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Documents.md`)
+- docs(shell): `drive get` runs in the same shell call as the program that reads the files (`drive get <folder> && <build>`). — the agent skill text itself (`config/app/AI/Skills/Agent/Sandbox/Shell.md`)
 
 ## New symbols
 
-None: no public PHP symbol is new since v3.2.0 (`ddd-knowledge-check` coverage: 0). The runner's new Go names
-(`DrivePinnedDir`, `DriveState.PinnedCopies`, `syncPinnedCopies`) are runner internals, documented by behaviour in
-`runner/README.md`.
+- `SandboxWorkspacePictureReaderService` (with `SandboxWorkspacePictureReaderService::PATH_PREFIXES`,
+  `SandboxWorkspacePictureReaderService::findWorkspacePictureForModel()`,
+  `SandboxWorkspacePictureReaderService::findRelativeWorkspacePath()`) — README.md, CHANGELOG.
+- `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS` — README.md, CHANGELOG.
+
+`ddd-knowledge-check` coverage since v3.3.0: 2 new symbols, 2 named, 0 left out, 0 not named.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.2.0..HEAD` (59eeb30, f15c773, 58c3416 and
-the docs commits), `## Unreleased`, the developer skill, `runner/README.md` and README.md. This pass replaces the 3.2.1 draft
-(v3.2.1 was never tagged; its entries are part of this release).
+Checked by a session that did not build the change, over `git diff v3.3.0..HEAD` (273b5a1, db95ce7), `## Unreleased`,
+README.md, the developer skill and the agent skill texts.
 
-- **Code against docs (checked):** `SandboxDriveWorkspaceStoreService` appends `locked: <line>` for each locked line
-  of ddd-clouddrive's commit result, read with `property_exists()`, so ddd-clouddrive 2.3.0 (no such property)
-  changes nothing; the turn-end save line carries it through ddd-clouddrive's `buildSummaryLine()`. Runner:
-  `syncPinnedCopies()` runs after every sync (`finishSync()`), writes through `writeRootFileFrom()` (an `os.Root`,
-  `O_NOFOLLOW`, temporary file then rename: an agent-planted symlink below `.drive-pinned/` cannot redirect the
-  write), keeps only local, pinned, present blobs and removes the rest; the FUSE link target is relative
-  (`../` × (2 + depth)) and resolves from `drivespaces/<mount>/…`; `.drive-pinned` is excluded from the own drive
-  (`alwaysExcluded`) and from the manifest walk (`helperManifest()`).
-- **58c3416 (pin output, budget):** `drivePathsBelow()` and `renderMappableForms()` each take the state mutex in
-  turn (not nested; `applyDriveResponse()` runs without it, `SetPinned()` has released it); the lists read
-  `PinnedCopies` against the entry's sha, so a stale copy is reported as streamed; `treeBytes()` counts a copy whose
-  sha matches; pinned entries are never evicted (`evictionOrder()`).
-- **Stale knowledge found and fixed:** `Agent.Sandbox.Shell` told the agent to `drive get` a mount font before typst
-  reads it; after the runner fix a fetched (unpinned) mount file is still a FUSE file that gVisor cannot map, so the
-  text now says to pin the fonts folder. The developer skill had no word on `.drive-pinned`.
+- **Code against docs (checked):** the reader strips `/workspace/`, `drive/`, `./`, refuses an empty path, `..` and the
+  runner's own folder (`SandboxShellMCPPackage::RUNNER_FOLDER`), returns null with the sandbox off or a missing file,
+  and applies the same size and format checks and rendition as `viewWorkspaceImages` (`requireViewableImageSize()`,
+  `requireViewableImageFormat()`, `SandboxImageRenditionsService::renderForViewing()`, all present in 3.3.0). It is
+  gated by `getNamespacesRequiringClasses()`, so with ddd-agents 2.13.0 it is neither a service nor loaded. A null
+  answer matches the port's contract in ddd-agents (next reader, then the caller's "not found").
+- **Runner:** no file below `runner/`, `broker/`, `deploy/` changed; no new runner verb is used (`runFilesToolCommand()`
+  with `stat`, `readWorkspaceFileBytes()` exist in 3.3.0). No image rebuild.
+- **Tests:** with ddd-agents 2.13.0 (the newest on Packagist at this pass) the two reader tests skip; run once against
+  the ddd-agents `main` sources (2.14.0, not yet tagged) they pass (304 tests, 0 skipped).
+- **Stale knowledge found and fixed:** the Unreleased entry said "the release after 2.13.0 on": now names 2.14.0.
+  Not fixed (code, outside this pass): the doc comment of `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS` says
+  "ddd-agents 2.12.1", README.md and the test comment say "the release after 2.13.0"; both should say 2.14.0.
 - **ddd-standards:** no token, secret, setting or env variable added.
-- **Code rules:** no `private` / `final`, `declare(strict_types=1)` kept; no signature of an existing public or
-  protected method changed.
-- **Untrusted input:** no new parser or sink; the locked lines are the drive service's own text, printed like the
-  existing `refused:` lines.
-- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` — description adds
-  "typst misses a mount font" (1,022 characters, YAML-validated); a body bullet and a Troubleshooting row for the
-  pinned copies. The agent skills Agent.Sandbox.Documents, .Pdf, .Shell are themselves the changed knowledge. No new
-  skill.
-- References and READMEs updated: CHANGELOG.md (Host / operator part rewritten), `runner/README.md` (with f15c773);
-  README.md needs no change (it documents the drive bridge, not the skill texts).
-- Version fields of the release: `composer.json` `version`, `SandboxRunnerContract::CONTRACT_VERSION`,
-  `deploy/k8s/base` `newTag`, SKILL.md `metadata.version`.
-- Notes, not blocking: no unit test covers the `locked:` line (`buildCommitMessageForCli()`); the copies now count
-  in the mirror budget (58c3416), but `finishSync()` runs `enforceBudget()` before `syncPinnedCopies()`, so the copies
-  a sync creates are counted only from the next sync on (a large first pin may pass the budget for one cycle); a copy an
-  agent deletes stays a dangling symlink until that file changes or the folder is unpinned and pinned again; the pin
-  and get lists print mount paths raw (as the other drive CLI lines do); the doc comment of `renderPull()` in
-  `runner/drive_pause.go` now sits above `mappableFormLinesMax`.
+- **Code rules:** no `private` / `final`, `declare(strict_types=1)`; services fetched inline with `getService()`; no
+  signature of an existing public or protected method changed.
+- **Untrusted input:** the path is the model's text: contained by `findRelativeWorkspacePath()` and passed to the
+  runner shell with `escapeshellarg()`; the bytes are checked as a raster picture before the rendition, like
+  `viewWorkspaceImages`.
+- Skills new or updated: no new skill. The agent skills Agent.Sandbox.Documents and .Shell are themselves the changed
+  knowledge. The developer skill `ddd-module-agent-sandbox-specialist` does not name the reader yet (not blocking:
+  README.md covers it; a later docs commit may add a line beside the other ddd-agents ports).
+- Version fields of the release: `composer.json` `version`, SKILL.md `metadata.version`; `SandboxRunnerContract`
+  and `deploy/k8s/base` `newTag` stay (no runner change).
 
 ## Trigger questions
 
 | Question | Skill picked |
 |---|---|
-| "The agent saved a 60 MB PDF and the owner never sees it; `drive commit` printed `locked:`." | `ddd-module-agent-sandbox-specialist` ("a save names failed paths" → Troubleshooting: the version above the scan limit, downscale and commit again) |
-| "typst says unknown font family for the library fonts in drivespaces, but cat reads the file." | `ddd-module-agent-sandbox-specialist` ("typst misses a pinned font" → Troubleshooting: runner image of 3.3.0, pin the fonts folder) |
-| "A cheap run drew grey placeholders for the missing pictures and called the PDF done — which text tells the agent not to?" | `ddd-module-agent-sandbox-specialist` (the agent skills Agent.Sandbox.Documents / Agent.Sandbox.Pdf it ships; the final look via ddd-agents' `consultAdvisor` when offered) |
-| "sqlite in the sandbox fails with errno 38 on a database file of a mounted space." | `ddd-module-agent-sandbox-specialist` (pinned files of a streamed mount: `drive pin` the folder or copy to `work/`; runner 3.3.0) |
-| "In which order do we roll out the sandbox release — PHP or runner first?" | `ddd-module-agent-sandbox-specialist` ("rollout order" → CHANGELOG Host / operator: the runner image must come with the release, PHP side then runner) |
+| "consultAdvisor answers not found for work/…/check-1.png that the shell just rendered." | `ddd-module-agent-sandbox-specialist` (README and CHANGELOG Host / operator: the reader needs ddd-agents 2.14.0+ and the sandbox enabled) |
+| "The agent drew the card pictures with matplotlib shapes instead of generating them — which text says not to?" | `ddd-module-agent-sandbox-specialist` (the agent skill Agent.Sandbox.Documents it ships: generated pictures with `generateImageSet`) |
+| "Do we have to rebuild the sandbox runner image for 3.4.0?" | `ddd-module-agent-sandbox-specialist` (CHANGELOG Host / operator: no, PHP and skill texts only) |

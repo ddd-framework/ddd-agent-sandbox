@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+### Host / operator
+
+- **No breaking change; no new setting, right, console option, env variable, schema step, route or floor.**
+  `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` is unchanged.
+- **The runner image needs no rebuild.** Only PHP and the agent skill texts (`config/app/AI/Skills/Agent/Sandbox/*.md`,
+  read on the PHP side) changed; nothing below `runner/`, `broker/` or `deploy/` did. `composer update
+  mgamadeus/ddd-agent-sandbox` is the whole rollout; the image of 3.3.0 stays.
+- **The workspace picture reader works only beside mgamadeus/ddd-agents 2.14.0 or later** (the release that adds
+  `AgentWorkspacePictureReader`). With an older ddd-agents the reader is no service and its file is never loaded, and
+  `consultAdvisor` reads drive files as before; nothing to configure either way. The reader reads the live workspace
+  through the runner: with the sandbox off it answers nothing, and ddd-agents answers "not found" for a path the drive
+  does not hold.
+- A host that overrides the agent skill texts (`config/app/AI/Skills/Agent/Sandbox/*.md` of its own) takes over the
+  changed paragraphs of Documents and Shell itself.
+
 - feat(agents): **`consultAdvisor` of ddd-agents reads check renders of the workspace**
-  (`SandboxWorkspacePictureReaderService`, the reader of ddd-agents' `AgentWorkspacePictureReader`, the release after 2.13.0 on; registered only
+  (`SandboxWorkspacePictureReaderService`, the reader of ddd-agents' `AgentWorkspacePictureReader`, ddd-agents 2.14.0 on; registered only
   beside a ddd-agents that has the contract, `AgentSandboxModule::WORKSPACE_PICTURE_READER_CLASS`): `work/…`,
   `/workspace/…` and `drive/work/…` paths are read like `viewWorkspaceImages` reads them.
 - docs(documents): **pictures the order asks for are generated** (`generateImageSet`, skill Agent.ImageGeneration),
