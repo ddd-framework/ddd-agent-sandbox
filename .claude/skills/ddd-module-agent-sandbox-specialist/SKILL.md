@@ -1,6 +1,6 @@
 ---
 name: ddd-module-agent-sandbox-specialist
-description: "Installs/extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying/upgrading the service, moving to multi-tenant drives, the broker refuses a tenant file, a runner breaks, LEDGER_*, ROUTING_STALE, 429 TRANSFER_*, check-runner fails, rollout order, restores 403/NOT_RESTORED, a save names failed paths, sessions are busy, a command runs as a job, network, file lifetimes, drive changes miss the sandbox, a large drive starts slowly, files not local (drive get), typst misses a pinned font, a shell call shows no outcome or the turn-end card has wrong files."
+description: "Installs/extends mgamadeus/ddd-agent-sandbox: the runner (gVisor, session namespaces, /healthz), the sandbox service (broker, keys per audience, binding ledger, drive credentials, ingress listener), store ports SandboxWorkspaceStore, SandboxLiveWorkspaceStore, the drive store on ddd-clouddrive (working copy, X-Drive-Token, mounts), file changes, session rules, image.yaml, build-image, render-deploy, admin SandboxesControllerTrait, agent.sandbox.shell, background jobs, Agent.Sandbox skills. Use when adding the sandbox, deploying/upgrading the service, moving to multi-tenant drives, the broker refuses a tenant file, a runner breaks, LEDGER_*, ROUTING_STALE, 429 TRANSFER_*, check-runner fails, rollout order, restores 403/NOT_RESTORED, a save names failed paths, sessions are busy, a command runs as a job, network, file lifetimes, drive changes miss the sandbox, a large drive starts slowly, files not local (drive get), typst misses a mount font, a shell call shows no outcome or the turn-end card has wrong files."
 metadata:
   author: mgamadeus
   version: "3.2.0"
@@ -177,8 +177,11 @@ metadata:
   skipped it while `cat` and `cp` read it. The runner keeps a root-owned 0444 copy of every local file below a pinned
   mount folder in `.drive-pinned/<mount>/<path>` at the workspace root (never synced, not in the manifest, written at
   the pin and every pull, removed at the unpin) and the FUSE shows the mount file as a relative symlink to it.
-  Unpinned mount files stay FUSE files (`drive get` makes them local, not mappable); the copies take disk space beside
-  the cache blob. Runner change only: roll out the runner image (`runner/README.md` › "Placeholder FUSE (mounts)").
+  Unpinned mount files stay FUSE files (`drive get` makes them local, not mappable: errno 38 or a silent fallback in
+  fonts, sqlite, numpy memmap). `drive pin` and `drive get` print both lists (`real copies (…)`: mount path ->
+  `.drive-pinned/…`; `streamed (readable, but not memory-mappable …)`), ten lines each, the rest counted. A copy counts
+  in the mirror budget beside its cache blob. Runner change only: the runner image of 3.3.0 MUST be rolled out
+  (`runner/README.md` › "Placeholder FUSE (mounts)").
 - The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`: a failed command whose
   stderr names missing relative paths gets their `/workspace` form as a hint
   (`SandboxWorkspaceZones::buildCwdRelativePathHintLines()`), e.g. `cat drivespaces/library/a.md` from the cwd.

@@ -7,11 +7,15 @@
 - **No breaking change; no new setting, right, console option, env variable, schema step or floor.**
   `SandboxRunnerContract::MINIMUM_CONTRACT_VERSION` stays 0.8.0: a runner of 3.2.x keeps working with the PHP side of
   this release and the other way round.
+- **The runner image MUST be rebuilt and rolled out with this release** (`deploy/k8s/base` `newTag`, and every
+  project image rebuilt with `build-image` FROM the new tag). Without it a pinned file of a streamed mount stays a FUSE
+  file that gVisor cannot `mmap`: pinned mount fonts stay unusable for `typst --font-path` (and sqlite, numpy memmap),
+  `drive pin` / `drive get` print no list of real copies, while the new Agent.Sandbox.Shell / .Pdf texts already tell
+  the agent to pin such a folder.
 - **Rollout order:** (1) the PHP side (`composer update mgamadeus/ddd-agent-sandbox`) — the agent skill texts and the
-  `locked:` line take effect at once; (2) the runner image of this release (`deploy/k8s/base` `newTag`, the project
-  image rebuilt with `build-image` FROM the new tag). Until the runner is rolled out, a pinned file of a streamed mount
-  (a font for `typst --font-path`) stays a FUSE file that gVisor cannot `mmap`; nothing else changes. The new copies
-  below `.drive-pinned/` take disk space in the workspace beside the cache blob (a pinned folder counts about twice).
+  `locked:` line take effect at once; (2) right after it, the runner image of this release. No contract change either
+  way. The copies below `.drive-pinned/` count in the mirror budget beside their cache blob: a pinned mount folder
+  takes its size twice (setting `AI.Sandbox.drive.mirrorBudgetBytes`, 1.5 GiB: raise it only if pinned mount folders are large).
 - **`locked:` lines of `drive commit`** need the ddd-clouddrive release after 2.3.0 (its commit result carries
   `lockedLines`) and a drive service with the scan limit (ddd-clouddrive-server 3.5+); with an older one the save line
   is unchanged.

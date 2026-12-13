@@ -377,7 +377,7 @@ above applies unchanged (the default until the PHP side switches).
   ("real copies: <mount path> -> .drive-pinned/…") and the streamed files that cannot be mapped (`streamed (readable,
   but not memory-mappable …)`), ten per list, the rest counted. The copies count in the mirror budget. Read-only (`EROFS`), mode 0444/0555, all dates
   the time the file system started (the snapshot carries none). The tree holds nothing below `drivespaces/` then, the
-  cache keeps the blobs of local mount files (they count once in the mirror budget), `SPACE.md` gets the line `sync:
+  cache keeps the blobs of local mount files (a blob counts once in the mirror budget, the real copy of a pinned file once more), `SPACE.md` gets the line `sync:
   streamed …`, and `GET …/files/drivespaces/…` answers local mount files from the cache. How, without
   `CAP_SYS_ADMIN` (Pod Security baseline): at the first drive claim with mounts the
   runner starts a holder (`sandbox-runner __fuse-holder`) in a new user and mount namespace whose maps the runner
