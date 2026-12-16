@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **fix: `check-runner --isolation` works on a host without a manifest store.** The probe claimed its throwaway
+  session through the workspace store; on a host whose workspaces live in the drive, the probe key is no drive
+  workspace, so the claim fell through to the manifest store and failed with "The object store "sandbox-workspaces" of
+  the sandbox workspaces is not configured", and the check then printed "does not fit this package or project" with
+  exit 1 although service and pool were fine. The probe now claims an empty session without the workspace store
+  (`SandboxWorkspacesService::claimThrowawaySession()`, `runCommandInThrowawaySession()`,
+  `releaseThrowawaySession()`): no restore, no preload, no save, the session is released afterwards. "does not fit"
+  is printed only for a contract, API, image or capability problem of a pod; a session that reaches the network says
+  so ("the network isolation does not hold as configured", exit 1); a probe that cannot run (no free slot, no answer)
+  is `isolation: UNAVAILABLE, the probe session could not run: <reason>` without exit 1 (JSON
+  `isolationUnavailableReason`). Host: nothing to change.
+
 ## 3.6.2 (2026-12-16)
 
 - **fix: the "drive commit … did not confirm it" server message fits a translation key.** It was 266 characters long

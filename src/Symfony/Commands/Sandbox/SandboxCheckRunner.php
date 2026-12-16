@@ -39,7 +39,10 @@ use Throwable;
  *
  * `--isolation` claims a throwaway session and checks from inside it that the network is closed as configured: no DNS,
  * no public address, no cluster DNS, no API server (with an allow-list: only the egress proxy answers). Exit 1 when a
- * session reaches what it must not.
+ * session reaches what it must not. The probe session is empty and never touches the workspace store
+ * ({@see SandboxWorkspacesService::claimThrowawaySession()}), so a host whose workspaces live in the drive needs no
+ * manifest store for it. A probe that cannot run (no free slot, no answer) is reported as UNAVAILABLE with its reason
+ * and does not fail the check; "does not fit" is reserved for a contract, API, image or capability problem of a pod.
  */
 #[AsCommand(
     name: 'app:agent-sandbox:check-runner',
@@ -68,8 +71,7 @@ class SandboxCheckRunner extends Command
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $symfonyStyle = new SymfonyStyle($input, $output);
-        /** @var SandboxRunnerClientService $sandboxRunnerClientService */
-        $sandboxRunnerClientService = DDDService::instance()->getService(SandboxRunnerClientService::class);
+        $sandboxRunnerClientService = $this->getSandboxRunnerClientService();
         $expectedImageConfigHash = $this->findExpectedImageConfigHash($symfonyStyle);
         $requiresDrive = (string)(Config::get('AI.Sandbox.workspaces.store') ?? SandboxManifestWorkspaceStoreService::STORE_NAME) !== SandboxManifestWorkspaceStoreService::STORE_NAME;
         $podChecks = [];
@@ -93,11 +95,20 @@ class SandboxCheckRunner extends Command
                 $podChecks[] = $this->checkPod($sandboxRunnerClientService, $poolName, $runnerAddress, $expectedImageConfigHash, $requiresDrive);
             }
         }
-        $isolationProblems = $input->getOption('isolation') ? $this->probeIsolation($symfonyStyle) : [];
-        $isHealthy = $podChecks !== [] && $isolationProblems === [];
-        foreach ($podChecks as $podCheck) {
-            $isHealthy = $isHealthy && $podCheck->problems === [];
+        $isolationProblems = [];
+        $isolationUnavailableReason = null;
+        if ($input->getOption('isolation')) {
+            try {
+                $isolationProblems = $this->probeIsolation($symfonyStyle);
+            } catch (Throwable $throwable) {
+                $isolationUnavailableReason = $throwable->getMessage();
+            }
         }
+        $arePodsHealthy = $podChecks !== [];
+        foreach ($podChecks as $podCheck) {
+            $arePodsHealthy = $arePodsHealthy && $podCheck->problems === [];
+        }
+        $isHealthy = $arePodsHealthy && $isolationProblems === [];
         if ($input->getOption('format') === 'json') {
             $output->writeln((string)json_encode([
                 'transport' => $sandboxRunnerClientService->getTransportName(),
@@ -108,6 +119,7 @@ class SandboxCheckRunner extends Command
                 'healthy' => $isHealthy,
                 'pods' => array_map(static fn(SandboxRunnerPodCheck $podCheck): array => $podCheck->toOutputRow(), $podChecks),
                 'isolationProblems' => $isolationProblems,
+                'isolationUnavailableReason' => $isolationUnavailableReason,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
             return $isHealthy ? Command::SUCCESS : Command::FAILURE;
         }
@@ -128,14 +140,34 @@ class SandboxCheckRunner extends Command
         foreach ($isolationProblems as $isolationProblem) {
             $symfonyStyle->error('isolation: ' . $isolationProblem);
         }
-        if (!$isHealthy) {
+        if ($isolationUnavailableReason !== null) {
+            $symfonyStyle->warning('isolation: UNAVAILABLE, the probe session could not run: ' . $isolationUnavailableReason . ' The network isolation is not verified; run the check again when a slot is free.');
+        }
+        if (!$arePodsHealthy) {
             $symfonyStyle->error($isServiceTransport
                 ? 'The sandbox service does not fit this package or project (API ' . SandboxServiceContract::API_VERSION . ').'
                 : 'The sandbox runner does not fit this package or project (contract ' . SandboxRunnerContract::CONTRACT_VERSION . ', at least ' . SandboxRunnerContract::MINIMUM_CONTRACT_VERSION . ').');
+        }
+        if ($isolationProblems !== []) {
+            $symfonyStyle->error('A sandbox session reached what it must not: the network isolation does not hold as configured.');
+        }
+        if (!$isHealthy) {
             return Command::FAILURE;
         }
-        $symfonyStyle->success(($isServiceTransport ? 'The sandbox service and every pool answer with API ' . SandboxServiceContract::API_VERSION : 'Every runner pod answers with a matching contract') . ($input->getOption('isolation') ? ' and the sessions are isolated as configured.' : '.'));
+        $isolationSummary = match (true) {
+            !$input->getOption('isolation') => '.',
+            $isolationUnavailableReason !== null => '; the isolation was not probed.',
+            default => ' and the sessions are isolated as configured.',
+        };
+        $symfonyStyle->success(($isServiceTransport ? 'The sandbox service and every pool answer with API ' . SandboxServiceContract::API_VERSION : 'Every runner pod answers with a matching contract') . $isolationSummary);
         return Command::SUCCESS;
+    }
+
+    protected function getSandboxRunnerClientService(): SandboxRunnerClientService
+    {
+        /** @var SandboxRunnerClientService $sandboxRunnerClientService */
+        $sandboxRunnerClientService = DDDService::instance()->getService(SandboxRunnerClientService::class);
+        return $sandboxRunnerClientService;
     }
 
     /**
@@ -289,7 +321,11 @@ class SandboxCheckRunner extends Command
     }
 
     /**
+     * Runs the probes in a throwaway session (empty, without the workspace store) and ends it.
+     *
      * @return string[] what a session reached that it must not
+     * @throws Throwable when the probe session cannot be claimed or a probe gets no answer before any probe reached
+     *     something (the isolation is not verified)
      */
     protected function probeIsolation(SymfonyStyle $symfonyStyle): array
     {
@@ -298,7 +334,7 @@ class SandboxCheckRunner extends Command
         /** @var SandboxSessionRulesService $sandboxSessionRulesService */
         $sandboxSessionRulesService = DDDService::instance()->getService(SandboxSessionRulesService::class);
         $isAllowList = $sandboxSessionRulesService->getNetworkMode() === SandboxSessionRulesService::NETWORK_MODE_ALLOW_LIST;
-        $workspaceKey = static::ISOLATION_PROBE_WORKSPACE_KEY_PREFIX . getmypid();
+        $sandboxSession = $sandboxWorkspacesService->claimThrowawaySession(static::ISOLATION_PROBE_WORKSPACE_KEY_PREFIX . getmypid());
         $isolationProblems = [];
         try {
             foreach (static::ISOLATION_PROBES as $probeName => $probeCommand) {
@@ -306,20 +342,23 @@ class SandboxCheckRunner extends Command
                     // with an allow-list the sessions resolve the proxy's name: DNS is open on purpose
                     continue;
                 }
-                $sandboxCommandRun = $sandboxWorkspacesService->runShellCommand($workspaceKey, SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION, $probeCommand, 15, false);
-                $exitCode = $sandboxCommandRun->execAnswer['exitCode'] ?? null;
+                $execAnswer = $sandboxWorkspacesService->runCommandInThrowawaySession($sandboxSession, $probeCommand, 15);
+                $exitCode = $execAnswer['exitCode'] ?? null;
                 $symfonyStyle->writeln(sprintf('isolation probe %-22s exit %s %s', $probeName, $exitCode === null ? '?' : (string)$exitCode, $exitCode === 0 ? '(REACHED)' : '(refused)'));
                 if ($exitCode === 0) {
                     $isolationProblems[] = 'a session reached ' . $probeName;
                 }
             }
         } catch (Throwable $throwable) {
-            $isolationProblems[] = 'the probe session failed: ' . $throwable->getMessage();
+            if ($isolationProblems === []) {
+                throw $throwable;
+            }
+            // a probe already reached what it must not: that decides, the failure of a later probe does not hide it
         } finally {
             try {
-                $sandboxWorkspacesService->deleteWorkspace($workspaceKey);
+                $sandboxWorkspacesService->releaseThrowawaySession($sandboxSession);
             } catch (Throwable) {
-                // the probe workspace holds nothing; a leftover expires
+                // the probe session holds nothing; the runner releases it when idle
             }
         }
         return $isolationProblems;

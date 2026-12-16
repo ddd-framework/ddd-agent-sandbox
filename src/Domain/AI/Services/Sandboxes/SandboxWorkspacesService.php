@@ -1621,6 +1621,62 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
+     * A throwaway session for a check of the runner itself (`app:agent-sandbox:check-runner --isolation`): claimed on
+     * the pool of the session rules with their environment, empty (no file and no preload restored), without the
+     * workspace store (nothing is read or saved there, so it works with every store, a drive-backed host without a
+     * manifest store included) and not remembered as the session of the key. End it with
+     * {@see releaseThrowawaySession()}.
+     *
+     * @param string $workspaceKey a key of its own (no workspace of an agent)
+     * @return SandboxSession
+     * @throws BadRequestException the key is no plain key
+     * @throws ConflictException no runner has room
+     * @throws InternalErrorException
+     */
+    public function claimThrowawaySession(string $workspaceKey): SandboxSession
+    {
+        static::requireValidWorkspaceKey($workspaceKey);
+        $sandboxSessionRules = $this->getSandboxSessionRulesService()->findRulesOfWorkspace($workspaceKey);
+        $sandboxRunnerClaim = $this->claimOnAnyRunner($workspaceKey, $sandboxSessionRules->poolName, $sandboxSessionRules->environment, []);
+        if ($sandboxRunnerClaim === null) {
+            throw new ConflictException(static::ALL_SLOTS_BUSY_MESSAGE);
+        }
+        $sandboxSession = new SandboxSession();
+        $sandboxSession->workspaceKey = $workspaceKey;
+        $sandboxSession->poolName = $sandboxSessionRules->poolName;
+        $sandboxSession->setRunnerHandle($sandboxRunnerClaim->getRunnerHandle());
+        $sandboxSession->claimedAt = time();
+        $sandboxSession->lastUsedAt = time();
+        return $sandboxSession;
+    }
+
+    /**
+     * Runs one command in the files shell of a throwaway session ({@see claimThrowawaySession()}); nothing is saved.
+     *
+     * @param SandboxSession $sandboxSession
+     * @param string $command
+     * @param int $timeoutSeconds
+     * @return array<string, mixed> the runner's exec answer (`exitCode`, `stdout`, `stderr`)
+     * @throws SandboxRunnerException
+     */
+    public function runCommandInThrowawaySession(SandboxSession $sandboxSession, string $command, int $timeoutSeconds): array
+    {
+        return $this->getSandboxRunnerClientService()->execute($sandboxSession->getRunnerHandle(), $command, SandboxSession::FILES_SHELL_NAME, '/workspace', $timeoutSeconds, false);
+    }
+
+    /**
+     * Ends a throwaway session on its runner without a save (the runner wipes the slot).
+     *
+     * @param SandboxSession $sandboxSession
+     * @return void
+     * @throws SandboxRunnerException
+     */
+    public function releaseThrowawaySession(SandboxSession $sandboxSession): void
+    {
+        $this->getSandboxRunnerClientService()->releaseSession($sandboxSession->getRunnerHandle());
+    }
+
+    /**
      * The admin's end: saves what the session changed into the store, then ends the session on its runner. A session
      * already gone is only forgotten.
      *

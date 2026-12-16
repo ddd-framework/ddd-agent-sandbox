@@ -138,7 +138,10 @@ metadata:
   keeps those folders (the drive's `systemFolders`, trash). No skill text names a number: the agent asks
   `describeStorage` (row "Storage facts").
 - Network is off by default. `allowList` needs the egress proxy component and the hosts in
-  `AI.Sandbox.runner.network.allowedHosts`; `check-runner --isolation` probes it.
+  `AI.Sandbox.runner.network.allowedHosts`; `check-runner --isolation` probes it from an empty throwaway session that
+  never touches the workspace store (`SandboxWorkspacesService::claimThrowawaySession()`,
+  `SandboxWorkspacesService::runCommandInThrowawaySession()`, `SandboxWorkspacesService::releaseThrowawaySession()`):
+  a drive-backed host needs no manifest store for it.
 - Project software only through `image.yaml` + `app:agent-sandbox:build-image`; `check-runner` compares
   `imageConfigHash`.
 - The MCP package requires an admin with access to all resources; a host narrows with a skill gate or widens with a
@@ -207,7 +210,7 @@ metadata:
 
 | Command | Use |
 |---|---|
-| `app:agent-sandbox:check-runner [--isolation] [--format=json]` | deploy check; exit 1 on a problem |
+| `app:agent-sandbox:check-runner [--isolation] [--format=json]` | deploy check; exit 1 on a problem. "does not fit this package or project" = a contract, API, image or capability problem of a pod; `isolation: a session reached …` = the network is open (exit 1); `isolation: UNAVAILABLE …` = the probe could not run (no free slot), not verified, no exit 1 (JSON `isolationUnavailableReason`) |
 | `app:agent-sandbox:sessions` | list; `--sweep` (every minute), `--expire [--dryRun]` (daily), `--offload` (before a rollout), `--release=<key>`, `--release-idle`, `--flush=<key>`, `--bench=N` |
 | `app:agent-sandbox:seed [--dryRun]` | preload folder → store, with the drive store also → library space (every deploy) |
 | `app:agent-sandbox:migrate-to-drive [--workspaceKey] [--dryRun]` | manifest-store workspaces of agent spaces → their own drives (idempotent; a failing workspace is reported as `failed: …` and the run goes on, exit 1) |
