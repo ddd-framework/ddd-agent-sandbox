@@ -234,9 +234,9 @@
             ]
         },
         {
-            "key": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.",
-            "text": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.",
-            "hint": "Shown to the AI agent (and in its tool log) after its 'drive commit' command inside the sandbox: the files were saved in the file drive, but the sandbox did not confirm it in time (%s is the technical reason). Tells it to check with 'drive status' and 'drive diff <path>' before committing again. Keep the commands in backticks and %s untranslated; the emphasis on IS matters.",
+            "key": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). It may still list the changes as uncommitted and the CLI may say nothing changed; check `drive status` and `drive diff PATH` before you commit them again.",
+            "text": "drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). It may still list the changes as uncommitted and the CLI may say nothing changed; check `drive status` and `drive diff PATH` before you commit them again.",
+            "hint": "Shown to the AI agent (and in its tool log) after its 'drive commit' command inside the sandbox: the files were saved in the file drive, but the sandbox did not confirm it in time (%s is the technical reason). It may still list the changes as uncommitted and the CLI may report nothing changed; tells the agent to check with 'drive status' and 'drive diff PATH' before committing again. Keep the commands in backticks and %s untranslated (PATH stands for a file path: keep it as written); the emphasis on IS matters.",
             "origins": [
                 "SandboxDriveWorkspaceStoreService"
             ]

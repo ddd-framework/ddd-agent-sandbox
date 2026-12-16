@@ -231,8 +231,9 @@ class SandboxDriveWorkspaceStoreService extends Service implements SandboxLiveWo
     public const string SPACE_MD_FILES_LINE = 'files: %d · without a `sync: streamed` line below, only small text files and pinned folders are local and the rest is listed in .drive-index (drive get <path>, drive pin <folder>)';
 
     /** @var string A `drive commit` whose commit the drive stored while the sandbox never confirmed the answer (%s: the
-     * code of the last failure) */
-    public const string COMMIT_NOT_CONFIRMED_MESSAGE = 'drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). The sandbox may still list those changes as uncommitted, and the CLI may report that nothing changed; check `drive status` and `drive diff <path>` before you commit them again.';
+     * code of the last failure); a server message, so at most 255 characters and no markup (a host stores it as an app
+     * translation key) */
+    public const string COMMIT_NOT_CONFIRMED_MESSAGE = 'drive commit: the commit IS stored in the drive, but the sandbox did not confirm it (%s). It may still list the changes as uncommitted and the CLI may say nothing changed; check `drive status` and `drive diff PATH` before you commit them again.';
 
     /**
      * @var string The state-note line of own files that are not local: large files, and in a large space every file

@@ -1,6 +1,15 @@
 # Changelog
 
-## x (2026-12-16)
+## Unreleased
+
+- **fix: the "drive commit … did not confirm it" server message fits a translation key.** It was 266 characters long
+  and held `<path>`, so a host could not store it as an app translation key (the key column holds 255; markup is
+  stripped on import). It now reads "… It may still list the changes as uncommitted and the CLI may say nothing
+  changed; check `drive status` and `drive diff PATH` before you commit them again." (244 characters, same meaning).
+  A host that translated the old key translates the new one. A test keeps every server message of the module at 255
+  characters or less and free of markup.
+
+## 3.6.1 (2026-12-16)
 
 - **fix: works beside ddd-agents 3.x.** The Composer `conflict` on `mgamadeus/ddd-agents` is now `<1.0.0 || >=4.0.0`
   (was `>=3.0.0`); `require-dev` and `suggest` name `^3.0` too. ddd-agents 3.0.0 removes the optimisation goals; the
