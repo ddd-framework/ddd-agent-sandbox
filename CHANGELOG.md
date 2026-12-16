@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.2 (2026-12-16)
 
 - **fix: the "drive commit … did not confirm it" server message fits a translation key.** It was 266 characters long
   and held `<path>`, so a host could not store it as an app translation key (the key column holds 255; markup is
