@@ -89,9 +89,9 @@ libraries, file tools — without network and without access to anything but its
   (the sessions get `HTTP(S)_PROXY` of the egress proxy component `deploy/k8s/egress-proxy`, which lets only
   `allowedHosts` through). `check-runner --isolation` probes from inside a throwaway session: empty, without the
   workspace store (`SandboxWorkspacesService::claimThrowawaySession()`), so it works on a drive-backed host without a
-  manifest store. Exit 1 when a session reaches what it must not; a probe that cannot run (no free slot) is reported
-  as `isolation: UNAVAILABLE` with its reason and no exit 1. "does not fit this package or project" means a contract,
-  API, image or capability problem of a pod only.
+  manifest store. Exit 1 when a session reaches what it must not; a probe that cannot run (no free slot, no answer) is
+  reported as `isolation: UNAVAILABLE` with its reason and no exit 1 (JSON `isolationUnavailableReason`). "does not
+  fit this package or project" means a contract, API, image or capability problem of a pod only.
 - **Capacity** — one session per pod; when every pod is busy the idle sessions are released once, then the call is
   refused clearly (no queue).
 

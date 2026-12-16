@@ -210,7 +210,7 @@ metadata:
 
 | Command | Use |
 |---|---|
-| `app:agent-sandbox:check-runner [--isolation] [--format=json]` | deploy check; exit 1 on a problem. "does not fit this package or project" = a contract, API, image or capability problem of a pod; `isolation: a session reached …` = the network is open (exit 1); `isolation: UNAVAILABLE …` = the probe could not run (no free slot), not verified, no exit 1 (JSON `isolationUnavailableReason`) |
+| `app:agent-sandbox:check-runner [--isolation] [--format=json]` | deploy check; exit 1 on a problem. "does not fit this package or project" = a contract, API, image or capability problem of a pod; `isolation: a session reached …` = the network is open (exit 1); `isolation: UNAVAILABLE …` = the probe could not run (no free slot, no answer), not verified, no exit 1 (JSON `isolationUnavailableReason`) |
 | `app:agent-sandbox:sessions` | list; `--sweep` (every minute), `--expire [--dryRun]` (daily), `--offload` (before a rollout), `--release=<key>`, `--release-idle`, `--flush=<key>`, `--bench=N` |
 | `app:agent-sandbox:seed [--dryRun]` | preload folder → store, with the drive store also → library space (every deploy) |
 | `app:agent-sandbox:migrate-to-drive [--workspaceKey] [--dryRun]` | manifest-store workspaces of agent spaces → their own drives (idempotent; a failing workspace is reported as `failed: …` and the run goes on, exit 1) |
@@ -250,7 +250,7 @@ metadata:
 | transfers answer `503 ROUTING_STALE` | the transfer role cannot read the api's bindings feed (`BROKER_API_URL`, NetworkPolicy transfer → broker, the status key) |
 | transfers answer `429 TRANSFER_STREAMS` / `TRANSFER_BUDGET` or are cut | the tenant's transfer budget (`limits.transfer*`) or the replica's `BROKER_TRANSFER_STREAMS_PER_REPLICA`; `sandbox_transfer_*` metrics |
 | `image configuration drift` | rebuild and deploy the project image (`build-image`) |
-| `The object store "sandbox-workspaces" … is not configured` | `PLATFORM_STORAGE_SANDBOX_WORKSPACES_*` |
+| `The object store "sandbox-workspaces" … is not configured` | `PLATFORM_STORAGE_SANDBOX_WORKSPACES_*`; on a drive-backed host from `check-runner --isolation` with "does not fit": a package before 3.6.3 (its probe went through the workspace store), update the package, no store needed |
 | tools answer "sandbox is not enabled" | `AI.Sandbox.runner.enabled` true (a stage file) |
 | admin screen "No sandbox runner is configured" | the runner host of the PHP process serving the admin API |
 | a `shell` start in a large own drive takes thousands of drive calls or minutes, the tenant's request budget runs out ("request budget for this minute is used up"), pictures are missing in /workspace | up to 3.1 a claim read the blob and a restore grant per file (about 2.2 calls per file) and copied every file. Now (ddd-clouddrive 2.3+ with ddd-clouddrive-server 3.4+ for I14B, runner with `lazy`) the grants come in one call (`SandboxDriveWorkspaceStoreService::prefetchRestoreUrls()`) and a large space copies only small text files (`SandboxDriveWorkspaceStoreService::selectLazyOwnPaths()`, `AI.Sandbox.drive.eagerMaxFiles` / `eagerMaxBytes` / `eagerTextFileMaxBytes`); the rest is in `.drive-index`, `drive get <path\|folder>` fetches it. A preparation over `AI.Sandbox.drive.maxDriveRequestsPerPreparation` drive calls stops with the routes it used |
