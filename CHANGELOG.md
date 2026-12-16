@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.3 (2026-12-17)
 
 - **fix: `check-runner --isolation` works on a host without a manifest store.** The probe claimed its throwaway
   session through the workspace store; on a host whose workspaces live in the drive, the probe key is no drive
