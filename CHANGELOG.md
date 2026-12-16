@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **fix: works beside ddd-agents 3.x.** The Composer `conflict` on `mgamadeus/ddd-agents` is now `<1.0.0 || >=4.0.0`
+  (was `>=3.0.0`); `require-dev` and `suggest` name `^3.0` too. ddd-agents 3.0.0 removes the optimisation goals; the
+  sandbox used none of what it removes, its suite passes against it. Host: nothing to change; update ddd-agents and
+  the sandbox in one step.
+- **docs: the PDF skill asks the advisor only when unsure.** `Agent.Sandbox.Pdf` no longer sends the final look of a
+  run on a cheap model to `consultAdvisor` by routine: the model checks the result itself and asks the advisor (rendered
+  pages in `files`) when it is unsure the result is right, as the skill Agent.Advisor of ddd-agents 3.0.0 says. A host
+  override of the skill copies the new sentence.
 - **docs: "file widget" instead of "file card" in the skill `Agent.Sandbox.Documents`.** The tool that shows files to
   the user is named a file widget, as in the agents package's tools and skills; the rule (show early, never show the
   check renders) is unchanged.
