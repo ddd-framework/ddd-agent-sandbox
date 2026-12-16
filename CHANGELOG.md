@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## x (2026-12-16)
 
 - **fix: works beside ddd-agents 3.x.** The Composer `conflict` on `mgamadeus/ddd-agents` is now `<1.0.0 || >=4.0.0`
   (was `>=3.0.0`); `require-dev` and `suggest` name `^3.0` too. ddd-agents 3.0.0 removes the optimisation goals; the
