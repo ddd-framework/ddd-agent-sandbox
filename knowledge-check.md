@@ -1,87 +1,40 @@
-# Knowledge check 3.6.0
+# Knowledge check 3.6.1
 
-Version: 3.6.0
-Since: v3.5.0
+Version: 3.6.1
+Since: v3.6.0
 
 ## Changelog entries
 
-- **fix: a workspace call that times out keeps its claim facts.** — `ddd-module-agent-sandbox-specialist` SKILL.md,
-  row "Session facts of a call (stored)" (reported right after a claim or a restart and again at the call's end, the
-  facts of the whole call each time, a key reported again replaced; the port `SandboxCallSessionFactsListener`, set
-  per call with `SandboxWorkspacesService::setCallSessionFactsListener()`, the package the listener from the start of
-  a workspace call to `finishResponse()`); in this pass the row gains that keeping the facts after a throw needs a
-  ddd-agents after 2.22.0; CHANGELOG › Host / operator (written in this pass); tests
-  `tests/Presentation/SandboxShellSessionMetricsTest.php`
+- **fix: works beside ddd-agents 3.x.** The Composer `conflict` on `mgamadeus/ddd-agents` is now `<1.0.0 || >=4.0.0` (was `>=3.0.0`); `require-dev` and `suggest` name `^3.0` too. ddd-agents 3.0.0 removes the optimisation goals; the sandbox used none of what it removes, its suite passes against it. Host: nothing to change; update ddd-agents and the sandbox in one step. — composer.json (`conflict`, `require-dev`, `suggest`); `ddd-module-agent-sandbox-specialist` SKILL.md, the bullet "ddd-agents and ddd-clouddrive range" and the row "Drive store"; README.md › "Agent part", "Drive store" (list and section), "Long commands as background jobs" (ranges 1.x, 2.x or 3.x)
+- **docs: the PDF skill asks the advisor only when unsure.** `Agent.Sandbox.Pdf` no longer sends the final look of a run on a cheap model to `consultAdvisor` by routine: the model checks the result itself and asks the advisor (rendered pages in `files`) when it is unsure the result is right, as the skill Agent.Advisor of ddd-agents 3.0.0 says. A host override of the skill copies the new sentence. — config/app/AI/Skills/Agent/Sandbox/Pdf.md (the check before done; `consultAdvisor` only when unsure, rendered pages in `files`); the rule itself is the skill Agent.Advisor of ddd-agents 3.0.0
+- **docs: "file widget" instead of "file card" in the skill `Agent.Sandbox.Documents`.** The tool that shows files to the user is named a file widget, as in the agents package's tools and skills; the rule (show early, never show the check renders) is unchanged. — config/app/AI/Skills/Agent/Sandbox/Documents.md ("Show early": a file widget)
 
 ## New symbols
 
-- `SandboxCallSessionFactsListener` (new interface) — skill row "Session facts of a call (stored)", changelog
-- `SandboxWorkspacesService::setCallSessionFactsListener()` — same row, changelog
-
-Not counted by the tool, named anyway: `SandboxShellMCPPackage::noteSessionFactsOfCall()` (the interface's method on
-the package; changelog Host part). Protected, named by the changelog's Host part:
-`SandboxWorkspacesService::announceSessionFactsOfCall()`, `SandboxWorkspacesService::$callSessionFactsListener`,
-`SandboxShellMCPPackage::beginSessionMetricsOfCall()`.
+None: no public symbol is new since v3.6.0.
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked by a session that did not build the change, over `git diff v3.5.0..HEAD` (8d06c76), `## Unreleased`,
-`noteClaimOfCall()`, the restart path and `announceSessionFactsOfCall()` of `SandboxWorkspacesService`, the six
-workspace tools and `finishResponse()` of `SandboxShellMCPPackage`, ddd-agents 2.22.0
-(`AgentToolCallProvenance::reportMetric()`, `ToolCallMetrics::setMetric()` replaces a key) and ddd-agents `main`
-(unreleased: the execution applies the reported metrics in its clean-up, so a throw keeps them).
+Checked over `git diff v3.6.0..HEAD`, `## Unreleased`, the skill `ddd-module-agent-sandbox-specialist`, README.md,
+docs/operations.md and the skill files under `config/app/AI/Skills/Agent/Sandbox/`, against ddd-agents `main` (3.0.0:
+optimisation goals removed, the advisor only when unsure).
 
-- **Version:** 3.6.0, a minor: a new port and public method for hosts.
-- **No breaking change (checked with `git diff v3.5.0 -- src`):** no signature removed or changed; added are the
-  interface, two public methods (one of them the interface's on the package) and three protected members. A host
-  subclass of the package declaring its own `noteSessionFactsOfCall()` with another signature would clash (noted in
-  the Host part).
-- **Changelog Host part (written in this pass):** the entry said "2.22.0 or later" stores the facts after a throw;
-  ddd-agents 2.22.0 applies the metrics only after a call that returns (`applyReportedMetrics()` after the clean-up),
-  so keeping them after a throw needs the ddd-agents release after 2.22.0. Corrected in the entry, the Host part and
-  the skill row.
-- Skills new or updated, their `description` triggers: no new skill; the developer skill's row came with the change,
-  amended here (ddd-agents version); the description already names "sessions are busy or claimed often".
-- References and READMEs: none needed; README and `docs/operations.md` describe neither the metrics nor the listener.
-- Stale knowledge removed: the version statement above; no other document named the old end-only report.
-- Standards (`ddd-standards`): no token, link, secret or setting touched.
-- Trigger questions (a fresh session picks the right skill):
-  - "A shell call timed out after the sandbox claimed a session; why does its tool row still show
-    `sandbox.claimedSession` and `sandbox.claimMs`, and which ddd-agents do I need for that?" →
-    `ddd-module-agent-sandbox-specialist` (row "Session facts of a call (stored)").
-  - "How do I hear the claim and restart facts of a workspace call as they happen, from my own code?" →
-    `ddd-module-agent-sandbox-specialist` (same row: `SandboxCallSessionFactsListener`,
-    `SandboxWorkspacesService::setCallSessionFactsListener()`).
-- Review findings of this pass (reported to the maintainer; the first two fixed after the pass, see "Findings fixed"):
-  - **Listener not removed on a throw (no try/finally):** `finishResponse()` is the only place that removes the
-    listener and clears `$metricsProvenanceOfCall`. A tool that throws leaves the package as the service's listener,
-    pointing at the finished call's provenance; the next workspace tool overwrites it, but a claim in the same process
-    outside a workspace tool (the settled-turn flush, the picture reader, the exec job provider, the eval participant)
-    reports onto the old call's provenance. ddd-agents stores the provenance's metrics object itself on the row
-    (`applyReportedMetrics()` assigns it), so a later save of that row could carry the foreign claim. Not observed
-    end to end; reproduced in a scratch test (a claim after the call reached the old provenance).
-  - **viewWorkspaceImages (new behaviour, counts twice):** it calls `beginSessionMetricsOfCall()` but neither
-    `startCallTimings()` nor `finishResponse()`. In 3.5.0 it reported nothing; now a claim inside it reports through
-    the listener with the previous call's `callClaimMilliseconds` (and restart flag) still added, and the listener stays
-    set after it on every path. Scratch test: a shell call, `callClaimMilliseconds` set to 777, then a view call that
-    claims stored `sandbox.claimMs` 777 on the view's row; `turnEnd` sums both rows, so the earlier claim counts twice.
-    The skill row lists five tools (correct for the end report, not for the listener).
-  - **Listener failure non-fatal:** yes, `announceSessionFactsOfCall()` catches `Throwable` and logs a warning; the
-    end report in `finishResponse()` is not wrapped, but `reportMetric()` does not throw.
-  - **Twice within one call:** no; every report carries the whole call's values and `ToolCallMetrics::setMetric()`
-    replaces a key (2.22.0 and `main`). Parallel calls run in forked children with their own container, so no listener
-    crosses calls there.
-  - Tests of this pass: `vendor/bin/phpunit` 319 tests OK, none skipped (ddd-agents 2.22.0 installed);
-    `ddd-knowledge-check release` OK (2 new symbols, 2 named, 0 findings); `ddd-server-messages build --check` 31
-    server messages, 0 problems.
-
-## Findings fixed (after the pass)
-
-- **Listener not removed on a throw:** every workspace tool ends its session metrics in a `finally`
-  (`SandboxShellMCPPackage::endSessionMetricsOfCall()`: the whole call's facts once more, then the provenance and the
-  service's listener are cleared). Test `SandboxShellSessionMetricsTest::testAToolThatThrowsLetsGoOfTheCallSoAForeignClaimNeverReachesIt`
-  (a tool throws, a foreign claim follows, the old call keeps 0).
-- **viewWorkspaceImages counts twice:** `SandboxShellMCPPackage::beginSessionMetricsOfCall()` empties the call's facts
-  (`startCallTimings()`) for every tool, and the view ends in the same `finally`. Test
-  `SandboxShellSessionMetricsTest::testAViewCallAfterAShellCallReportsOnlyItsOwnClaim` (777 ms left by the shell call
-  never reach the view's row). The skill row now names the six tools and the start / end pair.
+- **Version:** 3.6.1, a patch: the Composer range admits ddd-agents 3.x and two skill texts change; no code and no
+  public symbol change, no breaking change for a host.
+- **Compatibility checked:** the suite (321 unit tests) passes with ddd-agents `main` in `vendor/`; the package names
+  no symbol ddd-agents 3.0.0 removes (`git grep` for the goal classes, the right, the trait, the cost resolver,
+  `FINAL_CHECK_FACT`: no hit). The web package has no peer on `@mgamadeus/ddd-agents`.
+- **Skills new or updated, their `description` triggers:** no new skill; the description of
+  `ddd-module-agent-sandbox-specialist` names no version range and stays valid. Updated: the range bullet and the
+  "Drive store" row of its SKILL.md; the agent skills Agent.Sandbox.Pdf (advisor only when unsure) and
+  Agent.Sandbox.Documents (file widget).
+- **References and READMEs updated:** README.md (the four places that name the ddd-agents range). docs/operations.md
+  keeps its history of earlier ranges (it describes what each older release admitted) and needs no change.
+- **Stale knowledge removed:** no text of the package names ddd-agents "1.x or 2.x" as the whole range any more
+  (outside the changelog), none names a routine final check by the advisor or an optimisation goal.
+- **Standards (`ddd-standards`):** no token, secret or setting change.
+- **Trigger questions (1–2 per feature, a fresh session picks the right skill):**
+  - "Can we update to ddd-agents 3.0 with the sandbox installed, or does Composer refuse?" →
+    `ddd-module-agent-sandbox-specialist` (range bullet: 1.x, 2.x or 3.x; a new major needs a sandbox release).
+  - "When does the agent ask the advisor to look at a PDF it built in the sandbox?" → `ddd-module-agent-sandbox-specialist`
+    (the skill files, Agent.Sandbox.Pdf) and, for the rule, `ddd-module-agents-autonomy-specialist` of ddd-agents.
