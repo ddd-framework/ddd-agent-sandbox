@@ -1,40 +1,41 @@
-# Knowledge check 3.6.1
+# Knowledge check 3.6.2
 
-Version: 3.6.1
-Since: v3.6.0
+Version: 3.6.2
+Since: v3.6.1
 
 ## Changelog entries
 
-- **fix: works beside ddd-agents 3.x.** The Composer `conflict` on `mgamadeus/ddd-agents` is now `<1.0.0 || >=4.0.0` (was `>=3.0.0`); `require-dev` and `suggest` name `^3.0` too. ddd-agents 3.0.0 removes the optimisation goals; the sandbox used none of what it removes, its suite passes against it. Host: nothing to change; update ddd-agents and the sandbox in one step. — composer.json (`conflict`, `require-dev`, `suggest`); `ddd-module-agent-sandbox-specialist` SKILL.md, the bullet "ddd-agents and ddd-clouddrive range" and the row "Drive store"; README.md › "Agent part", "Drive store" (list and section), "Long commands as background jobs" (ranges 1.x, 2.x or 3.x)
-- **docs: the PDF skill asks the advisor only when unsure.** `Agent.Sandbox.Pdf` no longer sends the final look of a run on a cheap model to `consultAdvisor` by routine: the model checks the result itself and asks the advisor (rendered pages in `files`) when it is unsure the result is right, as the skill Agent.Advisor of ddd-agents 3.0.0 says. A host override of the skill copies the new sentence. — config/app/AI/Skills/Agent/Sandbox/Pdf.md (the check before done; `consultAdvisor` only when unsure, rendered pages in `files`); the rule itself is the skill Agent.Advisor of ddd-agents 3.0.0
-- **docs: "file widget" instead of "file card" in the skill `Agent.Sandbox.Documents`.** The tool that shows files to the user is named a file widget, as in the agents package's tools and skills; the rule (show early, never show the check renders) is unchanged. — config/app/AI/Skills/Agent/Sandbox/Documents.md ("Show early": a file widget)
+- **fix: the "drive commit … did not confirm it" server message fits a translation key.** It was 266 characters long and held `<path>`, so a host could not store it as an app translation key (the key column holds 255; markup is stripped on import). It now reads "… It may still list the changes as uncommitted and the CLI may say nothing changed; check `drive status` and `drive diff PATH` before you commit them again." (244 characters, same meaning). A host that translated the old key translates the new one. A test keeps every server message of the module at 255 characters or less and free of markup; `ddd-server-messages build --check` of mgamadeus/ddd 4.7.2 refuses the old text as well, so the module's CI stays green on that Core version only with this fix. — README.md › "Server messages (text export)" (a message holds at most 255 characters and no markup, the Core check and the module's test; this pass); the docblock of `SandboxDriveWorkspaceStoreService::COMMIT_NOT_CONFIRMED_MESSAGE` (a server message, at most 255 characters, no markup); `tests/Config/ServerMessagesStorableAsTranslationKeysTest.php`; `i18n/server-messages.json` (key, text and hint of the new message)
 
 ## New symbols
 
-None: no public symbol is new since v3.6.0.
+None: no public symbol is new since v3.6.1 (`COMMIT_NOT_CONFIRMED_MESSAGE` existed; only its text changed).
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-Checked over `git diff v3.6.0..HEAD`, `## Unreleased`, the skill `ddd-module-agent-sandbox-specialist`, README.md,
-docs/operations.md and the skill files under `config/app/AI/Skills/Agent/Sandbox/`, against ddd-agents `main` (3.0.0:
-optimisation goals removed, the advisor only when unsure).
+- Checked by: a fresh session that did not build the change. `git log v3.6.1..HEAD`: `8bce155` fix (message, manifest,
+  test, CHANGELOG). Read the `## Unreleased` entry and the net diff.
+- Verified against code: the new text is 244 characters, holds no markup (`PATH` instead of `<path>`), keeps every part
+  the old one had (stored in the drive, not confirmed with the code `%s`, may list as uncommitted, CLI may say nothing
+  changed, `drive status` / `drive diff`); the existing test in `SandboxDriveWorkspaceStoreTest` still matches its
+  first sentence. Other texts with `<path>` (`CONFLICT_HINT`, refused lines) are model-facing, not in the server-message
+  manifest, and stay.
+- Skills new or updated, their `description` triggers: none needed; `ddd-module-agent-sandbox-specialist` never quoted
+  the message, and its troubleshooting rows for `drive commit` still hold. A session whose CI fails on the check is
+  routed by Core's `ddd-composer-update-version` (trigger "the knowledge or server-messages check fails").
+- References and READMEs updated: README › "Server messages (text export)" (the 255-character and markup limits, which
+  Core version refuses them, the module's test; gap fixed in this pass).
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): the old 266-character
+  text is gone from source, manifest and tests; no skill, README or runner doc quoted it. CHANGELOG heading of the
+  previous release checked: `## 3.6.1 (2026-12-16)` on main (the tag v3.6.1 itself carries the placeholder heading
+  `## x (2026-12-16)`; tags are not moved, main is correct).
+- Standards (`ddd-standards`): no token, signed link, secret, setting or env variable added.
 
-- **Version:** 3.6.1, a patch: the Composer range admits ddd-agents 3.x and two skill texts change; no code and no
-  public symbol change, no breaking change for a host.
-- **Compatibility checked:** the suite (321 unit tests) passes with ddd-agents `main` in `vendor/`; the package names
-  no symbol ddd-agents 3.0.0 removes (`git grep` for the goal classes, the right, the trait, the cost resolver,
-  `FINAL_CHECK_FACT`: no hit). The web package has no peer on `@mgamadeus/ddd-agents`.
-- **Skills new or updated, their `description` triggers:** no new skill; the description of
-  `ddd-module-agent-sandbox-specialist` names no version range and stays valid. Updated: the range bullet and the
-  "Drive store" row of its SKILL.md; the agent skills Agent.Sandbox.Pdf (advisor only when unsure) and
-  Agent.Sandbox.Documents (file widget).
-- **References and READMEs updated:** README.md (the four places that name the ddd-agents range). docs/operations.md
-  keeps its history of earlier ranges (it describes what each older release admitted) and needs no change.
-- **Stale knowledge removed:** no text of the package names ddd-agents "1.x or 2.x" as the whole range any more
-  (outside the changelog), none names a routine final check by the advisor or an optimisation goal.
-- **Standards (`ddd-standards`):** no token, secret or setting change.
-- **Trigger questions (1–2 per feature, a fresh session picks the right skill):**
-  - "Can we update to ddd-agents 3.0 with the sandbox installed, or does Composer refuse?" →
-    `ddd-module-agent-sandbox-specialist` (range bullet: 1.x, 2.x or 3.x; a new major needs a sandbox release).
-  - "When does the agent ask the advisor to look at a PDF it built in the sandbox?" → `ddd-module-agent-sandbox-specialist`
-    (the skill files, Agent.Sandbox.Pdf) and, for the rule, `ddd-module-agents-autonomy-specialist` of ddd-agents.
+## Trigger questions
+
+A session given only the skill descriptions; the skill it picked:
+
+| Question | Picked | Expected |
+|---|---|---|
+| The host's text export drops the sandbox's "drive commit … did not confirm it" message because the key is too long; which sandbox version fixes it? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
+| `ddd-server-messages build --check` fails in the sandbox CI with "markup in a message"; what do I change? | ddd-composer-update-version | ddd-composer-update-version |

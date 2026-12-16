@@ -7,7 +7,8 @@
   stripped on import). It now reads "… It may still list the changes as uncommitted and the CLI may say nothing
   changed; check `drive status` and `drive diff PATH` before you commit them again." (244 characters, same meaning).
   A host that translated the old key translates the new one. A test keeps every server message of the module at 255
-  characters or less and free of markup.
+  characters or less and free of markup; `ddd-server-messages build --check` of mgamadeus/ddd 4.7.2 refuses the old
+  text as well, so the module's CI stays green on that Core version only with this fix.
 
 ## 3.6.1 (2026-12-16)
 

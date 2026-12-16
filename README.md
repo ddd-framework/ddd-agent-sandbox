@@ -409,7 +409,9 @@ documents parsed inside the sandbox, files served as untrusted content); raw sin
 constants, refusal reasons), each with a hint for translators. A host merges it into its text export with
 `vendor/bin/ddd-server-messages collect` (mgamadeus/ddd >= 3.42) and never prunes a key a package lists. After changing
 a message: `php vendor/bin/ddd-server-messages build`, write the hint of a new key (at least 40 characters); CI runs
-`build --check`.
+`build --check`. A host stores each message as an app translation key, so a message holds at most 255 characters and
+no markup (`PATH` or a `%s` value instead of `<path>`): `build --check` of mgamadeus/ddd 4.7.2 or later refuses both,
+and `tests/Config/ServerMessagesStorableAsTranslationKeysTest.php` checks every message of the manifest.
 
 ## License
 
