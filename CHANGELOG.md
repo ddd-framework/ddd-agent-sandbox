@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.4 (2026-12-21)
 
 - **fix: the write and edit tools name the file by its absolute path.** `writeWorkspaceFile` answered `wrote
   work/a.py` while the shell starts in `work/<conversation>/`; a model read the path against that folder and ran

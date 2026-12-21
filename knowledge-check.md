@@ -1,47 +1,40 @@
-# Knowledge check 3.6.3
+# Knowledge check 3.6.4
 
-Version: 3.6.3
-Since: v3.6.2
+Version: 3.6.4
+Since: v3.6.3
 
 ## Changelog entries
 
-- **fix: `check-runner --isolation` works on a host without a manifest store.** The probe claimed its throwaway session through the workspace store; on a host whose workspaces live in the drive, the probe key is no drive workspace, so the claim fell through to the manifest store and failed with "The object store "sandbox-workspaces" of the sandbox workspaces is not configured", and the check then printed "does not fit this package or project" with exit 1 although service and pool were fine. The probe now claims an empty session without the workspace store (`SandboxWorkspacesService::claimThrowawaySession()`, `runCommandInThrowawaySession()`, `releaseThrowawaySession()`): no restore, no preload, no save, the session is released afterwards. "does not fit" is printed only for a contract, API, image or capability problem of a pod; a session that reaches the network says so ("the network isolation does not hold as configured", exit 1); a probe that cannot run (no free slot, no answer) is `isolation: UNAVAILABLE, the probe session could not run: <reason>` without exit 1 (JSON `isolationUnavailableReason`). Host: nothing to change. — `ddd-module-agent-sandbox-specialist` › rule "Network is off by default" (the probe runs in an empty throwaway session without the workspace store, the three `SandboxWorkspacesService` methods), › commands table row `app:agent-sandbox:check-runner` (what "does not fit", `isolation: a session reached …` and `isolation: UNAVAILABLE …` mean, exit codes, JSON `isolationUnavailableReason`), › troubleshooting row `The object store "sandbox-workspaces" … is not configured` (on a drive-backed host from `check-runner --isolation`: a package before 3.6.3; this pass); README.md › "Network" (same, JSON field and "no answer" added in this pass); the class docblock of `SandboxCheckRunner` and the docblocks of the three new methods; `tests/Symfony/Commands/SandboxCheckRunnerIsolationTest.php`
+- **fix: the write and edit tools name the file by its absolute path.** `writeWorkspaceFile` answered `wrote work/a.py` while the shell starts in `work/<conversation>/`; a model read the path against that folder and ran `python3 /workspace/work/<conversation>/a.py`, which failed. The answers now read `wrote /workspace/work/a.py` and `edited /workspace/…` (`SandboxShellMCPPackage::buildAbsoluteWorkspacePath()`), and a file written below `work/` but outside the shell's folder gets the line `the shell starts in /workspace/work/<conversation>/, not here: name this file in the shell as /workspace/work/a.py` (`SandboxShellMCPPackage::buildShellFolderHint()`; not for a shell that starts in `/workspace`, a call without a conversation). Host: nothing to change. — `ddd-module-agent-sandbox-specialist` › session rules, the line "The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`" (the absolute answers of `writeWorkspaceFile` / `editWorkspaceFile`, the shell-folder line and when it is left out; the exception for a shell that starts in `/workspace` added in this pass); the docblocks of `SandboxShellMCPPackage::buildAbsoluteWorkspacePath()` and `SandboxShellMCPPackage::buildShellFolderHint()`; the `shell` tool description (already told the model to name workspace files as `/workspace/<path>`); `tests/Presentation/SandboxShellMCPPackageTest.php`
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `SandboxWorkspacesService::claimThrowawaySession()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxWorkspacesService::releaseThrowawaySession()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxWorkspacesService::runCommandInThrowawaySession()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxShellMCPPackage::buildAbsoluteWorkspacePath()` | src/Presentation/Mcp/Client/Sandbox/SandboxShellMCPPackage.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxShellMCPPackage::buildShellFolderHint()` | src/Presentation/Mcp/Client/Sandbox/SandboxShellMCPPackage.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Checked by: a fresh session that did not build the change. `git log v3.6.2..HEAD`: `3c2487e` fix (command, service
-  methods, test fakes, test, skill, README, CHANGELOG). Read the `## Unreleased` entry and the net diff.
-- Verified against code: `probeIsolation()` claims through `SandboxWorkspacesService::claimThrowawaySession()` (rules
-  of the key, `claimOnAnyRunner()` without preload, `ConflictException` with `ALL_SLOTS_BUSY_MESSAGE` when no runner has
-  room), runs each probe in the files shell and releases the session in `finally`; nothing reads or writes the
-  workspace store. A failure before any probe reached is rethrown and becomes `isolationUnavailableReason` (warning,
-  exit 0); a failure after a probe reached keeps the reached finding (exit 1). The "does not fit" line now depends on
-  the pod checks only; an isolation finding prints its own line. `getSandboxRunnerClientService()` is a protected hook
-  (the tests override it), not public surface.
+- Checked by: a fresh session that did not build the change. `git log v3.6.3..HEAD`: `08d4e7c` fix (MCP package,
+  test, skill, CHANGELOG). Read the `## Unreleased` entry and the net diff.
+- Verified against code: `writeWorkspaceFile` answers `wrote /workspace/<path> · …` and adds the shell-folder line
+  after it; `editWorkspaceFile` answers `edited /workspace/<path> · lines …` (no shell-folder line, as the changelog
+  says). The shell's start folder comes from `SandboxWorkspacesService::prepareWorkDirectory()`: `work/<key>/` only
+  for a real conversation key of `[A-Za-z0-9._-]`; a call without a conversation (`harness`) or another key starts in
+  `/workspace`. The change gave those calls the line "the shell starts in /workspace/work/harness/" although their
+  shell is in `/workspace`: fixed in this pass (`buildShellFolderHint()` answers null for them, test cases added).
 - Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` updated with the change
-  (network rule, commands row); this pass widened the commands row to "no free slot, no answer" (the code also
-  reports a probe without an answer as UNAVAILABLE) and added the old-package cause to the troubleshooting row of the
-  "sandbox-workspaces … is not configured" error. The description already carries "check-runner fails" and "network";
-  it is at about 1,020 characters, so nothing was added.
-- References and READMEs updated: README.md › "Network" (with the change; this pass added "no answer" and the JSON
-  field `isolationUnavailableReason`).
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): no text left that
-  says the probe goes through the workspace store or deletes a probe workspace (`deleteWorkspace` of the probe key is
-  gone from the command; the old line "the probe session failed: …" as an isolation problem is gone from code and
-  docs). docs/operations.md and runner/README.md name `check-runner` only for contract checks, which still hold.
-  No other package documents the probe. CHANGELOG heading of the previous release checked: `## 3.6.2 (2026-12-16)`.
+  (session rule on the start folder); this pass added the exception for a shell that starts in `/workspace`. The
+  description already routes "sandbox file tools" / workspace questions here; nothing added (it is near the limit).
+- References and READMEs updated: none needed. README.md names the tools only; runner/README.md and docs/ describe
+  no answer text of the file tools.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): no text says the
+  file tools answer a relative path. The tool docblocks of `writeWorkspaceFile` / `editWorkspaceFile` take paths
+  relative to `/workspace` (input unchanged); the `shell` docblock already says to name workspace files as
+  `/workspace/<path>`. The state note "Your shell starts in work/<conversation>/" stays relative on purpose (a
+  folder, not a file to call). CHANGELOG heading of the previous release checked: `## 3.6.3 (2026-12-17)`.
 - Standards (`ddd-standards`): no token, signed link, secret, setting or env variable added.
-- Convention note (not a knowledge gap): `SandboxWorkspacesService::runCommandInThrowawaySession()` returns the
-  runner's exec answer as `array<string, mixed>`, the same shape `SandboxCommandRun::$execAnswer` already carries; a
-  typed value object for the exec answer would be a separate change.
 
 ## Trigger questions
 
@@ -49,5 +42,5 @@ A session given only the skill descriptions; the skill it picked:
 
 | Question | Picked | Expected |
 |---|---|---|
-| `app:agent-sandbox:check-runner --isolation` prints "does not fit this package or project" on a host whose workspaces live in the drive, although service and pools are fine; what is wrong? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
-| The deploy check shows `isolation: UNAVAILABLE, the probe session could not run` and exits 0; is the sandbox network open? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
+| The agent wrote `work/a.py` with writeWorkspaceFile and then ran `python3 a.py` in the sandbox shell, which failed with "No such file"; why, and what does the tool answer tell it? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
+| Why does the answer of editWorkspaceFile now say `edited /workspace/…` instead of the path the agent passed? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
