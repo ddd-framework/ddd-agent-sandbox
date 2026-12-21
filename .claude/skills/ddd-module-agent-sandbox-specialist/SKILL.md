@@ -209,7 +209,11 @@ metadata:
   `writeWorkspaceFile` and `editWorkspaceFile` take the alias `work/conversation/<name>`
   (`SandboxShellMCPPackage::CONVERSATION_FOLDER_ALIAS`), resolved to the conversation's folder
   (`SandboxShellMCPPackage::resolveConversationFolderAlias()`; /workspace for a shell that starts there): the model
-  needs no id and never guesses one from a location or space id of its context.
+  needs no id and never guesses one from a location or space id of its context. The alias alone (no file name) is
+  refused, the resolved path is checked like any path (a connected-drive path behind it is refused), a real folder
+  `work/conversation/` is reached through the shell only. `viewWorkspaceImages`, `searchWorkspaceFiles` and the shell
+  do not take the alias (`/workspace/work/conversation/x` does not exist there): skills and tool help name the real
+  folder for them.
 - Connected drives (`external/<id>`, ddd-clouddrive's external mounts) are never mirrored. The file tools refuse such
   a path and a failed command that misses one gets the route into the own drive (`copyFiles {"paths":
   ["external/<id>"], "to": "inbox/<task>"}`, the copy then below `/workspace/inbox/<task>/`;

@@ -28,10 +28,11 @@ Your workspace is a Linux computer at `/workspace`: short steps, look at results
   folder. A helper script goes to your conversation folder, which `readWorkspaceFile`, `writeWorkspaceFile` and
   `editWorkspaceFile` name `work/conversation/` without an id: `writeWorkspaceFile {"path":
   "work/conversation/build.py"}`; the answer names the real path (`/workspace/work/conversation-<id>/build.py`). Then
-  in the shell `python3 build.py` (from the start folder) or that absolute path. Never guess the id from another id
-  of the context (a location, a space), never a file directly in `work/`. In a
-  script, name files outside that folder absolutely (`/workspace/out/…`): a relative `out/…` lands in the
-  conversation folder.
+  in the shell `python3 build.py` (from the start folder) or that real path. Only these three tools take
+  `work/conversation/`: the shell, `viewWorkspaceImages` and `searchWorkspaceFiles` need the real folder name (the
+  answer or the workspace state names it). Never guess the id from another id of the context (a location, a space),
+  never a file directly in `work/`. In a script, name files outside that folder absolutely (`/workspace/out/…`): a
+  relative `out/…` lands in the conversation folder.
 
 Rules
 

@@ -10,8 +10,8 @@ description: >-
 ---
 # Presentation (pptx)
 
-Recipe (one script in your conversation folder `work/conversation-<id>/`; a kit's deck functions replace the plain
-python-pptx calls):
+Recipe (one script in your conversation folder `work/conversation-<id>/`, written as `work/conversation/deck.py`; a
+kit's deck functions replace the plain python-pptx calls):
 
 ```python
 from pptx import Presentation

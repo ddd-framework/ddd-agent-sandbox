@@ -12,8 +12,8 @@ description: >-
 Start from the kit's example report when `$SANDBOX_PRELOAD` has one, never from scratch:
 
 1. Figures from the tool results into a script, never estimated.
-2. Charts: a matplotlib script in your conversation folder (`work/conversation-<id>/`, the shell's start folder)
-   writes PNGs next to it.
+2. Charts: a matplotlib script in your conversation folder (`work/conversation-<id>/`, the shell's start folder;
+   written as `work/conversation/charts.py`) writes PNGs next to it.
 3. Copy the example `.typ` to `report.typ` in that folder (or write a short one: title, key figures, chart, table,
    conclusion); every figure in the user's number format. Paths in the `.typ` are relative to its folder
    (`image("chart.png")`); a file elsewhere in the workspace starts with `/` from the root `/workspace`

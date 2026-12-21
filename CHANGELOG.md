@@ -9,7 +9,11 @@
   resolve it to the conversation's folder (`SandboxShellMCPPackage::resolveConversationFolderAlias()`; for a shell
   that starts in /workspace, to /workspace); the answer names the real path. `Agent.Sandbox.Shell` teaches the alias.
   One rule decides whether a conversation has its own folder: `SandboxWorkspacesService::hasWorkDirectoryOfConversation()`.
-  A real folder named `work/conversation/` in a workspace is reached through the shell only. Host: nothing to change.
+  The alias alone (no file name) is refused; the resolved path is checked like any other path. `viewWorkspaceImages`,
+  `searchWorkspaceFiles` and the shell do not take the alias: the tool help of the file tools, the `path` documentation
+  of their request DTOs and `Agent.Sandbox.Documents`, `Agent.Sandbox.Pdf`, `Agent.Sandbox.Pptx` say which name goes
+  where. A real folder named `work/conversation/` in a workspace is reached through the shell only. A host that
+  overrides one of these skills compares its copy. Host: nothing else to change.
 
 ## 3.6.4 (2026-12-21)
 

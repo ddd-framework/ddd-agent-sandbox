@@ -10,7 +10,7 @@ use DDD\Presentation\Base\OpenApi\Attributes\Parameter;
 /** One exact replacement in a workspace text file. */
 class EditWorkspaceFileRequestDto extends RequestDto
 {
-    /** @var string|null Path relative to /workspace (required) */
+    /** @var string|null Path relative to /workspace (required); a file of your conversation folder: work/conversation/<name> */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $path = null;
 

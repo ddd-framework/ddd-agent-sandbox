@@ -10,7 +10,7 @@ use DDD\Presentation\Base\OpenApi\Attributes\Parameter;
 /** A window of one workspace file. */
 class ReadWorkspaceFileRequestDto extends RequestDto
 {
-    /** @var string|null Path relative to /workspace (required), e.g. out/report.xlsx */
+    /** @var string|null Path relative to /workspace (required), e.g. out/report.xlsx; a file of your conversation folder: work/conversation/<name> */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $path = null;
 

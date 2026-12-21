@@ -10,7 +10,7 @@ use DDD\Presentation\Base\Dtos\RequestDto;
 /** A whole text file to write into the workspace. */
 class WriteWorkspaceFileRequestDto extends RequestDto
 {
-    /** @var string|null Path relative to /workspace (required); parent folders are created */
+    /** @var string|null Path relative to /workspace (required); parent folders are created; a file of your conversation folder: work/conversation/<name> */
     #[Parameter(in: Parameter::BODY, required: false)]
     public ?string $path = null;
 

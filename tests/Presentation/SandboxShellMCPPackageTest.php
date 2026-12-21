@@ -105,4 +105,25 @@ class SandboxShellMCPPackageTest extends TestCase
         self::assertSame('work/conversations/a.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversations/a.py', 'conversation-7'));
         self::assertSame('out/report.xlsx', SandboxShellMCPPackage::resolveConversationFolderAlias('out/report.xlsx', 'conversation-7'));
     }
+
+    public function testTheConversationFolderAliasOfACallNamesAFileAndIsCheckedLikeAnyPath(): void
+    {
+        $resolveMethod = new ReflectionMethod(SandboxShellMCPPackage::class, 'resolveConversationFolderAliasOfCall');
+        $sandboxShellMCPPackage = new SandboxShellMCPPackage();
+        self::assertSame('work/conversation-7/build.py', $resolveMethod->invoke($sandboxShellMCPPackage, 'work/conversation/build.py', 'conversation-7', 'writeWorkspaceFile'));
+        foreach (['conversation-7', SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION] as $conversationKey) {
+            try {
+                $resolveMethod->invoke($sandboxShellMCPPackage, 'work/conversation', $conversationKey, 'writeWorkspaceFile');
+                self::fail('the alias alone names no file');
+            } catch (BadRequestException $badRequestException) {
+                self::assertStringContainsString('work/conversation/build.py', $badRequestException->getMessage());
+            }
+        }
+        try {
+            $resolveMethod->invoke($sandboxShellMCPPackage, 'work/conversation/external/42/a.pdf', SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION, 'readWorkspaceFile');
+            self::fail('for a shell in /workspace the alias resolves to a file of a connected drive');
+        } catch (BadRequestException $badRequestException) {
+            self::assertStringContainsString('copyFiles', $badRequestException->getMessage());
+        }
+    }
 }
