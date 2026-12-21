@@ -204,7 +204,12 @@ metadata:
   conversation). The state note names the start folder and how the file tools name a file in it (`Your shell starts
   in work/<conversation>/ (…); paths below and the paths of the file tools are relative to /workspace (a file of this
   folder: work/<conversation>/<name>)`); for a key no work folder is made for (`prepareWorkDirectory()` accepts
-  `[A-Za-z0-9._-]` only) it says `Your shell starts in /workspace`.
+  `[A-Za-z0-9._-]` only, `SandboxWorkspacesService::hasWorkDirectoryOfConversation()`) it says `Your shell starts in
+  /workspace`. Before that note reaches the model (its first workspace call), `readWorkspaceFile`,
+  `writeWorkspaceFile` and `editWorkspaceFile` take the alias `work/conversation/<name>`
+  (`SandboxShellMCPPackage::CONVERSATION_FOLDER_ALIAS`), resolved to the conversation's folder
+  (`SandboxShellMCPPackage::resolveConversationFolderAlias()`; /workspace for a shell that starts there): the model
+  needs no id and never guesses one from a location or space id of its context.
 - Connected drives (`external/<id>`, ddd-clouddrive's external mounts) are never mirrored. The file tools refuse such
   a path and a failed command that misses one gets the route into the own drive (`copyFiles {"paths":
   ["external/<id>"], "to": "inbox/<task>"}`, the copy then below `/workspace/inbox/<task>/`;

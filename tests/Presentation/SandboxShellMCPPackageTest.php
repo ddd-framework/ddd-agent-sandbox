@@ -94,4 +94,15 @@ class SandboxShellMCPPackageTest extends TestCase
         self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION), 'without a conversation the shell starts in /workspace');
         self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', 'a b'), 'a key the work folder is not made for: the shell starts in /workspace');
     }
+
+    public function testConversationFolderAliasResolvesToTheRealFolder(): void
+    {
+        self::assertSame('work/conversation-7/build.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversation/build.py', 'conversation-7'));
+        self::assertSame('work/conversation-7/lib/a.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversation/lib/a.py', 'conversation-7'));
+        self::assertSame('work/conversation-7', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversation', 'conversation-7'));
+        self::assertSame('build.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversation/build.py', 'harness'), 'a shell that starts in /workspace');
+        self::assertSame('work/conversation-12/build.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversation-12/build.py', 'conversation-7'), 'a real folder stays');
+        self::assertSame('work/conversations/a.py', SandboxShellMCPPackage::resolveConversationFolderAlias('work/conversations/a.py', 'conversation-7'));
+        self::assertSame('out/report.xlsx', SandboxShellMCPPackage::resolveConversationFolderAlias('out/report.xlsx', 'conversation-7'));
+    }
 }

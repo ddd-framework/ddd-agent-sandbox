@@ -25,9 +25,11 @@ Your workspace is a Linux computer at `/workspace`: short steps, look at results
   copy it without line numbers). Change xlsx/docx with a script, never by hand.
 - Paths: the file tools (`writeWorkspaceFile`, `editWorkspaceFile`, `readWorkspaceFile`, `viewWorkspaceImages`,
   `searchWorkspaceFiles`) take paths relative to /workspace (or `/workspace/<path>`), NOT to the shell's start
-  folder. A helper script goes to your conversation folder:
-  `writeWorkspaceFile {"path": "work/conversation-<id>/build.py"}`, then in the shell `python3 build.py` (from the
-  start folder) or `python3 /workspace/work/conversation-<id>/build.py`. Never a file directly in `work/`. In a
+  folder. A helper script goes to your conversation folder, which `readWorkspaceFile`, `writeWorkspaceFile` and
+  `editWorkspaceFile` name `work/conversation/` without an id: `writeWorkspaceFile {"path":
+  "work/conversation/build.py"}`; the answer names the real path (`/workspace/work/conversation-<id>/build.py`). Then
+  in the shell `python3 build.py` (from the start folder) or that absolute path. Never guess the id from another id
+  of the context (a location, a space), never a file directly in `work/`. In a
   script, name files outside that folder absolutely (`/workspace/out/…`): a relative `out/…` lands in the
   conversation folder.
 

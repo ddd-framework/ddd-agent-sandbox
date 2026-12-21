@@ -1411,7 +1411,7 @@ class SandboxWorkspacesService extends Service
      */
     protected function buildShellStartStateLine(string $conversationKey, string $keptText): string
     {
-        if (preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) !== 1 || $conversationKey === static::CONVERSATION_KEY_WITHOUT_CONVERSATION) {
+        if (!static::hasWorkDirectoryOfConversation($conversationKey)) {
             return 'Your shell starts in /workspace; paths below and the paths of the file tools are relative to /workspace.';
         }
         $workDirectory = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);
@@ -2853,6 +2853,20 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
+     * Pure (unit tested): whether the shell of a conversation key starts in its own folder `work/<conversationKey>/`.
+     * False for a call without a conversation and for a key with other characters than `[A-Za-z0-9._-]`: that shell
+     * starts in /workspace.
+     *
+     * @param string $conversationKey
+     * @return bool
+     */
+    public static function hasWorkDirectoryOfConversation(string $conversationKey): bool
+    {
+        return $conversationKey !== static::CONVERSATION_KEY_WITHOUT_CONVERSATION
+            && preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) === 1;
+    }
+
+    /**
      * The cwd a conversation's shell starts in: its scratch folder `work/<conversationKey>/` (created when missing);
      * `/workspace` for a call without a conversation.
      *
@@ -2863,7 +2877,7 @@ class SandboxWorkspacesService extends Service
      */
     protected function prepareWorkDirectory(SandboxSession $sandboxSession, string $conversationKey): string
     {
-        if ($conversationKey === static::CONVERSATION_KEY_WITHOUT_CONVERSATION || preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) !== 1) {
+        if (!static::hasWorkDirectoryOfConversation($conversationKey)) {
             return '/workspace';
         }
         $workDirectory = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);

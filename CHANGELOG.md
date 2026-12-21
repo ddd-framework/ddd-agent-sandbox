@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **feat: the file tools name the conversation folder without its id.** The real folder (`work/conversation-<id>/`)
+  reached the model only with the workspace state, after its first workspace call; a model that wrote first guessed
+  the id from another id of its context and made a stray folder. `readWorkspaceFile`, `writeWorkspaceFile` and
+  `editWorkspaceFile` now take `work/conversation/<name>` (`SandboxShellMCPPackage::CONVERSATION_FOLDER_ALIAS`) and
+  resolve it to the conversation's folder (`SandboxShellMCPPackage::resolveConversationFolderAlias()`; for a shell
+  that starts in /workspace, to /workspace); the answer names the real path. `Agent.Sandbox.Shell` teaches the alias.
+  One rule decides whether a conversation has its own folder: `SandboxWorkspacesService::hasWorkDirectoryOfConversation()`.
+  A real folder named `work/conversation/` in a workspace is reached through the shell only. Host: nothing to change.
+
 ## 3.6.4 (2026-12-21)
 
 - **fix: the workspace skills name the conversation folder, not a bare `work/`.** `Agent.Sandbox.Shell` said

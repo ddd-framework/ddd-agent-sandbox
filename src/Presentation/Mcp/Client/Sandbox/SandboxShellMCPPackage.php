@@ -136,6 +136,12 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     /** @var int The most characters of output a state check reads from fields.output */
     public const int OUTPUT_FIELD_CHARACTERS = 4000;
 
+    /**
+     * The alias of the conversation's folder in the file tools: `work/conversation/<name>` is `work/<conversationKey>/<name>`
+     * ({@see resolveConversationFolderAlias()}).
+     */
+    public const string CONVERSATION_FOLDER_ALIAS = 'work/conversation';
+
     /** @var string The sandbox runner's own folder in the workspace (logs, output), never shown */
     public const string RUNNER_FOLDER = '.runner';
 
@@ -1020,7 +1026,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
             $startedAt = hrtime(true);
             $sandboxWorkspacesService->startCallTimings();
-            $relativePath = $this->normalizePath($requestDto->path, 'readWorkspaceFile');
+            $relativePath = $this->resolveConversationFolderAliasOfCall($this->normalizePath($requestDto->path, 'readWorkspaceFile'), $conversationKey);
             $offset = max(1, $requestDto->offset ?? 1);
             $limit = max(1, min(static::MAX_READ_LINES, $requestDto->limit ?? static::DEFAULT_READ_LINES));
             $runnerFilePath = static::findRunnerFilePath($relativePath);
@@ -1219,7 +1225,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
             $startedAt = hrtime(true);
             $sandboxWorkspacesService->startCallTimings();
-            $relativePath = $this->normalizePath($requestDto->path, 'writeWorkspaceFile');
+            $relativePath = $this->resolveConversationFolderAliasOfCall($this->normalizePath($requestDto->path, 'writeWorkspaceFile'), $conversationKey);
             $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
             $content = $requestDto->content;
             if ($content === null) {
@@ -1270,7 +1276,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $conversationKey = $this->getSandboxAgentWorkspaceKeysService()->resolveConversationKeyOfCall($agentToolCallProvenance);
             $startedAt = hrtime(true);
             $sandboxWorkspacesService->startCallTimings();
-            $relativePath = $this->normalizePath($requestDto->path, 'editWorkspaceFile');
+            $relativePath = $this->resolveConversationFolderAliasOfCall($this->normalizePath($requestDto->path, 'editWorkspaceFile'), $conversationKey);
             $this->beginOutcomeOfCall($agentToolCallProvenance, $relativePath);
             $oldText = (string)$requestDto->oldText;
             $newText = (string)$requestDto->newText;
@@ -2081,6 +2087,46 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     }
 
     /**
+     * Pure (unit tested): a path of the file tools with the alias of the conversation folder
+     * ({@see CONVERSATION_FOLDER_ALIAS}, `work/conversation/<name>`) as the real folder `work/<conversationKey>/<name>`,
+     * so a model never has to know the conversation's id. For a shell that starts in /workspace the alias names
+     * /workspace itself. Any other path is returned unchanged.
+     *
+     * @param string $relativePath relative to /workspace, normalized
+     * @param string $conversationKey the conversation of the shell
+     * @return string relative to /workspace
+     */
+    public static function resolveConversationFolderAlias(string $relativePath, string $conversationKey): string
+    {
+        if ($relativePath !== static::CONVERSATION_FOLDER_ALIAS && !str_starts_with($relativePath, static::CONVERSATION_FOLDER_ALIAS . '/')) {
+            return $relativePath;
+        }
+        $rest = ltrim(substr($relativePath, strlen(static::CONVERSATION_FOLDER_ALIAS)), '/');
+        if (!SandboxWorkspacesService::hasWorkDirectoryOfConversation($conversationKey)) {
+            return $rest;
+        }
+        $workDirectory = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);
+        return $rest === '' ? $workDirectory : $workDirectory . '/' . $rest;
+    }
+
+    /**
+     * {@see resolveConversationFolderAlias()} for a call; refuses an alias that names no file.
+     *
+     * @param string $relativePath
+     * @param string|null $conversationKey
+     * @return string
+     * @throws BadRequestException
+     */
+    protected function resolveConversationFolderAliasOfCall(string $relativePath, ?string $conversationKey): string
+    {
+        $resolvedPath = static::resolveConversationFolderAlias($relativePath, (string)$conversationKey);
+        if ($resolvedPath === '') {
+            throw new BadRequestException(sprintf('Nothing done: %s names the conversation folder; add a file name, e.g. %s/build.py.', static::CONVERSATION_FOLDER_ALIAS, static::CONVERSATION_FOLDER_ALIAS));
+        }
+        return $resolvedPath;
+    }
+
+    /**
      * Pure (unit tested): the hint for a file written below work/ but outside the shell's own folder
      * (`work/<conversationKey>/`), where a relative path in the shell finds nothing. Null for any other path, and
      * for a shell that starts in /workspace (no conversation key, the key of a call without a conversation, a key the
@@ -2092,7 +2138,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
      */
     public static function buildShellFolderHint(string $relativePath, string $conversationKey): ?string
     {
-        if ($conversationKey === '' || $conversationKey === SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION || preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) !== 1) {
+        if (!SandboxWorkspacesService::hasWorkDirectoryOfConversation($conversationKey)) {
             return null;
         }
         $relativePath = ltrim($relativePath, '/');
