@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.7.0 (2026-12-21)
 
 - **feat: the file tools name the conversation folder without its id.** The real folder (`work/conversation-<id>/`)
   reached the model only with the workspace state, after its first workspace call; a model that wrote first guessed
