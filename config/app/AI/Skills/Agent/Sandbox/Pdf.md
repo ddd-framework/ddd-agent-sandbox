@@ -12,12 +12,13 @@ description: >-
 Start from the kit's example report when `$SANDBOX_PRELOAD` has one, never from scratch:
 
 1. Figures from the tool results into a script, never estimated.
-2. Charts: a matplotlib script in `work/` writes PNGs into `work/`.
-3. Copy the example `.typ` to `work/report.typ` (or write a short one: title, key figures, chart, table,
+2. Charts: a matplotlib script in your conversation folder (`work/conversation-<id>/`, the shell's start folder)
+   writes PNGs next to it.
+3. Copy the example `.typ` to `work/conversation-<id>/report.typ` (or write a short one: title, key figures, chart, table,
    conclusion); every figure in the user's number format.
-4. `cd /workspace && typst compile --root /workspace work/report.typ out/reports/<name>.pdf` (add `--font-path` of the
+4. `cd /workspace && typst compile --root /workspace work/conversation-<id>/report.typ out/reports/<name>.pdf` (add `--font-path` of the
    kit's fonts when it has some; fonts of a mounted space: `drive pin <fonts folder>` first, or copy them to
-   `work/fonts/`, never a `--font-path` on a mount folder that is not pinned).
+   `work/conversation-<id>/fonts/`, never a `--font-path` on a mount folder that is not pinned).
 5. `pdfinfo` (a report: 2–4 pages) and `pdftotext`: every key figure is there; then the check of
    Agent.Sandbox.Documents.
 

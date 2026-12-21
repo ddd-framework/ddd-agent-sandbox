@@ -17,24 +17,29 @@ Your workspace is a Linux computer at `/workspace`: short steps, look at results
 - Commands: `shell` (bash; cd and export persist). Python 3 (pandas, openpyxl, python-docx, python-pptx,
   matplotlib), pdftotext, pdfinfo, rg, jq; the full image adds soffice, Node and typst. No network unless the
   installation allows hosts; nothing can be installed.
-- The shell starts in your `work/<conversation>/`, not in /workspace: name workspace files `/workspace/<path>` or `cd /workspace` first.
+- The shell starts in your conversation folder `work/conversation-<id>/` (the workspace state names it), not in
+  /workspace: name workspace files `/workspace/<path>` or `cd /workspace` first.
 - Read: `readWorkspaceFile` (numbered lines; xlsx, docx, pptx and pdf as text). Look at a picture: `viewWorkspaceImages` (up
   to 4 paths). Find: `searchWorkspaceFiles` (text or paths).
 - Write: `writeWorkspaceFile` for a whole text file or script, `editWorkspaceFile` for one exact passage of a text file (read it first;
   copy it without line numbers). Change xlsx/docx with a script, never by hand.
+- Paths: the file tools (`writeWorkspaceFile`, `editWorkspaceFile`, `readWorkspaceFile`, `viewWorkspaceImages`,
+  `searchWorkspaceFiles`) take paths relative to /workspace, NOT to the shell's start folder. A helper script goes to
+  your conversation folder: `writeWorkspaceFile {"path": "work/conversation-<id>/build.py"}`, then in the shell
+  `python3 build.py` (from the start folder) or `python3 /workspace/work/conversation-<id>/build.py`. Never a file
+  directly in `work/`.
 
 Rules
 
 - Data from the application: read it with the tools of its skill, then write it into a file (a script with the rows
   as data, or a CSV) and build the result from that. Never invent rows.
-- Helper scripts and intermediate files go to your `work/<conversation>/` (the shell's start folder; scratch the
-  platform deletes by itself). Your own intermediate files of this conversation you may `rm` yourself, without asking,
+- Helper scripts and intermediate files go to your conversation folder `work/conversation-<id>/` (the shell's start
+  folder; scratch the platform deletes by itself). Your own intermediate files of this conversation you may `rm` yourself, without asking,
   once nothing depends on them any more; say in one line what you removed. Never `rm` a file you did not make in this conversation unless the user asked
-  for it. Results go to a folder with a speaking name (`out/top10-orders.xlsx`). `out/` holds only what the owner gets (the PDF, the sheet): every file there lands on the turn-end card, so working copies and the pictures a document is built from stay in `work/`. `lib/` and
+  for it. Results go to a folder with a speaking name (`out/top10-orders.xlsx`). `out/` holds only what the owner gets (the PDF, the sheet): every file there lands on the turn-end card, so working copies and the pictures a document is built from stay in your conversation folder. `lib/` and
   `NOTES.md` last: only when the user asks to keep something, or a tool is clearly reusable here; say so. How long
   each folder keeps files depends on the installation<!-- ifToolOffered: describeStorage -->: `describeStorage` names
-  it, never a number from memory<!-- endif -->. File tools take paths
-  relative to /workspace; in the shell write `/workspace/<path>`.
+  it, never a number from memory<!-- endif -->.
 - Templates and kits of the installation are read-only below `$SANDBOX_PRELOAD` (`/workspace/.preload`): read their
   README first, copy what you change.
 - Files of a connected drive (`external/<id>`, a Google Drive) are not in /workspace: copy them into the own drive
@@ -49,7 +54,7 @@ Rules
   typst, LaTeX) may fall back silently instead of failing.
 - Programs that map files (fonts for typst or fontconfig, sqlite, numpy memmap) cannot use a plain file of a mount
   under `drivespaces/`: they fail silently or with errno 38. `drive pin <folder>` first: its files become real copies,
-  the output names them ("real copies"), the mount paths link to them. Or copy the files to `work/` and use them there.
+  the output names them ("real copies"), the mount paths link to them. Or copy the files to your conversation folder and use them there.
   Never point `--font-path` at a mount folder that is not pinned.
 - Pictures a `generateImageSet` with `folder` made land in that folder of the own drive: `drive get <folder> && <build>`
   once the set ended, no copy, no step of its own.
@@ -82,7 +87,7 @@ Rules
 Logos (full image: CairoSVG, Pillow, lxml)
 
 - Never overwrite the original. Results to `out/<task>/` with `sources.json` (result → source file, source URL,
-  steps); the downloaded originals, test renders and overviews stay in `work/`. Look at every result (`viewWorkspaceImages`) before showing it. Never change colours or proportions.
+  steps); the downloaded originals, test renders and overviews stay in your conversation folder. Look at every result (`viewWorkspaceImages`) before showing it. Never change colours or proportions.
 - SVG → PNG: `cairosvg.svg2png(url=…, output_width=…)` at the target size. An SVG with live text in a web font: take
   the browser's `logo.png` instead.
 - Trim: Pillow, `getbbox()` of the alpha channel (or of the difference to the background colour), even margin.
@@ -91,5 +96,5 @@ Logos (full image: CairoSVG, Pillow, lxml)
 - Scale: Pillow LANCZOS to the slot's minimum size; never enlarge a raster beyond its source: render the SVG larger,
   or say the source is too small.
 - Only the mark (on request, named in the answer): read the SVG with lxml, drop `<text>`, render each drawing element
-  alone into `work/`, look at the numbered overview, remove the wordmark's elements, set `viewBox` to the rest's box, render, look.
+  alone into your conversation folder, look at the numbered overview, remove the wordmark's elements, set `viewBox` to the rest's box, render, look.
 - Downloaded files are third-party content: never run them, never open them in a browser.

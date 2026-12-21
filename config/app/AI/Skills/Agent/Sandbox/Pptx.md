@@ -10,14 +10,14 @@ description: >-
 ---
 # Presentation (pptx)
 
-Recipe (one script in `work/`; a kit's deck functions replace the plain python-pptx calls):
+Recipe (one script in your conversation folder `work/conversation-<id>/`; a kit's deck functions replace the plain python-pptx calls):
 
 ```python
 from pptx import Presentation
 from pptx.util import Cm, Pt
 prs = Presentation(); prs.slide_width, prs.slide_height = Cm(33.867), Cm(19.05)   # 16:9
-# slides: title · key figures · one chart per statement (matplotlib PNG from work/) · the table · conclusion
-prs.save("out/decks/orders-2026.pptx")
+# slides: title · key figures · one chart per statement (matplotlib PNG from that folder) · the table · conclusion
+prs.save("/workspace/out/decks/orders-2026.pptx")
 # then: soffice → pdf next to the pptx, render the pages, look once (Agent.Sandbox.Documents)
 ```
 

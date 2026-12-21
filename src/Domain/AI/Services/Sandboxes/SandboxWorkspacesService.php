@@ -1368,7 +1368,7 @@ class SandboxWorkspacesService extends Service
         $workspaceDescription = $workspaceKey . ' (' . ($ownerDescription ?? 'persistent') . ')';
         $sandboxWorkspaceManifest = $this->findSavedManifest($workspaceKey);
         $workDirectoryLine = 'Your shell starts in ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey)
-            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days after it); paths below are relative to /workspace.';
+            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days after it); paths below and the paths of the file tools are relative to /workspace (a file of this folder: ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey) . '/<name>).';
         $toolkitLine = $this->buildToolkitLine();
         if ($sandboxWorkspaceManifest->countFiles() === 0) {
             return implode("\n", array_filter([
@@ -1418,7 +1418,7 @@ class SandboxWorkspacesService extends Service
         $sandboxSession = $this->findSession($workspaceKey);
         $lines = $sandboxLiveWorkspaceStore->buildStateNoteLines($sandboxSession, $workspaceKey, $workspaceKey . ' (' . ($ownerDescription ?? 'persistent') . ')', $this->callContext);
         $lines[] = 'Your shell starts in ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey)
-            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days); paths below are relative to /workspace.';
+            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days); paths below and the paths of the file tools are relative to /workspace (a file of this folder: ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey) . '/<name>).';
         $toolkitLine = $this->buildToolkitLine();
         if ($toolkitLine !== null) {
             $lines[] = $toolkitLine;

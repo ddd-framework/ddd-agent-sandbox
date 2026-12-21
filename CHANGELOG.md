@@ -2,6 +2,15 @@
 
 ## 3.6.4 (2026-12-21)
 
+- **fix: the workspace skills name the conversation folder, not a bare `work/`.** `Agent.Sandbox.Shell` said
+  "your `work/<conversation>/`" and elsewhere "stay in `work/`"; a model wrote `work/a.py` and looked for it in the
+  shell's start folder. The skill now has a rule under "Write" that the file tools take paths relative to /workspace,
+  not to the shell's start folder, with the example `work/conversation-<id>/build.py`; every bare `work/` in
+  `Agent.Sandbox.Shell`, `Agent.Sandbox.Documents`, `Agent.Sandbox.Pdf` and `Agent.Sandbox.Pptx` now names the
+  conversation folder, and the commands of `Documents` and `Pptx` that depended on the start folder (`--outdir work`,
+  `prs.save("out/…")`) use paths that hold from it. The workspace state names the folder for the file tools too
+  ("a file of this folder: work/conversation-<id>/<name>"). A host that overrides one of these skills compares its
+  copy. Host: nothing else to change.
 - **fix: the write and edit tools name the file by its absolute path.** `writeWorkspaceFile` answered `wrote
   work/a.py` while the shell starts in `work/<conversation>/`; a model read the path against that folder and ran
   `python3 /workspace/work/<conversation>/a.py`, which failed. The answers now read `wrote /workspace/work/a.py` and
