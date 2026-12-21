@@ -7,8 +7,8 @@
   `python3 /workspace/work/<conversation>/a.py`, which failed. The answers now read `wrote /workspace/work/a.py` and
   `edited /workspace/…` (`SandboxShellMCPPackage::buildAbsoluteWorkspacePath()`), and a file written below `work/` but
   outside the shell's folder gets the line `the shell starts in /workspace/work/<conversation>/, not here: name this
-  file in the shell as /workspace/work/a.py` (`SandboxShellMCPPackage::buildShellFolderHint()`). Host: nothing to
-  change.
+  file in the shell as /workspace/work/a.py` (`SandboxShellMCPPackage::buildShellFolderHint()`; not for a shell that starts in
+  `/workspace`, a call without a conversation). Host: nothing to change.
 
 ## 3.6.3 (2026-12-17)
 

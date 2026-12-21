@@ -200,7 +200,8 @@ metadata:
   The answers of `writeWorkspaceFile` / `editWorkspaceFile` name the file absolutely (`wrote /workspace/work/a.py`,
   `SandboxShellMCPPackage::buildAbsoluteWorkspacePath()`); a file written below `work/` but outside the shell's folder
   gets the line `the shell starts in /workspace/work/<conversation>/, not here: …`
-  (`SandboxShellMCPPackage::buildShellFolderHint()`).
+  (`SandboxShellMCPPackage::buildShellFolderHint()`; none when the shell starts in `/workspace`, a call without a
+  conversation).
 - Connected drives (`external/<id>`, ddd-clouddrive's external mounts) are never mirrored. The file tools refuse such
   a path and a failed command that misses one gets the route into the own drive (`copyFiles {"paths":
   ["external/<id>"], "to": "inbox/<task>"}`, the copy then below `/workspace/inbox/<task>/`;

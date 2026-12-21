@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DDD\Tests\AgentSandbox\Presentation;
 
+use DDD\Domain\AI\Services\Sandboxes\SandboxWorkspacesService;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Presentation\Mcp\Client\Sandbox\SandboxShellMCPPackage;
 use PHPUnit\Framework\TestCase;
@@ -90,5 +91,7 @@ class SandboxShellMCPPackageTest extends TestCase
         self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/conversation-7/zufallszahlen.py', 'conversation-7'));
         self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('out/report.xlsx', 'conversation-7'));
         self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', ''));
+        self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION), 'without a conversation the shell starts in /workspace');
+        self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', 'a b'), 'a key the work folder is not made for: the shell starts in /workspace');
     }
 }

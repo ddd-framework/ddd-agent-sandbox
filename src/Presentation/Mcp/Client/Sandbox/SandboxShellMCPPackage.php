@@ -2083,7 +2083,8 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
     /**
      * Pure (unit tested): the hint for a file written below work/ but outside the shell's own folder
      * (`work/<conversationKey>/`), where a relative path in the shell finds nothing. Null for any other path, and
-     * without a conversation key.
+     * for a shell that starts in /workspace (no conversation key, the key of a call without a conversation, a key the
+     * work folder is not made for; {@see SandboxWorkspacesService::prepareWorkDirectory()}).
      *
      * @param string $relativePath relative to /workspace
      * @param string $conversationKey the conversation of the shell
@@ -2091,7 +2092,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
      */
     public static function buildShellFolderHint(string $relativePath, string $conversationKey): ?string
     {
-        if ($conversationKey === '') {
+        if ($conversationKey === '' || $conversationKey === SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION || preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) !== 1) {
             return null;
         }
         $relativePath = ltrim($relativePath, '/');
