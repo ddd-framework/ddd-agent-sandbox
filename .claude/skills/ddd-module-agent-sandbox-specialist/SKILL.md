@@ -197,6 +197,10 @@ metadata:
 - The shell starts in `work/<conversation>/`, workspace paths are relative to `/workspace`: a failed command whose
   stderr names missing relative paths gets their `/workspace` form as a hint
   (`SandboxWorkspaceZones::buildCwdRelativePathHintLines()`), e.g. `cat drivespaces/library/a.md` from the cwd.
+  The answers of `writeWorkspaceFile` / `editWorkspaceFile` name the file absolutely (`wrote /workspace/work/a.py`,
+  `SandboxShellMCPPackage::buildAbsoluteWorkspacePath()`); a file written below `work/` but outside the shell's folder
+  gets the line `the shell starts in /workspace/work/<conversation>/, not here: …`
+  (`SandboxShellMCPPackage::buildShellFolderHint()`).
 - Connected drives (`external/<id>`, ddd-clouddrive's external mounts) are never mirrored. The file tools refuse such
   a path and a failed command that misses one gets the route into the own drive (`copyFiles {"paths":
   ["external/<id>"], "to": "inbox/<task>"}`, the copy then below `/workspace/inbox/<task>/`;

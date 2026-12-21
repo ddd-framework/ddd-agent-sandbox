@@ -1239,7 +1239,8 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $this->recordFileChanges($sandboxWorkspacesService, $sandboxFileWrite->syncResult);
             $this->noteSyncResultOfCall($sandboxFileWrite->syncResult);
             $responseDto = new SandboxToolResponseDto();
-            $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', $relativePath, SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
+            $responseDto->addLines(sprintf('wrote %s · %s · %d lines · %s', static::buildAbsoluteWorkspacePath($relativePath), SandboxWorkspaceSyncResult::formatBytes(strlen($content)), substr_count($content, "\n") + ($content !== '' && !str_ends_with($content, "\n") ? 1 : 0), $existedBefore ? 'replaced' : 'new'));
+            $this->addShellFolderHint($responseDto, $relativePath, $conversationKey);
             $this->addSyncLines($responseDto, $sandboxFileWrite->syncResult, $relativePath);
             $this->addFreedLine($responseDto, $sandboxFreedScratch);
             $responseDto->setField('sha256', $sandboxFileWrite->sha256);
@@ -1302,7 +1303,7 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $lastLine = $firstLine + substr_count($newText, "\n");
             $updatedLines = explode("\n", $updated);
             $responseDto = new SandboxToolResponseDto();
-            $responseDto->addLines(sprintf('edited %s · lines %d–%d now:', $relativePath, $firstLine, $lastLine));
+            $responseDto->addLines(sprintf('edited %s · lines %d–%d now:', static::buildAbsoluteWorkspacePath($relativePath), $firstLine, $lastLine));
             for ($lineNumber = max(1, $firstLine - 1); $lineNumber <= min(count($updatedLines), $lastLine + 1); $lineNumber++) {
                 $responseDto->addLines(sprintf('%6d│%s', $lineNumber, mb_substr($updatedLines[$lineNumber - 1], 0, 2000)));
             }
@@ -2064,6 +2065,57 @@ class SandboxShellMCPPackage extends MCPPackage implements SandboxCallSessionFac
             $out[] = 'More: offset ' . ($last + 1) . '.';
         }
         return implode("\n", $out);
+    }
+
+    /**
+     * Pure (unit tested): the absolute path of a workspace file, as the shell names it. The answers of the file tools
+     * name it so: the shell starts in `work/<conversationKey>/`, and a model read a bare relative path against that
+     * folder.
+     *
+     * @param string $relativePath relative to /workspace
+     * @return string `/workspace/<path>`
+     */
+    public static function buildAbsoluteWorkspacePath(string $relativePath): string
+    {
+        return '/workspace/' . ltrim($relativePath, '/');
+    }
+
+    /**
+     * Pure (unit tested): the hint for a file written below work/ but outside the shell's own folder
+     * (`work/<conversationKey>/`), where a relative path in the shell finds nothing. Null for any other path, and
+     * without a conversation key.
+     *
+     * @param string $relativePath relative to /workspace
+     * @param string $conversationKey the conversation of the shell
+     * @return string|null
+     */
+    public static function buildShellFolderHint(string $relativePath, string $conversationKey): ?string
+    {
+        if ($conversationKey === '') {
+            return null;
+        }
+        $relativePath = ltrim($relativePath, '/');
+        $shellFolder = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);
+        if (!str_starts_with($relativePath, SandboxWorkspaceZones::WORK_DIRECTORY . '/') || str_starts_with($relativePath, $shellFolder . '/')) {
+            return null;
+        }
+        return sprintf('the shell starts in /workspace/%s/, not here: name this file in the shell as %s', $shellFolder, static::buildAbsoluteWorkspacePath($relativePath));
+    }
+
+    /**
+     * Adds {@see buildShellFolderHint()} to an answer when it applies.
+     *
+     * @param SandboxToolResponseDto $responseDto
+     * @param string $relativePath
+     * @param string|null $conversationKey
+     * @return void
+     */
+    protected function addShellFolderHint(SandboxToolResponseDto $responseDto, string $relativePath, ?string $conversationKey): void
+    {
+        $shellFolderHint = static::buildShellFolderHint($relativePath, (string)$conversationKey);
+        if ($shellFolderHint !== null) {
+            $responseDto->addLines($shellFolderHint);
+        }
     }
 
     /**

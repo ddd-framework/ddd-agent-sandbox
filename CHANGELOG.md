@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **fix: the write and edit tools name the file by its absolute path.** `writeWorkspaceFile` answered `wrote
+  work/a.py` while the shell starts in `work/<conversation>/`; a model read the path against that folder and ran
+  `python3 /workspace/work/<conversation>/a.py`, which failed. The answers now read `wrote /workspace/work/a.py` and
+  `edited /workspace/…` (`SandboxShellMCPPackage::buildAbsoluteWorkspacePath()`), and a file written below `work/` but
+  outside the shell's folder gets the line `the shell starts in /workspace/work/<conversation>/, not here: name this
+  file in the shell as /workspace/work/a.py` (`SandboxShellMCPPackage::buildShellFolderHint()`). Host: nothing to
+  change.
+
 ## 3.6.3 (2026-12-17)
 
 - **fix: `check-runner --isolation` works on a host without a manifest store.** The probe claimed its throwaway

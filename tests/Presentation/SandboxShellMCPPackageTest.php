@@ -74,4 +74,21 @@ class SandboxShellMCPPackageTest extends TestCase
         self::assertSame('externals/notes.md', $normalizePath->invoke($sandboxShellMCPPackage, 'externals/notes.md', 'readWorkspaceFile'), 'other paths stay as they were');
         self::assertSame('external/notes.md', $normalizePath->invoke($sandboxShellMCPPackage, 'external/notes.md', 'readWorkspaceFile'));
     }
+
+    public function testAbsoluteWorkspacePathNamesTheFileUnderWorkspace(): void
+    {
+        self::assertSame('/workspace/work/zufallszahlen.py', SandboxShellMCPPackage::buildAbsoluteWorkspacePath('work/zufallszahlen.py'));
+        self::assertSame('/workspace/out/report.xlsx', SandboxShellMCPPackage::buildAbsoluteWorkspacePath('/out/report.xlsx'));
+    }
+
+    public function testShellFolderHintOnlyForWorkFilesOutsideTheShellsFolder(): void
+    {
+        self::assertSame(
+            'the shell starts in /workspace/work/conversation-7/, not here: name this file in the shell as /workspace/work/zufallszahlen.py',
+            SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', 'conversation-7')
+        );
+        self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/conversation-7/zufallszahlen.py', 'conversation-7'));
+        self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('out/report.xlsx', 'conversation-7'));
+        self::assertNull(SandboxShellMCPPackage::buildShellFolderHint('work/zufallszahlen.py', ''));
+    }
 }
