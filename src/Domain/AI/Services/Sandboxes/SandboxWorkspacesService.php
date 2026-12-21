@@ -1367,8 +1367,7 @@ class SandboxWorkspacesService extends Service
         }
         $workspaceDescription = $workspaceKey . ' (' . ($ownerDescription ?? 'persistent') . ')';
         $sandboxWorkspaceManifest = $this->findSavedManifest($workspaceKey);
-        $workDirectoryLine = 'Your shell starts in ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey)
-            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days after it); paths below and the paths of the file tools are relative to /workspace (a file of this folder: ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey) . '/<name>).';
+        $workDirectoryLine = $this->buildShellStartStateLine($conversationKey, 'kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days after it');
         $toolkitLine = $this->buildToolkitLine();
         if ($sandboxWorkspaceManifest->countFiles() === 0) {
             return implode("\n", array_filter([
@@ -1403,6 +1402,25 @@ class SandboxWorkspacesService extends Service
     }
 
     /**
+     * The state note's line on where the shell starts, as {@see prepareWorkDirectory()} decides it: the conversation's
+     * folder `work/<conversationKey>/`, or `/workspace` for a key no work folder is made for.
+     *
+     * @param string $conversationKey
+     * @param string $keptText how long the scratch folder is kept, e.g. "kept 7 days"
+     * @return string
+     */
+    protected function buildShellStartStateLine(string $conversationKey, string $keptText): string
+    {
+        if (preg_match('/^[A-Za-z0-9._-]+$/', $conversationKey) !== 1 || $conversationKey === static::CONVERSATION_KEY_WITHOUT_CONVERSATION) {
+            return 'Your shell starts in /workspace; paths below and the paths of the file tools are relative to /workspace.';
+        }
+        $workDirectory = SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey);
+        return 'Your shell starts in ' . $workDirectory . '/ (scratch of this conversation, ' . $keptText
+            . '); paths below and the paths of the file tools are relative to /workspace (a file of this folder: '
+            . $workDirectory . '/<name>).';
+    }
+
+    /**
      * The state note of a live workspace: the store's lines, the work directory, the toolkit and NOTES.md read from the
      * session (the store's copy may lag behind it).
      *
@@ -1417,8 +1435,7 @@ class SandboxWorkspacesService extends Service
     {
         $sandboxSession = $this->findSession($workspaceKey);
         $lines = $sandboxLiveWorkspaceStore->buildStateNoteLines($sandboxSession, $workspaceKey, $workspaceKey . ' (' . ($ownerDescription ?? 'persistent') . ')', $this->callContext);
-        $lines[] = 'Your shell starts in ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey)
-            . '/ (scratch of this conversation, kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days); paths below and the paths of the file tools are relative to /workspace (a file of this folder: ' . SandboxWorkspaceZones::buildWorkDirectoryOfConversation($conversationKey) . '/<name>).';
+        $lines[] = $this->buildShellStartStateLine($conversationKey, 'kept ' . SandboxWorkspaceZones::SCRATCH_DAYS . ' days');
         $toolkitLine = $this->buildToolkitLine();
         if ($toolkitLine !== null) {
             $lines[] = $toolkitLine;

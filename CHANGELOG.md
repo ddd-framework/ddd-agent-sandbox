@@ -4,13 +4,19 @@
 
 - **fix: the workspace skills name the conversation folder, not a bare `work/`.** `Agent.Sandbox.Shell` said
   "your `work/<conversation>/`" and elsewhere "stay in `work/`"; a model wrote `work/a.py` and looked for it in the
-  shell's start folder. The skill now has a rule under "Write" that the file tools take paths relative to /workspace,
-  not to the shell's start folder, with the example `work/conversation-<id>/build.py`; every bare `work/` in
+  shell's start folder. The skill now has a "Paths" rule after "Write": the file tools take paths relative to
+  /workspace (or `/workspace/<path>`), not to the shell's start folder, with the example
+  `work/conversation-<id>/build.py`, and a script names files outside that folder absolutely; every bare `work/` in
   `Agent.Sandbox.Shell`, `Agent.Sandbox.Documents`, `Agent.Sandbox.Pdf` and `Agent.Sandbox.Pptx` now names the
-  conversation folder, and the commands of `Documents` and `Pptx` that depended on the start folder (`--outdir work`,
-  `prs.save("out/…")`) use paths that hold from it. The workspace state names the folder for the file tools too
-  ("a file of this folder: work/conversation-<id>/<name>"). A host that overrides one of these skills compares its
-  copy. Host: nothing else to change.
+  conversation folder, and the commands that depended on the start folder hold from it: the check of `Documents`
+  writes a pptx's PDF twin next to it in `out/` and an xlsx's check PDF into the conversation folder (was
+  `--outdir work`), `Pdf` compiles from the conversation folder (`typst compile --root /workspace report.typ
+  /workspace/out/reports/<name>.pdf`, no `cd /workspace` that would stay for the next calls) and says how a `.typ`
+  names a kit file (`/.preload/…` from the root), `Pptx` saves to `/workspace/out/…` (was `prs.save("out/…")`). The
+  workspace state names the folder for the file tools too ("a file of this folder: work/conversation-<id>/<name>"),
+  and for a conversation key no work folder is made for it says "Your shell starts in /workspace" (it named a
+  `work/<key>/` folder the shell never used). A host that overrides one of these skills compares its copy. Host:
+  nothing else to change.
 - **fix: the write and edit tools name the file by its absolute path.** `writeWorkspaceFile` answered `wrote
   work/a.py` while the shell starts in `work/<conversation>/`; a model read the path against that folder and ran
   `python3 /workspace/work/<conversation>/a.py`, which failed. The answers now read `wrote /workspace/work/a.py` and

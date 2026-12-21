@@ -50,9 +50,9 @@ Pictures made for the document (a picture set)
 - Build in your conversation folder (`work/conversation-<id>/`, the shell's start folder); only the finished PDF (or
   deck) goes to `/workspace/out/`.
 - A picture goes into the document downscaled to its printed size (about 300 dpi: a 4 cm tile needs about 470 px; a
-  photo as JPEG), never the generated PNG at full size; the build script downscales (Pillow), no step of its own. A PDF of a few pages above about 10 MB shows that mistake:
-  shrink the pictures and build again. A file above the drive's scan limit stays locked and the owner never sees it
-  (the save says `locked:`).
+  photo as JPEG), never the generated PNG at full size; the build script downscales (Pillow), no step of its own. A
+  PDF of a few pages above about 10 MB shows that mistake: shrink the pictures and build again. A file above the
+  drive's scan limit stays locked and the owner never sees it (the save says `locked:`).
 - After the set's end: only compile, look once (the check below), answer.
 
 Files
@@ -62,9 +62,11 @@ Files
 
 Check before handing over (once)
 
-1. pptx/xlsx, from the conversation folder: `soffice --headless --convert-to pdf --outdir . /workspace/out/<path>`
-   (full image); then render the pages `pdftoppm -r 50 -png <name>.pdf page` and, for many pages, combine them into overview pictures of 6
-   pages each (Pillow).
+1. pptx/xlsx (full image), from the conversation folder: a pptx gets its PDF twin next to it
+   (`soffice --headless --convert-to pdf --outdir /workspace/out/<folder> /workspace/out/<folder>/<name>.pptx`), an
+   xlsx a check PDF here (`--outdir .`); then render the pages into the conversation folder
+   (`pdftoppm -r 50 -png <the pdf> page`) and, for many pages, combine them into overview pictures of 6 pages each
+   (Pillow).
 2. ONE `viewWorkspaceImages` call with the pictures (up to 4). Right after it write one short line per page in your
    answer text ("p.3: table ok; p.6: nearly empty → fix"): overlapping or cut text, a nearly empty page, a missing
    chart or conclusion, a placeholder or grey box where a picture belongs, drawn shapes instead of the generated
@@ -74,8 +76,9 @@ Check before handing over (once)
 
 Show early: when a tool that shows files to the user is loaded (a file widget), show the files right after the first
 build, before the check; a fix rebuilds the same paths, so the widget stays current, and the user has the result even if
-the turn ends early. Show only results (the document in `out/`); the check renders stay in your conversation folder and are looked at
-with `viewWorkspaceImages`, never shown in a file widget, and a shown file is never deleted afterwards.
+the turn ends early. Show only results (the document in `out/`); the check renders stay in your conversation folder
+and are looked at with `viewWorkspaceImages`, never shown in a file widget, and a shown file is never deleted
+afterwards.
 
 Hand over: name every file made (pptx and its pdf) with its path, then a short answer with the key figures and the
 hints.

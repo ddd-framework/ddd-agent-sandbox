@@ -135,6 +135,19 @@ class SandboxWorkspacesServiceTest extends TestCase
         self::assertNull($sandboxWorkspacesService->buildStateNoteOnce('space-5', SandboxWorkspacesService::CONVERSATION_KEY_WITHOUT_CONVERSATION));
     }
 
+    public function testStateNoteNamesWhereTheShellStarts(): void
+    {
+        $sandboxWorkspacesService = new TestableSandboxWorkspacesService();
+        $sandboxWorkspacesService->createWorkspaceFromFiles('space-6', ['out/a.txt' => "a\n"]);
+        $stateNote = (string)$sandboxWorkspacesService->buildStateNoteOnce('space-6', 'conversation-4');
+        self::assertStringContainsString('Your shell starts in work/conversation-4/', $stateNote);
+        self::assertStringContainsString('(a file of this folder: work/conversation-4/<name>)', $stateNote);
+        // a key no work folder is made for: the shell starts in /workspace, the note says so
+        $otherKeyStateNote = (string)$sandboxWorkspacesService->buildStateNoteOnce('space-6', 'conversation:4');
+        self::assertStringContainsString('Your shell starts in /workspace;', $otherKeyStateNote);
+        self::assertStringNotContainsString('work/conversation:4', $otherKeyStateNote);
+    }
+
     public function testExcludedPathsAreNeverSaved(): void
     {
         self::assertTrue(SandboxWorkspacesService::isExcludedPath('node_modules/x/index.js'));
