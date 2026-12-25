@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace DDD\Domain\AI\Services\Sandboxes;
 
 use DDD\Domain\AI\Entities\Sandboxes\SandboxImageConfig;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxImageNodeProject;
+use DDD\Domain\AI\Entities\Sandboxes\SandboxImageNodeProjects;
 use DDD\Domain\AI\Entities\Sandboxes\SandboxRunnerContract;
 use DDD\Infrastructure\Exceptions\BadRequestException;
 use DDD\Infrastructure\Services\DDDService;
@@ -23,6 +25,8 @@ use Symfony\Component\Yaml\Yaml;
  *     apt: [fonts-firacode]
  *     python: [reportlab==4.4.4]      # exact pins only
  *     npm: [pptxgenjs@4.0.1]          # full only
+ *     nodeProjects:                   # full only: a folder's locked dependencies, installed below /opt
+ *       - {source: apps/website, target: /opt/website, pnpm: 11.15.1}   # without pnpm: package-lock.json
  *     fonts: [resources/Sandbox/fonts/*.ttf]
  *     files: {resources/Sandbox/bin/report-tool: /usr/local/bin/report-tool}
  *     env: {REPORT_LOCALE: en_GB}
@@ -36,13 +40,26 @@ class SandboxImageConfigService extends Service
     public const string IMAGE_CONFIG_PATH = 'config/app/AI/Sandbox/image.yaml';
 
     /** @var string[] The keys image.yaml may hold */
-    public const array KNOWN_KEYS = ['base', 'apt', 'python', 'npm', 'fonts', 'files', 'env'];
+    public const array KNOWN_KEYS = ['base', 'apt', 'python', 'npm', 'nodeProjects', 'fonts', 'files', 'env'];
+
+    /** @var string[] The keys of an entry of nodeProjects */
+    public const array NODE_PROJECT_KEYS = ['source', 'target', 'pnpm'];
+
+    /** @var string The image the Node packages are installed in: the runner image has the node binary only, no npm. The same as in runner/Dockerfile */
+    public const string NODE_BUILD_IMAGE = 'node:24.22-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0';
+
+    /** @var string The folder of the packages of `npm` in the image; their programs are linked into /usr/local/bin, their libraries are on NODE_PATH */
+    public const string NPM_PACKAGES_DIRECTORY = '/opt/npm-packages';
 
     public const string APT_PACKAGE_PATTERN = '/^[a-z0-9][a-z0-9.+-]{0,99}$/';
 
     public const string PYTHON_PIN_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[[A-Za-z0-9,._-]+\])?==[0-9][A-Za-z0-9.+!-]{0,49}$/';
 
     public const string NPM_PIN_PATTERN = '/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]{0,99}@[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$/';
+
+    public const string EXACT_VERSION_PATTERN = '/^[0-9]+\.[0-9]+\.[0-9]+$/D';
+
+    public const string NODE_PROJECT_TARGET_PATTERN = '#^/opt/[a-z0-9][a-z0-9._-]{0,99}$#D';
 
     public const string ENV_NAME_PATTERN = '/^[A-Z_][A-Z0-9_]{0,99}$/';
 
@@ -94,6 +111,10 @@ class SandboxImageConfigService extends Service
         if ($sandboxImageConfig->npmPackages !== [] && $toolkit !== SandboxImageConfig::TOOLKIT_FULL) {
             throw new BadRequestException('image.yaml: npm packages need base: full (the base image has no Node)');
         }
+        $sandboxImageConfig->nodeProjects = $this->readNodeProjects($parsedConfig['nodeProjects'] ?? [], $projectRootDirectory);
+        if ($sandboxImageConfig->nodeProjects->count() > 0 && $toolkit !== SandboxImageConfig::TOOLKIT_FULL) {
+            throw new BadRequestException('image.yaml: nodeProjects need base: full (the base image has no Node)');
+        }
         $sandboxImageConfig->fontPaths = $this->resolveFontPaths($parsedConfig['fonts'] ?? [], $projectRootDirectory);
         $sandboxImageConfig->targetPathsBySourcePath = $this->readFiles($parsedConfig['files'] ?? [], $projectRootDirectory);
         $sandboxImageConfig->environment = $this->readEnvironment($parsedConfig['env'] ?? []);
@@ -110,13 +131,15 @@ class SandboxImageConfigService extends Service
     }
 
     /**
-     * The Dockerfile of the project's image; its context holds `fonts/<n>` and `files/<n>` as {@see writeBuildContext()} writes them.
+     * The Dockerfile of the project's image; its context holds `fonts/<n>`, `files/<n>` and
+     * `node-projects/<n>/` as {@see writeBuildContext()} writes them.
      */
     public function renderDockerfile(SandboxImageConfig $sandboxImageConfig): string
     {
         $baseTag = SandboxRunnerContract::CONTRACT_VERSION . ($sandboxImageConfig->toolkit === SandboxImageConfig::TOOLKIT_FULL ? '-full' : '');
         $lines = [
             '# Rendered by app:agent-sandbox:build-image from ' . static::IMAGE_CONFIG_PATH . ' — do not edit, change image.yaml',
+            ...$this->renderNodeBuildStage($sandboxImageConfig),
             'FROM ' . static::BASE_IMAGE . ':' . $baseTag,
             'USER 0:0',
         ];
@@ -130,7 +153,13 @@ class SandboxImageConfigService extends Service
                 . ' && python -m pip uninstall -y pip';
         }
         if ($sandboxImageConfig->npmPackages !== []) {
-            $lines[] = 'RUN npm install -g --no-fund --no-audit ' . implode(' ', $sandboxImageConfig->npmPackages) . ' && npm cache clean --force';
+            $lines[] = 'COPY --from=node-packages ' . static::NPM_PACKAGES_DIRECTORY . ' ' . static::NPM_PACKAGES_DIRECTORY;
+            $lines[] = 'RUN if [ -d ' . static::NPM_PACKAGES_DIRECTORY . '/bin ]; then ln -s ' . static::NPM_PACKAGES_DIRECTORY . '/bin/* /usr/local/bin/; fi';
+            // libraries of `npm` (pptxgenjs) are found by require() from any script, as the module's own ones in /node_modules
+            $lines[] = 'ENV NODE_PATH=' . static::NPM_PACKAGES_DIRECTORY . '/lib/node_modules';
+        }
+        foreach ($sandboxImageConfig->nodeProjects->getElements() as $sandboxImageNodeProject) {
+            $lines[] = 'COPY --from=node-packages ' . $sandboxImageNodeProject->targetDirectory . ' ' . $sandboxImageNodeProject->targetDirectory;
         }
         if ($sandboxImageConfig->fontPaths !== []) {
             $lines[] = 'COPY fonts/ /usr/local/share/fonts/project/';
@@ -149,7 +178,30 @@ class SandboxImageConfigService extends Service
     }
 
     /**
-     * Writes the build context (Dockerfile, fonts/, files/) into an empty or new directory.
+     * The stage that installs the Node packages: the runner image has no package manager. Install scripts of packages do
+     * not run, and what the stage needs beyond the packages (pnpm, its store) stays in it.
+     * @return string[] no line without Node packages
+     */
+    protected function renderNodeBuildStage(SandboxImageConfig $sandboxImageConfig): array
+    {
+        if ($sandboxImageConfig->npmPackages === [] && $sandboxImageConfig->nodeProjects->count() === 0) {
+            return [];
+        }
+        $lines = ['FROM ' . static::NODE_BUILD_IMAGE . ' AS node-packages'];
+        if ($sandboxImageConfig->npmPackages !== []) {
+            $lines[] = 'RUN npm install -g --prefix ' . static::NPM_PACKAGES_DIRECTORY . ' --ignore-scripts --no-fund --no-audit ' . implode(' ', $sandboxImageConfig->npmPackages);
+        }
+        foreach ($sandboxImageConfig->nodeProjects->getElements() as $index => $sandboxImageNodeProject) {
+            $lines[] = 'COPY node-projects/' . ($index + 1) . '/ ' . $sandboxImageNodeProject->targetDirectory . '/';
+            $lines[] = 'RUN cd ' . $sandboxImageNodeProject->targetDirectory . ' && ' . ($sandboxImageNodeProject->pnpmVersion !== null
+                ? 'npx --yes pnpm@' . $sandboxImageNodeProject->pnpmVersion . ' install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store'
+                : 'npm ci --ignore-scripts --no-audit --no-fund');
+        }
+        return $lines;
+    }
+
+    /**
+     * Writes the build context (Dockerfile, fonts/, files/, node-projects/) into an empty or new directory.
      *
      * @param SandboxImageConfig $sandboxImageConfig
      * @param string $projectRootDirectory
@@ -172,6 +224,13 @@ class SandboxImageConfigService extends Service
         foreach (array_keys($sandboxImageConfig->targetPathsBySourcePath) as $sourcePath) {
             $fileIndex++;
             copy(rtrim($projectRootDirectory, '/') . '/' . $sourcePath, $contextDirectory . '/files/' . $fileIndex);
+        }
+        foreach (array_values($sandboxImageConfig->nodeProjects->getElements()) as $index => $sandboxImageNodeProject) {
+            $nodeProjectDirectory = $contextDirectory . '/node-projects/' . ($index + 1);
+            mkdir($nodeProjectDirectory, 0755, true);
+            foreach ($sandboxImageNodeProject->fileNames as $fileName) {
+                copy(rtrim($projectRootDirectory, '/') . '/' . $sandboxImageNodeProject->sourceDirectory . '/' . $fileName, $nodeProjectDirectory . '/' . $fileName);
+            }
         }
     }
 
@@ -197,6 +256,57 @@ class SandboxImageConfigService extends Service
             $validValues[] = $value;
         }
         return $validValues;
+    }
+
+    /**
+     * @param mixed $nodeProjects
+     * @param string $projectRootDirectory
+     * @return SandboxImageNodeProjects
+     * @throws BadRequestException
+     */
+    protected function readNodeProjects(mixed $nodeProjects, string $projectRootDirectory): SandboxImageNodeProjects
+    {
+        if (!is_array($nodeProjects) || !array_is_list($nodeProjects)) {
+            throw new BadRequestException('image.yaml: nodeProjects is a list of {source, target, pnpm}');
+        }
+        $sandboxImageNodeProjects = new SandboxImageNodeProjects();
+        foreach ($nodeProjects as $nodeProject) {
+            if (!is_array($nodeProject) || array_diff(array_map('strval', array_keys($nodeProject)), static::NODE_PROJECT_KEYS) !== []) {
+                throw new BadRequestException('image.yaml: an entry of nodeProjects has the keys ' . implode(', ', static::NODE_PROJECT_KEYS));
+            }
+            $sourceDirectory = $nodeProject['source'] ?? null;
+            if (!is_string($sourceDirectory) || !ContainedPath::isSafeRelativePath($sourceDirectory)) {
+                throw new BadRequestException('image.yaml: nodeProjects source ' . json_encode($sourceDirectory) . ' is no path inside the project');
+            }
+            $targetDirectory = $nodeProject['target'] ?? null;
+            if (!is_string($targetDirectory) || preg_match(static::NODE_PROJECT_TARGET_PATTERN, $targetDirectory) !== 1
+                || in_array($targetDirectory, ['/opt/node', '/opt/pw-browsers', static::NPM_PACKAGES_DIRECTORY], true)
+                || $sandboxImageNodeProjects->findByTargetDirectory($targetDirectory) !== null) {
+                throw new BadRequestException('image.yaml: nodeProjects target ' . json_encode($targetDirectory) . ' is no free folder /opt/<name>');
+            }
+            $pnpmVersion = $nodeProject['pnpm'] ?? null;
+            if ($pnpmVersion !== null && (!is_string($pnpmVersion) || preg_match(static::EXACT_VERSION_PATTERN, $pnpmVersion) !== 1)) {
+                throw new BadRequestException('image.yaml: nodeProjects pnpm ' . json_encode($pnpmVersion) . ' is no exact version 1.2.3');
+            }
+            $sandboxImageNodeProject = SandboxImageNodeProject::newInstance();
+            $sandboxImageNodeProject->sourceDirectory = rtrim($sourceDirectory, '/');
+            $sandboxImageNodeProject->targetDirectory = $targetDirectory;
+            $sandboxImageNodeProject->pnpmVersion = $pnpmVersion;
+            $sandboxImageNodeProject->lockfileName = $pnpmVersion !== null ? SandboxImageNodeProject::LOCKFILE_PNPM : SandboxImageNodeProject::LOCKFILE_NPM;
+            $directory = rtrim($projectRootDirectory, '/') . '/' . $sandboxImageNodeProject->sourceDirectory . '/';
+            // never a .npmrc: it may hold a registry token, and the layers of an image keep it
+            $sandboxImageNodeProject->fileNames = ['package.json', $sandboxImageNodeProject->lockfileName];
+            foreach ($sandboxImageNodeProject->fileNames as $fileName) {
+                if (!is_file($directory . $fileName)) {
+                    throw new BadRequestException('image.yaml: nodeProjects source ' . $sourceDirectory . ' holds no ' . $fileName);
+                }
+            }
+            if ($pnpmVersion !== null && is_file($directory . 'pnpm-workspace.yaml')) {
+                $sandboxImageNodeProject->fileNames[] = 'pnpm-workspace.yaml';
+            }
+            $sandboxImageNodeProjects->add($sandboxImageNodeProject);
+        }
+        return $sandboxImageNodeProjects;
     }
 
     /**
@@ -283,6 +393,14 @@ class SandboxImageConfigService extends Service
         foreach (array_merge($sandboxImageConfig->fontPaths, array_keys($sandboxImageConfig->targetPathsBySourcePath)) as $relativePath) {
             $fileHashes[$relativePath] = hash_file('sha256', rtrim($projectRootDirectory, '/') . '/' . $relativePath);
         }
+        $nodeProjects = [];
+        foreach ($sandboxImageConfig->nodeProjects->getElements() as $sandboxImageNodeProject) {
+            $nodeProjects[] = [$sandboxImageNodeProject->sourceDirectory, $sandboxImageNodeProject->targetDirectory, $sandboxImageNodeProject->pnpmVersion];
+            foreach ($sandboxImageNodeProject->fileNames as $fileName) {
+                $relativePath = $sandboxImageNodeProject->sourceDirectory . '/' . $fileName;
+                $fileHashes[$relativePath] = hash_file('sha256', rtrim($projectRootDirectory, '/') . '/' . $relativePath);
+            }
+        }
         ksort($fileHashes);
         $canonicalConfig = [
             'moduleVersion' => SandboxRunnerContract::CONTRACT_VERSION,
@@ -290,6 +408,7 @@ class SandboxImageConfigService extends Service
             'apt' => $sandboxImageConfig->aptPackages,
             'python' => $sandboxImageConfig->pythonPackages,
             'npm' => $sandboxImageConfig->npmPackages,
+            'nodeProjects' => $nodeProjects,
             'files' => $sandboxImageConfig->targetPathsBySourcePath,
             'env' => $sandboxImageConfig->environment,
             'contents' => $fileHashes,

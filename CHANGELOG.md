@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **feat: `nodeProjects` in `image.yaml`.** A project folder's locked dependencies (`package.json` with `pnpm-lock.yaml`
+  or `package-lock.json`) are installed into a folder `/opt/<name>` of the project's image
+  (`SandboxImageNodeProject`, `SandboxImageNodeProjects`, `SandboxImageConfig::$nodeProjects`), so a session without network can type-check and test
+  the project's own sources. The lockfile counts for the image's hash; install scripts do not run; a `.npmrc` is never copied.
+- **fix: `npm` in `image.yaml` no longer calls npm in the runner image**, which has the node binary only. Node packages are
+  installed in a stage of their own (`SandboxImageConfigService::NODE_BUILD_IMAGE`) below
+  `SandboxImageConfigService::NPM_PACKAGES_DIRECTORY` and copied; their programs are linked into `/usr/local/bin`, their
+  libraries are found by `require()` (`NODE_PATH`). Install scripts of these packages no longer run.
+
 ## 3.7.0 (2026-12-21)
 
 - **feat: the file tools name the conversation folder without its id.** The real folder (`work/conversation-<id>/`)

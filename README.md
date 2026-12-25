@@ -76,7 +76,11 @@ libraries, file tools — without network and without access to anything but its
 ## A project's sandbox
 
 - **Installed software: `config/app/AI/Sandbox/image.yaml`** — `base` (base or full), `apt`, `python` (exact pins
-  `name==1.2.3`), `npm` (exact pins, full only), `fonts` (paths or globs), `files` (project path → absolute image
+  `name==1.2.3`), `npm` (exact pins, full only; installed below
+  `/opt/npm-packages`, their programs linked into `/usr/local/bin`, their libraries on `NODE_PATH`), `nodeProjects` (full only: `{source, target, pnpm}`,
+  a project folder whose `package.json` and lockfile are installed exactly as locked into `target`, a folder `/opt/<name>`;
+  `pnpm` = the exact pnpm version for a `pnpm-lock.yaml`, without it `package-lock.json`; install scripts do not run, a
+  `.npmrc` is never copied; a session links its sources' `node_modules` to `<target>/node_modules`), `fonts` (paths or globs), `files` (project path → absolute image
   path), `env`. `app:agent-sandbox:build-image --image=<registry path> --build --push` writes the Dockerfile
   (`FROM` the module image of the installed version) and builds it; the tag is `<module version>-<first 12 characters of the config hash>`.
   The hash is written into the image and reported by `/healthz`; `check-runner` fails on drift.
