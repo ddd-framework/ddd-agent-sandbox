@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.8.0 (2026-12-25)
 
 - **feat: `nodeProjects` in `image.yaml`.** A project folder's locked dependencies (`package.json` with `pnpm-lock.yaml`
   or `package-lock.json`) are installed into a folder `/opt/<name>` of the project's image

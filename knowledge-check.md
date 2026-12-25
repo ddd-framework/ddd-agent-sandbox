@@ -1,56 +1,54 @@
-# Knowledge check 3.7.0
+# Knowledge check 3.8.0
 
-Version: 3.7.0
-Since: v3.6.4
+Version: 3.8.0
+Since: v3.7.0
 
 ## Changelog entries
 
-- **feat: the file tools name the conversation folder without its id.** `readWorkspaceFile`, `writeWorkspaceFile` and `editWorkspaceFile` take `work/conversation/<name>` (`SandboxShellMCPPackage::CONVERSATION_FOLDER_ALIAS`) and resolve it to `work/<conversationKey>/<name>` (`SandboxShellMCPPackage::resolveConversationFolderAlias()`, for a call `resolveConversationFolderAliasOfCall()`; for a shell that starts in /workspace, to /workspace); the alias alone is refused, the resolved path is checked like any path; one rule for whether a key has a folder: `SandboxWorkspacesService::hasWorkDirectoryOfConversation()`. `viewWorkspaceImages`, `searchWorkspaceFiles` and the shell do not take the alias. — `config/app/AI/Skills/Agent/Sandbox/Shell.md` (the "Paths" bullet: the alias, the real path in the answer, which tools do not take it); `Documents.md` ("Build in your conversation folder", check step 2 with the real folder name for `viewWorkspaceImages`), `Pdf.md` (step 2), `Pptx.md` (the recipe); `ddd-module-agent-sandbox-specialist` › session rule "The shell starts in `work/<conversation>/`…" (the alias, its refusals, the tools without it); the tool docblocks of `readWorkspaceFile`, `writeWorkspaceFile`, `editWorkspaceFile` and `viewWorkspaceImages` and the `path` / `paths` documentation of `ReadWorkspaceFileRequestDto`, `WriteWorkspaceFileRequestDto`, `EditWorkspaceFileRequestDto`, `ViewWorkspaceImagesRequestDto`; `tests/Presentation/SandboxShellMCPPackageTest.php`
+- **feat: `nodeProjects` in `image.yaml`.** A project folder's locked dependencies (`package.json` with `pnpm-lock.yaml` or `package-lock.json`) are installed into a folder `/opt/<name>` of the project's image (`SandboxImageNodeProject`, `SandboxImageNodeProjects`, `SandboxImageConfig::$nodeProjects`), so a session without network can type-check and test the project's own sources. The lockfile counts for the image's hash; install scripts do not run; a `.npmrc` is never copied. — README.md › "A project's sandbox" (`nodeProjects` with `{source, target, pnpm}`, the lockfile choice, no install scripts, no `.npmrc`, `node_modules` link of a session); `ddd-module-agent-sandbox-specialist` › "Images" row (keys, target rule, exact pnpm version, lockfile constants, the value object and set, hash); the example in the class docblock of `SandboxImageConfigService`; `tests/Domain/Sandboxes/SandboxImageConfigServiceTest.php`
+- **fix: `npm` in `image.yaml` no longer calls npm in the runner image**, which has the node binary only. Node packages are installed in a stage of their own (`SandboxImageConfigService::NODE_BUILD_IMAGE`) below `SandboxImageConfigService::NPM_PACKAGES_DIRECTORY` and copied; their programs are linked into `/usr/local/bin`, their libraries are found by `require()` (`NODE_PATH`). Install scripts of these packages no longer run. — README.md › "A project's sandbox" (`npm`: below `/opt/npm-packages`, programs in `/usr/local/bin`, libraries on `NODE_PATH`); `ddd-module-agent-sandbox-specialist` › "Images" row (build stage, `NPM_PACKAGES_DIRECTORY`, `NODE_PATH`); `SandboxImageConfigServiceTest`
 
 ## New symbols
 
 | Symbol | Declared in | Knowledge |
 |---|---|---|
-| `SandboxShellMCPPackage::CONVERSATION_FOLDER_ALIAS` | src/Presentation/Mcp/Client/Sandbox/SandboxShellMCPPackage.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md, config/app/AI/Skills/Agent/Sandbox/Shell.md |
-| `SandboxShellMCPPackage::resolveConversationFolderAlias()` | src/Presentation/Mcp/Client/Sandbox/SandboxShellMCPPackage.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
-| `SandboxWorkspacesService::hasWorkDirectoryOfConversation()` | src/Domain/AI/Services/Sandboxes/SandboxWorkspacesService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfig::$nodeProjects` | src/Domain/AI/Entities/Sandboxes/SandboxImageConfig.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfigService::EXACT_VERSION_PATTERN` | src/Domain/AI/Services/Sandboxes/SandboxImageConfigService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfigService::NODE_BUILD_IMAGE` | src/Domain/AI/Services/Sandboxes/SandboxImageConfigService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfigService::NODE_PROJECT_KEYS` | src/Domain/AI/Services/Sandboxes/SandboxImageConfigService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfigService::NODE_PROJECT_TARGET_PATTERN` | src/Domain/AI/Services/Sandboxes/SandboxImageConfigService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageConfigService::NPM_PACKAGES_DIRECTORY` | src/Domain/AI/Services/Sandboxes/SandboxImageConfigService.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageNodeProject` | src/Domain/AI/Entities/Sandboxes/SandboxImageNodeProject.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
+| `SandboxImageNodeProjects` | src/Domain/AI/Entities/Sandboxes/SandboxImageNodeProjects.php | .claude/skills/ddd-module-agent-sandbox-specialist/SKILL.md |
 
 ## Knowledge pass (a fresh session, not the one that built the change)
 
-- Checked by: a fresh session that did not build the change. `git log v3.6.4..HEAD`: `205442d` (MCP package, service,
-  test, `Shell.md`, specialist skill, CHANGELOG). Read the `## Unreleased` entry and the net diff, then the three tools
-  and `normalizePath()` as a model meets them.
-- Verified against code: the alias is resolved after `normalizePath()` (a leading `/workspace/` and `./` dropped,
-  `..` refused), so `/workspace/work/conversation/x` works in the three tools; `buildShellFolderHint()` gives no
-  hint for a resolved path (it lies in the shell's folder); the excluded segments are checked on the alias path, and
-  the resolution adds only the key's segment. A key `conversation` resolves to itself. Two gaps fixed in this pass
-  (code): the alias alone (`work/conversation`) resolved to the folder for a real key, so a write or edit aimed at a
-  folder; it is now refused for every key with "add a file name, e.g. work/conversation/build.py". For a shell in
-  /workspace, `work/conversation/external/<id>/…` resolved to `external/<id>/…` after the connected-drive check had
-  run, so the copyFiles route was lost; the resolved path now runs through `normalizePath()` again. Test added
-  (`testTheConversationFolderAliasOfACallNamesAFileAndIsCheckedLikeAnyPath`).
-- Model's view: the tool help (docblocks, summaries) of the three tools did not mention the alias, and the `path`
-  documentation of their request DTOs neither: added. The `writeWorkspaceFile` example wrote a helper script to
-  `out/` (only results go there): now `work/conversation/top10.py`. The `viewWorkspaceImages` help rendered from the
-  start folder with `out/report.pdf work/check` (relative to the conversation folder: neither path held) and showed
-  `work/check-1.png` (a bare `work/`): now `pdftoppm … /workspace/out/report.pdf check` and
-  `work/conversation-<id>/check-1.png`, with the note that this tool does not take the alias; the empty-paths error
-  of that tool names `out/reports/cover.png`.
-- Skills new or updated, their `description` triggers: `Agent.Sandbox.Shell` taught the alias but not that
-  `viewWorkspaceImages`, `searchWorkspaceFiles` and the shell need the real name: added; it never suggests
-  `/workspace/work/conversation/…` in the shell (it says "that real path"). `Documents.md`, `Pdf.md`, `Pptx.md` named
-  only `work/conversation-<id>/`: the script is now written as `work/conversation/<name>`, shell commands still run
-  from the start folder, and the check's `viewWorkspaceImages` names the real folder. `ddd-module-agent-sandbox-specialist`
-  updated (refusals, tools without the alias); its description already routes sandbox file-tool questions here.
-- References and READMEs updated: none needed. README.md names the tools only; runner/README.md and docs/ hold no
-  statement on tool paths.
-- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): the three inline
-  copies of the key rule (`preg_match` in `buildShellStartStateLine()`, `prepareWorkDirectory()`,
-  `buildShellFolderHint()`) now call `hasWorkDirectoryOfConversation()`; no text left that names a bare `work/check`.
-  CHANGELOG heading of the previous release checked: `## 3.6.4 (2026-12-21)`.
-- Open, not a defect: `viewWorkspaceImages` and `searchWorkspaceFiles` could take the alias too; the skills and the
-  tool help say they do not.
-- Standards (`ddd-standards`): no token, signed link, secret, setting or env variable added.
+- Checked by: a fresh session that did not build the change. `git log v3.7.0..HEAD`: `e554bae` (value object and set,
+  `SandboxImageConfig`, `SandboxImageConfigService`, its test, README, specialist skill, CHANGELOG). Read the
+  `## Unreleased` entries and the net diff.
+- Verified against code: `nodeProjects` and `npm` are refused without `base: full`; an entry takes only
+  `source`, `target`, `pnpm`; `source` must be a safe relative path and hold `package.json` and the lockfile;
+  `target` matches `/opt/<name>`, is not `/opt/node`, `/opt/pw-browsers` or `/opt/npm-packages` and is unique
+  (`findByTargetDirectory()`); `pnpm` is an exact `x.y.z`, with it `pnpm-lock.yaml` (plus `pnpm-workspace.yaml` when
+  present) is taken, without it `package-lock.json`; only those files reach the build context (`node-projects/<n>/`),
+  never a `.npmrc`; the build stage runs `pnpm install --frozen-lockfile --ignore-scripts` or
+  `npm ci --ignore-scripts`, and `npm -g --prefix /opt/npm-packages --ignore-scripts`; the final image only copies
+  from the stage. The lockfile bytes and the entries enter the configuration hash.
+- Skills new or updated, their `description` triggers: `ddd-module-agent-sandbox-specialist` "Images" row now names
+  `NODE_PROJECT_KEYS`, `NODE_PROJECT_TARGET_PATTERN`, `EXACT_VERSION_PATTERN`, the `LOCKFILE_*` constants,
+  `SandboxImageConfig::$nodeProjects` and `findByTargetDirectory()` beside what the change already added. The
+  description already routes `image.yaml` and `build-image` here; it is at its length limit, so no trigger was added.
+- References and READMEs updated: none in this pass; README.md › "A project's sandbox" (from the change) covers both
+  entries. runner/README.md says project software comes through `image.yaml`, still true.
+- Stale knowledge removed (renamed or removed symbols, contradictions, packages that link here): no text left saying
+  `npm` packages are installed with `npm install -g` in the runner image or that a project image only adds
+  apt/python/npm. The docblock of `SandboxBuildImage` listed the build context as `fonts/, files/`: now with
+  `node-projects/`. `runner/Dockerfile` named a command `app:agent-sandbox:render-image` that does not exist: now
+  `app:agent-sandbox:build-image`. CHANGELOG heading of the previous release checked: `## 3.7.0 (2026-12-21)`.
+- Open, not a defect: the runner image's own `/node_modules` link (to `/opt/node/node_modules`) and `NODE_PATH`
+  (`/opt/npm-packages/lib/node_modules`) both resolve; a library in both is taken from the nearer `node_modules`.
+- Standards (`ddd-standards`): no token, signed link, secret, setting or env variable of the application added
+  (`NODE_PATH` is an image variable of Node, not a setting).
 
 ## Trigger questions
 
@@ -58,5 +56,5 @@ A session given only the skill descriptions; the skill it picked:
 
 | Question | Picked | Expected |
 |---|---|---|
-| The agent created a stray folder `work/conversation-<a location id>/` with writeWorkspaceFile before its first workspace answer; how should a model name its conversation folder in the file tools? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
-| writeWorkspaceFile took `work/conversation/build.py` but viewWorkspaceImages says no file at `work/conversation/check-1.png`; which sandbox tools take the conversation folder alias? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
+| The agent's sandbox has no network, so `tsc` on our web app's sources fails for missing dependencies; how do I put the project's locked `node_modules` into the sandbox image? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
+| Building our project sandbox image from image.yaml fails with "npm: not found" on the `npm` packages; which version fixes it and where do the packages land? | ddd-module-agent-sandbox-specialist | ddd-module-agent-sandbox-specialist |
