@@ -13,7 +13,7 @@
 #
 # CONTRACT_VERSION (the package version, set by the release workflow) is compiled into the binary and reported by
 # GET /healthz. Project software (fonts, packages) is added in an image built FROM this one from the project's
-# image.yaml (app:agent-sandbox:render-image); this image carries no project content.
+# image.yaml (app:agent-sandbox:build-image); this image carries no project content.
 
 ARG TOOLKIT=base
 ARG CONTRACT_VERSION=0.7.0-dev

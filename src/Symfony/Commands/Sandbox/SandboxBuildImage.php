@@ -17,7 +17,7 @@ use Throwable;
 
 /**
  * The project's runner image from `config/app/AI/Sandbox/image.yaml`: writes the build context (Dockerfile `FROM` the
- * module's image of the installed version, fonts/, files/) and prints the tag `<module version>-<config hash>`; with
+ * module's image of the installed version, fonts/, files/, node-projects/) and prints the tag `<module version>-<config hash>`; with
  * `--build` it runs `docker buildx build` on it (the host's CI, beside its app image). No hand-written Dockerfile and
  * no installs in a session: image.yaml is the one place.
  */
